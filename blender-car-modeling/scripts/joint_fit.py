@@ -7,7 +7,7 @@ from photo_data import base, flip, fold
 from quality import intersect, check
 
 
-def bundle(views, initial, tracks, noise_px):
+def bundle(views, initial, tracks, noise_px, *, camera_error=lens.error, max_iterations=160):
     layout = {}
     vec = []
     lo = []
@@ -50,7 +50,7 @@ def bundle(views, initial, tracks, noise_px):
         parts = []
         for name, v in views.items():
             q = pose(x, name)
-            parts.append(lens.error(q, v))
+            parts.append(camera_error(q, v))
             if name in blocks:
                 index, sign, uv = blocks[name]
                 pred = lens.pixel(lens.matrix(q, v), x[index] * sign)
@@ -63,7 +63,7 @@ def bundle(views, initial, tracks, noise_px):
     pattern = lil_matrix((len(residual(np.array(vec))), len(vec)), dtype="int8")
     offset = 0
     for name, v in views.items():
-        n = len(lens.error(initial[name], v))
+        n = len(camera_error(initial[name], v))
         end = offset + n + 2 * len(observations[name])
         pattern[offset:end, layout[name]] = 1
         for i, (start, _, _) in enumerate(observations[name]):
@@ -80,7 +80,7 @@ def bundle(views, initial, tracks, noise_px):
         x_scale="jac",
         loss="soft_l1",
         f_scale=2.0 * noise_px,
-        max_nfev=160,
+        max_nfev=max_iterations,
         **kwargs,
     )
     jac = sol.jac.toarray() if hasattr(sol.jac, "toarray") else sol.jac

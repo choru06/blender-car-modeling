@@ -17,7 +17,10 @@ button:hover,select:hover{border-color:#239187}button:disabled{cursor:not-allowe
 .stage button,.stage select{color:#d7e4e5;background:#24353e;border-color:#354954}
 .stage button.active,.stage select.active{background:#a0f0d0;color:#102b24;border-color:#a0f0d0}
 .stage button:hover{border-color:#6cbca8}
-#photo{max-width:155px}
+#photo{max-width:155px}#sides{max-width:140px}
+#focusbox{margin-top:10px;background:#f0f5f3;border-radius:8px;padding:10px}
+#focus{width:100%;margin-top:8px;font-size:12px}
+#focusbox button{padding:2px 8px}#focusbox b{font-size:13px;color:#12695c}
 #viewer{width:100%;height:clamp(375px,54vh,710px);touch-action:none;cursor:grab;display:block}#viewer:active{cursor:grabbing}
 .legend{display:flex;flex-wrap:wrap;gap:6px 14px;padding:11px 15px;background:#18252c;font-size:12px;color:#cedcdf}.legend label{cursor:pointer}.legend input{vertical-align:middle;accent-color:var(--c);margin:0 4px 2px 0}i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;background:var(--c)}
 .caption{padding:12px 16px;color:#d5e0e0;font-size:13px}.caption b{color:#a0f0d0}
@@ -38,16 +41,18 @@ details{margin-top:14px}summary{cursor:pointer;font-weight:620}#findings{max-hei
 <div class="layout">
 <div class="card stage">
 <div class="toolbar"><div class="views" id="angles"><button data-view="orbit">3D</button><button data-view="left">좌측</button><button data-view="right">우측</button><button data-view="nose">앞</button><button data-view="tail">뒤</button><button data-view="above">위</button></div>
-<div class="views"><select id="photo" aria-label="검증 사진"></select><button id="solo">사진만</button><button id="home">맞춤</button></div></div>
+<div class="views"><select id="sides" aria-label="공간 방향 필터"><option value="auto">가까운 쪽</option><option value="both">양쪽 전체</option><option value="negative">Y− 쪽</option><option value="positive">Y+ 쪽</option><option value="observed">관측한 선</option></select><select id="photo" aria-label="검증 사진"></select><button id="solo">사진만</button><button id="home">맞춤</button></div></div>
 <canvas id="viewer" aria-label="3D 입체선과 카메라별 투영 검사"></canvas>
-<div class="legend" id="legend"></div>
+<div class="legend" id="legend"><label for="alpha">선 농도 <input id="alpha" type="range" min="10" max="100" value="90" style="width:74px;accent-color:#a0f0d0"></label></div>
 <div class="caption"><b id="mode"></b> <span id="hint"></span></div></div>
 <aside>
 <section class="card"><div class="title"><h2>검토 현황</h2><span class="help" id="scope">면 작업 전</span></div>
 <div class="metric">3D 곡선 <span class="num" id="lineCount"></span></div>
 <div class="metric">확인한 항목 <span class="num" id="groupCount"></span></div>
 <div class="metric">추가 검증 <span class="num" id="problemCount"></span></div>
-<select id="rail" aria-label="검토할 선"></select><p id="location"></p></section>
+<select id="rail" aria-label="검토할 선"></select><p id="location"></p>
+<div id="focusbox" hidden><div class="title"><b id="focusTitle">우선 검토</b><div class="views"><button id="back" aria-label="이전 지점">‹</button><button id="next" aria-label="다음 지점">›</button></div></div>
+<select id="focus" aria-label="확대할 위치"></select></div></section>
 <section class="card"><div class="title"><h2>주요 경계와 단면</h2><button id="all">전체</button></div><div id="groups"></div></section>
 </aside></div>
 <section class="card responses"><div class="title"><h2>검토 의견</h2><span class="help">면 작업은 채팅에서 이 버전을 승인한 뒤에 시작</span></div>
@@ -62,10 +67,28 @@ const $=id=>document.getElementById(id),canvas=$('viewer'),ctx=canvas.getContext
 const types={shut:['파팅라인','#7fedd0'],assembly:['램프·조립부','#ffbd7d'],opening:['개구부','#f79880'],throat:['안쪽 턱','#d78861'],hard_edge:['하드 엣지','#f6e05f'],soft_roll:['둥근 전환','#cba3ff'],section:['단면','#7fb6ef'],glass:['유리','#5fdbff'],trim:['부착부','#98a9bb'],unclassified:['미확정','#f18ba4']};
 const shown=new Set(Object.keys(types)),entries=Object.entries(d.groups),allowed=d.approval==='AWAITING_USER'&&!d.issues.length;
 let selected=-1,picked=null,section='',angle='orbit',pix=null,photo=null,baseOnly=false,pan=[0,0],zoom=1,rot=[-.67,.35],drag=null,drawn=[];
-const all=d.traces.flatMap(t=>t.points),lo=[1e9,1e9,1e9],hi=[-1e9,-1e9,-1e9];
+const points=Object.entries(d.landmarks||{});let showPoints=!d.traces.length;
+const priorities=d.focus||[];let current=null,aim=null;
+let wheels=!d.traces.length,box=false;$('alpha').oninput=()=>draw();
+if(d.measured_only)$('sides').value='observed';
+if(d.approval==='BLOCKED'&&d.traces.some(t=>t.role!=='section'))shown.delete('section');
+for(const r of d.traces)if(Object.keys(r.visible||{}).length){
+ let dist=0;r.arc=r.points.map((p,i)=>{if(i)dist+=Math.hypot(...p.map((v,j)=>v-r.points[i-1][j]));return dist});
+ r.arc=r.arc.map(s=>s/Math.max(dist,1e-9));
+}
+const all=d.traces.flatMap(t=>t.points).concat(points.map(p=>p[1].xyz_mm)),lo=[1e9,1e9,1e9],hi=[-1e9,-1e9,-1e9];
+if(!all.length)all.push(...(d.envelope||[]).flat());
 for(const p of all)for(let j=0;j<3;j++){lo[j]=Math.min(lo[j],p[j]);hi[j]=Math.max(hi[j],p[j])}
 const mid=lo.map((v,j)=>(v+hi[j])/2),radius=all.length?Math.max(20,Math.hypot(...lo.map((v,j)=>v-hi[j]))):4000;
+const bounds=Array.from({length:8},(_,i)=>lo.map((v,j)=>i&(1<<j)?hi[j]:v));
 function reset(){zoom=1;pan=[0,0];draw()}
+function activeSide(){
+ const s=$('sides').value;if(s!=='auto')return s;
+ if(photo)return photo.side;
+ if(angle==='left')return 'negative';if(angle==='right')return 'positive';
+ if(angle!=='orbit'||Math.abs(Math.cos(rot[0])*Math.cos(rot[1]))<.22)return 'both';
+ return Math.cos(rot[0])>0?'negative':'positive';
+}
 function world(p){
  let [x,y,z]=p.map((v,i)=>v-mid[i]);
  if(angle==='left')return [x,-z];if(angle==='right')return [-x,-z];if(angle==='above')return [x,-y];
@@ -76,17 +99,18 @@ function display(xy){return xy.map(v=>Math.round(v)).join(', ')}
 function draw(){
  const w=canvas.clientWidth,h=canvas.clientHeight,D=Math.min(2,devicePixelRatio||1);
  canvas.width=w*D;canvas.height=h*D;ctx.scale(D,D);ctx.fillStyle='#101b22';ctx.fillRect(0,0,w,h);
- let mx=w/2+pan[0],my=h/2+pan[1],screen;
+ let mx=w/2+pan[0],my=h/2+pan[1],screen,toScreen;aim=null;
  drawn=[];
  if(photo){
   const s=Math.min(w/photo.w,h/photo.h)*zoom,dx=mx-photo.w*s/2,dy=my-photo.h*s/2;
   if(pix&&pix.naturalWidth)ctx.drawImage(pix,dx,dy,s*photo.w,s*photo.h);
   put('mode',photo.id+(photo.P?' · 3D 투영':' · 원본'));
-  put('hint',photo.P?'가림을 제거한 투영이므로 반대편 선도 보일 수 있음. 점선은 해당 사진에서 직접 확인하지 않은 부분.':'등록이 끝나지 않은 사진에는 투영선을 표시하지 않음.');
+  put('hint',photo.P?'점선은 직접 관측이 없는 선. 방향 필터는 가림 판정과 다름. 양쪽 전체에서 반대편도 대조.':'등록이 끝나지 않은 사진에는 투영선을 표시하지 않음.');
+  toScreen=p=>[dx+s*p[0],dy+s*p[1]];
   if(baseOnly||!photo.P)return;
   screen=p=>{let q=photo.P.map(row=>row[3]+(row[0]*p[0]+row[1]*p[1]+row[2]*p[2])/1000);return q[2]>1e-5?[dx+s*q[0]/q[2],dy+s*q[1]/q[2]]:null}
  }else{
-  const xy=all.map(world);let a=1e9,b=-1e9,c=1e9,f=-1e9;
+  const xy=(box||wheels?bounds.concat((d.envelope||[]).flat()):bounds).map(world);let a=1e9,b=-1e9,c=1e9,f=-1e9;
   for(const [x,y] of xy){a=Math.min(a,x);b=Math.max(b,x);c=Math.min(c,y);f=Math.max(f,y)}
   const s=.86*Math.min(w/Math.max(50,b-a),h/Math.max(50,f-c))*zoom;
   screen=p=>{let [x,y]=world(p);return [mx+(x-(a+b)/2)*s,my+(y-(c+f)/2)*s]};
@@ -95,21 +119,37 @@ function draw(){
   if(!all.length){ctx.textAlign='center';ctx.font='16px sans-serif';ctx.fillStyle='#c5d6de';ctx.fillText('검증할 3D 선이 아직 없음',w/2,h/2);return}
  }
  const paint=(coords,color,weight,dashed,fade)=>{
-  ctx.globalAlpha=fade?.14:1;ctx.lineCap='round';ctx.setLineDash(dashed?[4,6]:[]);ctx.beginPath();
+  ctx.globalAlpha=(fade?.14:1)*Number($('alpha').value)/100;ctx.lineCap='round';ctx.setLineDash(dashed?[4,6]:[]);ctx.beginPath();
   let next=true;for(const p of coords){if(!p){next=true;continue}if(next)ctx.moveTo(...p);else ctx.lineTo(...p);next=false}
   if(photo){ctx.lineWidth=weight+2.4;ctx.strokeStyle='#0c1827b0';ctx.stroke()}
   ctx.lineWidth=weight;ctx.strokeStyle=color;ctx.stroke();ctx.setLineDash([]);ctx.globalAlpha=1
  };
- d.traces.forEach((r,i)=>{let role=types[r.role]?r.role:'unclassified';if(!shown.has(role))return;
+ const side=activeSide();
+ if(box)for(const edge of d.envelope)paint(edge.map(screen),'#84acb9',1,true,false);
+ if(wheels)for(const item of d.wheels){if(['positive','negative'].includes(side)&&item.side!==side)continue;
+  paint(item.points.map(screen),item.kind==='tyre'?'#ced9e0':'#9dadb6',1.45,true,selected>=0)}
+ d.traces.forEach((r,i)=>{let role=types[r.role]?r.role:'unclassified';if(!shown.has(role)&&i!==selected)return;
+  const visible=photo?r.visible?.[photo.id]:null;
+  if(i!==selected){
+   if(side==='observed'&&!(photo?r.observed.includes(photo.id):r.observed.length))return;
+   if(['positive','negative'].includes(side)&&['negative','positive'].includes(r.side)&&r.side!==side&&($('sides').value!=='auto'||r.paired)&&!(photo&&visible))return;
+  }
   const fade=selected>=0?i!==selected:!!section&&section!==r.family;
-  const coords=r.points.map(screen);
+  const coords=visible&&$('sides').value!=='both'?r.points.map((p,k)=>visible.some(([a,b])=>r.arc[k]>=a&&r.arc[k]<=b)?screen(p):null):r.points.map(screen);
   paint(coords,types[role][1],i===selected?3:1.65,photo&&!r.observed.includes(photo.id),fade);
   if(!section||r.family===section)drawn.push({i,coords})
  });
- if(shown.has('section'))for(const row of d.banks){if(selected>=0&&row.name!==d.traces[selected].instance)continue;paint(row.points.map(screen),'#9ac0ff',2,false,false)}
- if(picked){let p=screen(picked.p);if(p){ctx.beginPath();ctx.arc(...p,6,0,Math.PI*2);ctx.fillStyle='#fff';ctx.fill();ctx.lineWidth=2;ctx.strokeStyle='#ba3c2b';ctx.stroke()}}
+ if(shown.has('section'))for(const row of d.banks){if(selected>=0&&row.name!==d.traces[selected].instance)continue;paint(row.points.map(screen),row.through?'#f6e05f':'#9ac0ff',2,false,false)}
+ if(showPoints&&selected<0&&!section){for(const [name,entry] of points){let p=screen(entry.xyz_mm);if(!p)continue;ctx.beginPath();ctx.arc(...p,3.2,0,Math.PI*2);ctx.fillStyle=entry.weak?'#ff956e':'#ffe696';ctx.fill();ctx.strokeStyle='#122025';ctx.lineWidth=1;ctx.stroke()}}
+ if(picked){let p=screen(picked.p);if(p){
+  aim=p;let obs=current?.reference_mm?screen(current.reference_mm):current?.pixel&&photo?.id===current.view?toScreen(current.pixel):null;
+  if(obs){aim=p.map((v,j)=>(v+obs[j])/2);paint([p,obs],'#fe806d',2,false,false)}
+  ctx.beginPath();ctx.arc(...p,6,0,Math.PI*2);ctx.fillStyle='#fff';ctx.fill();ctx.lineWidth=2;ctx.strokeStyle='#ba3c2b';ctx.stroke();
+  if(obs){let [x,y]=obs;paint([[x-8,y],[x+8,y]],'#4dffeb',2,false,false);paint([[x,y-8],[x,y+8]],'#4dffeb',2,false,false)}
+ }}
 }
 function locate(i,sample=null){
+ current=null;$('focus').value='';
  selected=i;$('rail').value=i;picked=null;
  if(i<0){put('location',section?(d.groups[section]?.title||''):'선 전체 표시');draw();return}
  let t=d.traces[i],text=t.name+' · '+(types[t.role]||types.unclassified)[0];
@@ -126,11 +166,30 @@ for(const el of document.querySelectorAll('[data-view]'))el.onclick=()=>view(el.
 $('photo').add(new Option('사진 선택',''));d.photos.forEach((p,i)=>$('photo').add(new Option(p.id+(p.P?' · 투영':''),i)));
 $('photo').onchange=()=>{let k=$('photo').value;if(k==='')return view('orbit');angle='photo';photo=d.photos[+k];pix=new Image;pix.onload=draw;pix.src=photo.frame;for(const b of document.querySelectorAll('[data-view]'))b.classList.remove('active');$('solo').disabled=!photo.P;reset()};
 $('home').onclick=reset;$('solo').onclick=()=>{baseOnly=!baseOnly;$('solo').classList.toggle('active',baseOnly);draw()};
+$('sides').onchange=()=>{locate(-1);draw()};
+if(priorities.length){
+ $('focusbox').hidden=false;put('focusTitle',(d.measured_only?'사진 검증점 ':priorities.some(p=>p.view)?'우선 검토 지점 ':'모서리 후보 ')+priorities.length);
+ $('focus').add(new Option('위치 선택',''));priorities.forEach((v,i)=>$('focus').add(new Option(v.text,i)));
+ function jump(n){
+  current=priorities[n];const i=d.traces.findIndex(t=>t.name===current.curve);if(i<0)return;
+  $('focus').value=n;selected=i;$('rail').value=i;picked={p:current.xyz_mm};section='';baseOnly=false;$('solo').classList.remove('active');
+  if(current.view){$('photo').value=d.photos.findIndex(p=>p.id===current.view);$('photo').onchange()}
+  else if(photo&&!photo.P)view('orbit');
+  put('location',current.text+' · XYZ ('+display(picked.p)+') mm');
+  zoom=photo?5:8;pan=[0,0];draw();
+  if(aim){pan=[canvas.clientWidth/2-aim[0],canvas.clientHeight/2-aim[1]];draw()}
+ }
+ $('focus').onchange=()=>$('focus').value===''?locate(-1):jump(+$('focus').value);
+ for(const [id,delta] of [['back',-1],['next',1]])$(id).onclick=()=>{let i=$('focus').value; jump(((i===''?(delta>0?-1:0):+i)+delta+priorities.length)%priorities.length)};
+}
 $('all').onclick=()=>choose('');
 $('rail').add(new Option('개별 선 선택',-1));d.traces.forEach((r,i)=>$('rail').add(new Option(r.name,i)));$('rail').onchange=()=>{const i=+$('rail').value;section='';locate(i)};
 for(const [id,[title,color]] of Object.entries(types)){if(!d.traces.some(t=>(types[t.role]?t.role:'unclassified')===id)&&!(id==='section'&&d.banks.length))continue;
- const l=document.createElement('label'),inp=document.createElement('input');inp.type='checkbox';inp.checked=true;l.style.setProperty('--c',color);inp.onchange=()=>{inp.checked?shown.add(id):shown.delete(id);draw()};l.append(inp,title);$('legend').append(l)}
+ const l=document.createElement('label'),inp=document.createElement('input');inp.type='checkbox';inp.checked=shown.has(id);l.style.setProperty('--c',color);inp.onchange=()=>{inp.checked?shown.add(id):shown.delete(id);draw()};l.append(inp,title);$('legend').append(l)}
+if(points.length){const l=document.createElement('label'),ctl=document.createElement('input');ctl.type='checkbox';ctl.checked=showPoints;ctl.onchange=()=>{showPoints=ctl.checked;draw()};l.style.setProperty('--c','#ffe696');l.append(ctl,'임시 3D 기준점 '+points.length);$('legend').append(l)}
 let complete=0;
+if(d.wheels?.length){const l=document.createElement('label'),ctl=document.createElement('input');ctl.type='checkbox';ctl.checked=wheels;ctl.onchange=()=>{wheels=ctl.checked;reset()};l.style.setProperty('--c','#b4c5cc');l.append(ctl,'규격 바퀴 · 직진 가정');$('legend').append(l)}
+if(d.envelope?.length){const l=document.createElement('label'),ctl=document.createElement('input');ctl.type='checkbox';ctl.onchange=()=>{box=ctl.checked;reset()};l.style.setProperty('--c','#84acb9');l.append(ctl,'제원 박스');$('legend').append(l)}
 for(const [k,group] of entries){const b=document.createElement('button');b.dataset.key=k;b.onclick=()=>choose(section===k?'':k);
  const title=document.createElement('span');title.textContent=group.title;
  const tag=document.createElement('b');tag.textContent=group.state==='present'?group.count+'개':group.state==='absent'?'해당 없음':'미확인';
@@ -152,4 +211,5 @@ canvas.onpointerup=e=>{if(drag&&Math.hypot(e.clientX-drag[0],e.clientY-drag[1])<
  let best=14,index=-1,j=null;for(const item of drawn)item.coords.forEach((v,s)=>{if(v){const a=Math.hypot(v[0]-e.offsetX,v[1]-e.offsetY);if(a<best){best=a;index=item.i;j=s}}});locate(index,j)}drag=null};
 canvas.onpointercancel=()=>drag=null;window.onresize=draw;
 view('orbit');locate(-1);if(!all.length&&d.photos.length){$('photo').value='0';$('photo').onchange()}
+if(d.measured_only&&priorities.length)$('next').click()
 </script></html>

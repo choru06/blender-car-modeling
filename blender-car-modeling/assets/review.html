@@ -33,6 +33,9 @@ aside{display:flex;flex-direction:column;max-height:calc(57vh + 170px);border-le
 <div><span>림 잔차 RMS · 가장 큰 값</span><b id="rim"></b></div>
 <div><span>별도 검증점 RMS</span><b id="err"></b></div>
 <div><span>최대 검증 오차</span><b id="max"></b></div></div>
+<div id="scaleRow" class="row" style="flex-wrap:wrap;gap:9px;padding:10px 0 18px;color:#c8d7df;font-size:13px">
+<span id="nativeScale"></span><span id="normalized"></span><strong id="trend"></strong>
+</div>
 <div id="main"><article><nav id="tabs"></nav>
 <div id="viewer"><canvas id="scene" aria-label="차체 사진에 3D 측정 결과 투영"></canvas><span id="cursor"></span><button id="reset">전체 보기</button></div>
 <div class="filters" id="options"></div>
@@ -98,6 +101,14 @@ function choose(k){
  selected=k;shot=report.shots[k];img=new Image();img.onload=draw;if(shot.source)img.src=shot.source;
  text('fov',fmt(shot.hfov,'°'));text('rim',fmt(Math.max(...shot.rim)));text('err',fmt(shot.validation.rms));text('max',fmt(shot.validation.maximum));
  text('conditions',Object.values(shot.conditions).join('  ·  ')||'촬영 조건 미기록');
+ const metric=shot.scale||{},diff=shot.change;
+ el('scaleRow').hidden=cabin;el('scaleRow').style.display=cabin?'none':'flex';
+ text('nativeScale','같은 촬영 원본 배율의 RMS  '+fmt(metric.reference_rms_px));
+ const kind=metric.span_basis==='body_long_side'?'차체 긴 변':'보이는 휠 중심 간격';
+ text('normalized',metric.span_basis?kind+' 1,000px당  '+fmt(metric.rms_per_1000):'비율을 잴 독립 기준 없음');
+ const labels={BETTER:'감소',WORSE:'증가',STABLE:'유사',NEW_VIEW:'새 시점',NO_COMMON_FRAME:'배율 비교 불가',NO_COMMON_CHECKS:'공통 검증점 없음',CHECK_SET_CHANGED:'검증점 변경 · 직접 비교 보류'};
+ el('trend').style.color=diff?.status==='WORSE'?'#ffab8c':'#b6e8db';
+ text('trend',diff?labels[diff.status]+(diff.matched?' · 공통 '+diff.matched+'점  '+fmt(diff.before_reference_px)+' → '+fmt(diff.after_reference_px):''):'');
  text('credit',shot.credit);
  if(cabin)text('rim',shot.lens.k1==null?'미측정':shot.lens.k1.toFixed(4));
  text('details',shot.rails.map(r=>r.id+(r.opposite?' (대칭)':'')+' '+(r.support==null?'관측 없음':Math.round(100*r.support)+'%')).join('  ·  '));
@@ -114,6 +125,9 @@ canvas.onpointerup=canvas.onpointercancel=()=>drag=null;
 window.onkeydown=e=>{if(e.code==='Space'&&e.target===document.body){e.preventDefault();original=true;draw()}};
 window.onkeyup=window.onblur=()=>{original=false;draw()};el('reset').onclick=reset;
 const terms={
+ REFERENCE_SCALE_MISS:'작게 리사이즈한 사진의 원본 배율 오차가 큼. 작은 이미지에서만 통과한 결과를 채택하지 않는다.',
+ CROP_MAPPING_UNKNOWN:'재편집한 사진과 기준 원본의 관계를 확인해야 비교할 수 있다.',
+ PAGE_UNRESOLVED:'표지나 흰 여백을 포함한 화면이다. 사진 영역과 원래 렌즈 중심을 확인한다.',
 CROP_UNKNOWN:'원본 사진인지 확인하고, 잘라낸 사진은 광학 중심을 보정한다.',
 STEERING_UNKNOWN:'앞바퀴가 돌아갔는지 확인하고 조향각을 지정한다.',
 APPROXIMATE_WHEEL:'하중이 걸린 반경과 림 테두리, 허브의 돌출량을 확인한다.',

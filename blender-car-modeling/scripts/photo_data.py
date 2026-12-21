@@ -78,6 +78,7 @@ def prepare(project, root, issues):
     car = lens.validate_car(project["car"])
     views, images, fix = {}, {}, {}
     tags = set()
+    thumbnails = {}
     check(project["photos"], "No photographs")
     for key, item in project["photos"].items():
         valid_name(key)
@@ -113,8 +114,7 @@ def prepare(project, root, issues):
                 return (a - a.mean()) / max(a.std(), 0.001)
 
             thumb = fingerprint(im)
-            for old, before in images.items():
-                earlier = fingerprint(before)
+            for old, earlier in thumbnails.items():
                 if (
                     min(
                         np.mean((thumb - earlier) ** 2),
@@ -129,6 +129,7 @@ def prepare(project, root, issues):
                         "Use another exposure with a different viewpoint.",
                         other=old,
                     )
+            thumbnails[key] = thumb
             images[key] = im
         elif not project.get("synthetic"):
             flag(
@@ -138,7 +139,7 @@ def prepare(project, root, issues):
                 "Attach the exact source used for the controls.",
                 "REVIEW",
             )
-        if not raw.get("variant"):
+        if str(raw.get("variant") or "").lower().strip() in ("", "unknown", "unconfirmed", "unsure"):
             flag(
                 issues,
                 "VARIANT_UNKNOWN",
@@ -256,7 +257,7 @@ def prepare(project, root, issues):
                 base(oid) not in t.get("exclude", []),
                 tag + ": explicitly excluded view in observations",
             )
-            xy = fix[base(oid)](array(raw, (2,), tag))
+            xy = fix[base(oid)](array(raw, (2,), tag + "." + oid))
             t["observations"][oid] = xy
             for name, role, other in observed.setdefault(base(oid), []):
                 if (

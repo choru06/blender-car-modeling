@@ -23,6 +23,10 @@ def load_plates(root, cfg):
     path = root / cfg["registration"]
     check(path.suffix.lower() == ".json", "A registered projection manifest is required")
     reg = read(path)
+    check(
+        reg.get("registration_status", "PASS") == "PASS",
+        "Resolve the orthographic calibration before measuring the drawings",
+    )
     origin = array(cfg.get("datum_mm", [0, 0, 0]), (3,), "datum_mm") / 1000
     check(not np.any(origin) or cfg.get("datum_source"), "Explain the independent datum")
     sources = {"registration": file_id(path)}

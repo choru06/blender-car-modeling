@@ -83,7 +83,78 @@ def evaluate(path, row):
     )
 
 
-def audit(item, paths, ids, issues):
+def check_profile(item, row, paths, test, issues):
+    """The extrapolated banks alone cannot distinguish a radius from a sharp turn."""
+    from corner_profile import infer
+    from curve_math import closest
+
+    key = item["id"]
+    t = test["t"]
+    if "through_mm" not in row:
+        flag(
+            issues,
+            "CORNER_SAMPLES",
+            key,
+            "Measure the center and both shoulders within this section. Two remote banks cannot establish a crease.",
+            "REVIEW",
+            t=t,
+        )
+        return
+    try:
+        path = paths[row.get("guide", item["rails"][0])]
+        xyz, axis = station_frame(path, t)
+        samples = array(row["through_mm"], (None, 3), "transition samples")
+        check(
+            max(abs((samples - xyz) @ axis), default=0.0) <= test["plane_tolerance_mm"],
+            "Transition samples must be in the same normal section",
+        )
+        p = infer(dict(row, resolve_width_mm=item.get("resolve_width_mm", 5.0)))
+    except (ValueError, TypeError, KeyError, np.linalg.LinAlgError) as e:
+        flag(issues, "CORNER_SECTION", key, str(e), "REVIEW", t=t)
+        return
+    test["profile"] = p
+    test["through_mm"] = samples
+    kind = p["classification"]
+    if kind == "unresolved":
+        flag(issues, "CORNER_UNRESOLVED", key, p["reason"], "REVIEW", t=t)
+    elif kind == "chamfer":
+        flag(
+            issues,
+            "PROFILE_CHAMFER",
+            key,
+            "Check two physical shoulders and the intervening flat band separately. A single crease loses the width.",
+            t=t,
+        )
+    elif kind != ("angular" if item["type"] == "hard_edge" else "rounded"):
+        flag(
+            issues,
+            "PROFILE_MISMATCH",
+            key,
+            "Use the independently supported profile. Check a changing radius or a fading edge before changing the whole feature.",
+            t=t,
+            observed=kind,
+        )
+    elif kind == "rounded" and len(item["rails"]) >= 2:
+        # The two tangent contacts must land on distinct spatial guides.
+        pts = p["transition_mm"][[0, -1]]
+        nearest = [closest(paths[k], pts)[0] for k in item["rails"] if k in paths]
+        error = min(
+            (max(a[0], b[1]) for i, a in enumerate(nearest) for j, b in enumerate(nearest) if i != j),
+            default=None,
+        )
+        test["roll_contact_mm"] = error
+        if error is None or error > item.get("edge_limit_mm", 4):
+            flag(
+                issues,
+                "ROLL_PLACEMENT",
+                key,
+                "Move the two transition rails to the measured flank contacts.",
+                t=t,
+                mm=error,
+            )
+
+
+def audit(item, paths, ids, issues, *, require_profile=False):
     key = item["id"]
     rows = item.get("stations", [])
     findings = []
@@ -129,6 +200,8 @@ def audit(item, paths, ids, issues):
             flag(issues, "FOLD_SECTION", key, str(exc))
             continue
         findings.append(test)
+        if require_profile or "through_mm" in row:
+            check_profile(item, row, paths, test, issues)
         if any(np.linalg.norm(test["xyz_mm"] - pos) < 1.0 for pos in marks):
             flag(
                 issues,

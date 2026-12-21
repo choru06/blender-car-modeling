@@ -48,7 +48,7 @@ def _collect(key, view, pose, tracks, issues):
                 continue
             point = np.asarray(r["xyz"]) * [1.0, flip(oid), 1.0]
             (fit if role == "tie" else test).append(np.r_[point, uv])
-            names[role].append(tag)
+            names[role].append(tag + ("~" if oid.endswith("~") else ""))
     X = np.asarray(fit, float).reshape(-1, 5)
     Y = np.asarray(test, float).reshape(-1, 5)
     all_rows = np.vstack([X, Y])
@@ -108,7 +108,7 @@ def _estimate(key, raw, view, X, Y, names, limits, issues):
             "Confirm physical Y sign. Use side 0 only for an axial view.",
         )
     cam.update(estimate=diagnostics, registration="landmarks", landmark_ids=names)
-    if len(set(names["check"])) < limits["min_checks"]:
+    if len({base(k) for k in names["check"]}) < limits["min_checks"]:
         flag(
             issues,
             "CHECK_COVERAGE",
@@ -119,6 +119,16 @@ def _estimate(key, raw, view, X, Y, names, limits, issues):
     if len(Y):
         err = np.linalg.norm(project(P, Y[:, :3]) - Y[:, 3:], axis=1)
         cam["validation"] = summary(err)
+        from vehicle_plan import fingerprint
+
+        cam["check_samples"] = [
+            dict(
+                id=("xyz:" + fingerprint(list(p[:3]))[:20] if j < len(view["checks"]) else label),
+                xy=p[3:],
+                error_px=e,
+            )
+            for j, (p, label, e) in enumerate(zip(Y, names["check"], err))
+        ]
         span = np.ptp(Y[:, 3:], axis=0) / [w, h]
         if np.any(span < [0.28, 0.1]):
             flag(

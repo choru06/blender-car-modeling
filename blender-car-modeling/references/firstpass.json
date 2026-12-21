@@ -1,0 +1,28 @@
+{
+  "paths": [
+    {
+      "id": "HoodSides",
+      "type": "shut",
+      "family": "hood",
+      "source": "Synthetic hood junctions",
+      "mirror": true,
+      "points": ["hood0", "hood2", "hood4", "hood6", "hood8", "hood10", "hood12"]
+    },
+    {
+      "id": "Cowl",
+      "type": "shut",
+      "family": "windscreen",
+      "source": "Synthetic cowl contact",
+      "mirror": true,
+      "points": ["hood12", "cowl2", "cowl4", "cowl6", "cowl8", "cowl10", "cowl12"]
+    },
+    {
+      "id": "Beltline",
+      "type": "trim",
+      "family": "side_glass",
+      "source": "Synthetic trim endpoints",
+      "mirror": true,
+      "points": ["hood12", "belt2", "belt4", "belt6", "belt8", "belt10", "belt12"]
+    }
+  ]
+}

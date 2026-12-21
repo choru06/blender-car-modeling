@@ -109,6 +109,11 @@ call(
         tests / "test_seamfit.py",
         tests / "test_envelope.py",
         tests / "test_workflow.py",
+        tests / "test_survey.py",
+        tests / "test_corners.py",
+        tests / "test_spotcheck.py",
+        tests / "test_ortho.py",
+        tests / "test_rapid.py",
         tests / "test_cabin.py",
         tests / "test_drawings.py",
         "--tb=short",
@@ -124,6 +129,246 @@ require(
 )
 guides = dst / "photos/Guides.blend"
 controls = dst / "photos/controls.json"
+import copy
+
+batch_input = copy.deepcopy(case)
+for data in batch_input["photos"].values():
+    data["image"] = str(fixture.parent / data["image"])
+for rrow, fam in zip(batch_input["rails"], ("hood", "windscreen", "side_glass")):
+    rrow["family"] = fam
+first_path = spec("first-seeds", batch_input)
+tool("preflight", "preflight", first_path)
+initial = tool("initial_3d", "firstpass", first_path, code=2)
+require(
+    initial["approval_state"] == "BLOCKED"
+    and initial["brief"]["curves"] == 6
+    and initial["brief"]["poses"] == 4,
+    "Partial 3D draft missing or falsely approved",
+)
+rows = json.loads((dst / "initial_3d/rough-poses.json").read_text())
+require(
+    len(rows["landmarks"]) >= 20
+    and not any(batch_input["tracks"][name]["role"] in ("check", "probe") for name in rows["landmarks"]),
+    "Reserved marks influenced the initial pass",
+)
+require(
+    (dst / "initial_3d/Draft.blend").is_file() and (dst / "initial_3d/review.html").is_file(),
+    "No saved first pass",
+)
+require(
+    initial["brief"]["subd"]["curves"] == 6 and initial["brief"]["subd"]["peak_mm"] < 0.01,
+    "Transient Catmull-Clark failed",
+)
+require(
+    initial["brief"]["joins"]["count"] == 4 and not initial["brief"]["joins"]["review"],
+    "Shared endpoints not matched",
+)
+layout = json.loads((dst / "initial_3d/Draft.json").read_text(encoding="utf8"))["guide_layers"]
+require(layout["Y+ opposite"]["hidden"] and not layout["Y- near"]["hidden"], "Far-side display")
+run("render_layers", "render_draft", dst / "initial_3d", scene=dst / "initial_3d/Draft.blend")
+v = batch_input["photos"]["ForeP"]
+marks = [
+    dict(
+        id=t,
+        curve="hood.direct",
+        side="positive",
+        basis="shut",
+        pixel=batch_input["tracks"][t]["observations"]["ForeP"],
+    )
+    for t in ["hood1", "hood3", "hood5", "hood7", "hood9", "hood11"]
+]
+hold = dict(
+    photos=dict(
+        ForeP=dict(
+            size=v["size"], image=v["image"], camera=rows["per_view"]["ForeP"]["camera"], samples=marks
+        )
+    )
+)
+scene = dst / "initial_3d/Draft.blend"
+test = tool("held_lines", "spotcheck", spec("frozen-clicks", hold), scene=scene, code=2)
+require(
+    test["brief"]["count"] == 6
+    and test["status"] == "REVIEW"
+    and "outliers.jpg" in test["artifacts"]
+    and "review.html" in test["artifacts"],
+    "Spotcheck output",
+)
+marks[0]["pixel"][1] += 80
+repeat = tool(
+    "held_edit",
+    "spotcheck",
+    spec("relabel", hold),
+    scene=scene,
+    extra=["--previous", dst / "held_lines/report.json"],
+    code=2,
+)
+require(
+    repeat["brief"]["reused_blender"]
+    and not repeat["brief"]["same_test"]
+    and repeat["brief"]["frozen"] == 6
+    and repeat["status"] == "FAIL",
+    "Reclick changed frozen comparison",
+)
+profile = tool("profiles", "corners", ref / "corners.json", code=2)
+require(
+    profile["brief"]["proposed_spans"] == 8
+    and profile["brief"]["groups"] == {"angular": 1, "rounded": 1, "chamfer": 1},
+    "Corner profiles unresolved",
+)
+ortho = tool("registered_sheets", "ortho", ref / "ortho.json", code=2)
+require(
+    ortho["brief"]["curves"] == 4
+    and ortho["brief"]["registration"] == "PASS"
+    and "ORTHO_NATIVE" not in ortho["codes"],
+    "Orthographic alignment failed",
+)
+verified = tool("registered_drawing_check", "drawings", dst / "registered_sheets/drawings.json")
+require(
+    verified["status"] == "PASS" and not verified["ready_for_panel_trial"],
+    "Raw sheets should reach native checks only",
+)
+project = spec(
+    "iteration",
+    dict(
+        case=str(first_path), holdout=str(dst / "frozen-clicks.json"), profiles=str(ref / "corners.json")
+    ),
+)
+call("iteration_build", [*car, "iterate", project, dst / "runs"], code=2)
+one = dst / "runs/r00001"
+require(
+    all((one / f).is_file() for f in ("guide-index.csv", "junctions.csv", "held/photo-checks.csv")),
+    "Missing local review tables",
+)
+queue = json.loads((one / "queue.json").read_text(encoding="utf8"))
+require(
+    queue["brief"]["held"] == 6
+    and queue["brief"]["lines"] == 6
+    and (one / "held/outliers.jpg").is_file()
+    and not (one / "line_export.py.log").exists(),
+    "Repeated Blender in the same inspection",
+)
+call("iteration_no_op", [*car, "iterate", project, dst / "runs"], code=2)
+require(
+    not (dst / "runs/r00002").exists()
+    and '"unchanged":true' in (dst / "iteration_no_op.log").read_text(),
+    "No-op should reuse the complete revision",
+)
+spec(
+    "iteration",
+    dict(case=str(first_path), holdout=str(dst / "relabel.json"), profiles=str(ref / "corners.json")),
+)
+call("iteration_edit", [*car, "iterate", project, dst / "runs"], code=2)
+second_run = dst / "runs/r00002"
+delivery = tool("local_delivery", "handoff", second_run, code=2)
+require(
+    "Line-review.zip" in delivery["artifacts"]
+    and delivery["status"] == "FAIL"
+    and delivery["approval_state"] == "BLOCKED",
+    "Packaging must not relabel conflicting measurements",
+)
+from zipfile import ZipFile
+
+with ZipFile(dst / "local_delivery/Line-review.zip") as review_files:
+    require(
+        review_files.testzip() is None
+        and "held/photo-checks.csv" in review_files.namelist()
+        and "native.json" not in review_files.namelist(),
+        "Check local archive contents",
+    )
+tampered = dst / "changed_after_review"
+shutil.copytree(second_run, tampered)
+(tampered / "review.html").write_text("changed")
+denied = tool("stale_local", "handoff", tampered, code=1)
+require(
+    denied["status"] == "ERROR" and not (dst / "stale_local/Line-review.zip").exists(),
+    "Refuse stale or edited review artifacts",
+)
+delta = json.loads((second_run / "result.json").read_text(encoding="utf8"))
+require(
+    delta["status"] == "FAIL"
+    and delta["brief"]["cached"]
+    and not (second_run / "draft_scene.py.log").exists(),
+    "Re-click reran Blender or hid a failure",
+)
+require(
+    "SPOT_TRAINING_VIEW" in delta["codes"]
+    and "SPOT_SET_CHANGED" in delta["codes"]
+    and (second_run / "review.html").is_file(),
+    "Re-click comparison or exposure guard missing",
+)
+reused = tool(
+    "initial_reuse",
+    "firstpass",
+    first_path,
+    extra=["--previous", dst / "initial_3d/overview.json"],
+    code=2,
+)
+require(reused["brief"]["reused_blender"], "Identical rough pose needs no new Blender process")
+broken = copy.deepcopy(batch_input)
+for tag in ("c0", "t1", "t3"):
+    broken["tracks"][tag]["observations"]["ForeP"] = [None, [100, 99]]
+bad = tool("input_errors", "photos", spec("bad-camera-case", broken), code=2)
+require(
+    bad["brief"]["errors"] == 3
+    and "PIXEL_SHAPE" in bad["codes"]
+    and "Guides.blend" not in bad["artifacts"],
+    "Did not identify all malformed clicks before the solve",
+)
+saved = tool("repeated_photos", "photos", fixture, extra=["--previous", dst / "photos/audit.json"])
+require(
+    saved["brief"]["reused_wheels"] == 4 and saved["brief"]["changes"] == {"STABLE": 4},
+    "Reference pixel comparison on an unchanged scene",
+)
+faulty = copy.deepcopy(batch_input)
+faulty["photos"]["ForeP"]["wheels"][0]["hub"][1] += 0.2
+faulty["tracks"]["c1"]["observations"]["ForeP"][0] += 24.0
+bad = tool(
+    "changed_holdout",
+    "photos",
+    spec("edit-one", faulty),
+    extra=["--previous", dst / "photos/audit.json"],
+    code=2,
+)
+require(
+    bad["brief"]["reused_wheels"] == 3
+    and bad["brief"]["changes"].get("CHECK_SET_CHANGED", 0) > 0
+    and bad["status"] == "FAIL",
+    "Stale camera result or lost check incorrectly reused",
+)
+markers = copy.deepcopy(batch_input)
+markers["rails"] = []
+markers["tracks"] = {k: v for k, v in markers["tracks"].items() if v["role"] == "tie"}
+points = tool("point_review", "firstpass", spec("just_points", markers), code=2)
+require(
+    points["brief"]["landmarks"] == 6
+    and not points["brief"]["curves"]
+    and (dst / "point_review/Draft.blend").exists(),
+    "No point-first review",
+)
+refine = tool(
+    "refined_draft",
+    "firstpass",
+    fixture,
+    extra=[
+        "--registration",
+        dst / "photos/audit.json",
+        "--request",
+        spec("paths", dict(paths=batch_input["rails"])),
+    ],
+    code=2,
+)
+require(
+    refine["brief"]["curves"] == 6 and not refine["ready_for_panel_trial"],
+    "Refined registration must remain a draft",
+)
+draft_block = tool(
+    "draft_block",
+    "lines",
+    spec("draft-missing-inventory", dict(sources={}, features={})),
+    scene=dst / "initial_3d/Draft.blend",
+    code=2,
+)
+require(draft_block["approval_state"] == "BLOCKED", "Draft reached final approval state")
 run("edits", "native_edit", controls, dst / "edits.json", scene=guides)
 tool("reopen", "recheck", controls, guides)
 request = spec(
@@ -333,10 +578,27 @@ require(
     "Missing consent passed",
 )
 tool("intake", "start", skill / "assets/fixture", code=2)
+require(
+    (dst / "intake/project.json").exists() and (dst / "intake/survey.json").exists(),
+    "Missing compact survey",
+)
 blocked = tool("survey", "lines", dst / "intake/lineplan.json", guides, ["--controls", controls], 2)
 require(blocked["approval_state"] == "BLOCKED", "A few spatial lines are not full coverage")
 survey = dst / "intake"
 call("draft_input", [*python, tests / "first_pass.py", dst / "photos", survey, skill / "assets/fixture"])
+corners = tool(
+    "local_proposals",
+    "draft",
+    survey / "demo.json",
+    extra=["--request", dst / "profiles/proposals.json"],
+    code=2,
+)
+require(
+    corners["brief"]["subd"]["curves"] == 8
+    and corners["brief"]["joins"]["count"] == 5
+    and not corners["brief"]["joins"]["review"],
+    "Lost corner span or tangency",
+)
 batch = ["--request", survey / "batch.json"]
 rough = tool("draft_first", "draft", survey / "demo.json", extra=batch, code=2)
 require(

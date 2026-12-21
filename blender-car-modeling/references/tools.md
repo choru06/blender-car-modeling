@@ -7,6 +7,8 @@ $S = "$HOME/.codex/skills/blender-car-modeling"
 $T = "$S/scripts/car.py"
 $R = "$S/references"
 python -B $T doctor
+python -B $T iterate "$R/iterate.json" ./survey-runs
+python -B $T ortho "$R/ortho.json" ./registered-sheets
 python -B $T drawings "$R/drawings.json" ./traced
 python -B $T edgecheck "$R/edgecheck.json" ./scores --blend ./traced/Guides.blend --controls ./traced/controls.json
 python -B $T photos "$S/assets/fixture/case.json" ./demo
@@ -18,12 +20,20 @@ python -B $T cutcheck "$R/compound.json" ./dual --blend "$S/assets/CompoundDemo.
 python -B $T panel "$R/shading.json" ./normals --blend "$S/assets/PanelDemo.blend" --hints
 ~~~
 
-Use a new output directory each time. Use `--blender <absolute executable>` or BLENDER_EXE if needed. The wrapper starts Blender in a clean background process with automatic scripts disabled. Simple parameter drivers are embedded in the cut demo. Keep the saved original. Files containing linked external assets should be tested again at their delivery path.
+Use a new output directory each time except for iterate, which manages numbered revisions in a dedicated directory. Use `--blender <absolute executable>` or BLENDER_EXE if needed. The wrapper starts Blender in a clean background process with automatic scripts disabled. Simple parameter drivers are embedded in the cut demo. Keep the saved original. Files containing linked external assets should be tested again at their delivery path.
 
 | Command after car.py | Scope |
 | --- | --- |
 | doctor | Check executable and host packages. |
-| start pictures intake | Index reference photos, detect duplicates, prepare camera inputs and the full vehicle inventory. The agent completes the records. |
+| start pictures intake | Index photos, detect print borders and repeated shots, rank axle candidates and prepare inputs. Preserve IDs with --previous old/lineplan.json. |
+| iterate intake/project.json runs | [Default survey](first-pass.md). Prepare survey.json once, then repeat after each set of changes. Reuses unchanged results and returns three priority groups. |
+| handoff runs/r00001 local | Package a hash-checked draft, offline review and CSV tables in Line-review.zip. Keeps the original review status. Contains photos. Never publish this archive with the skill. |
+| preflight case.json out | Check exterior input structure, physical sides, dimensions, image identity and part conflicts before fitting. |
+| firstpass case.json out --request survey.json | Initial spatial landmarks and curves. Optional --registration audit.json or rimhint report.json, --previous old/overview.json. |
+| ortho sheets.pdf intake | [Design sheets](ortho.md). Also accepts one image or a local folder. Select figures and identify datums in ortho.json. |
+| ortho intake/ortho.json out | Register axes and scales, test independent dimensions and generate drawing windows, stations and a spatial preview. Use --previous with an earlier ortho output folder. |
+| corners profiles.json out | [Corner profiles](corner-review.md) with independent measurements, or confirmed gap scanning using --registration pose/audit.json. |
+| spotcheck held.json out --blend Draft.blend | Reopen the actual curves and rank residuals per view and side. Use --previous old/report.json for frozen comparisons. |
 | rimhint seed.json out | Measure actual cap and rim candidates, perturb inputs and diagnose systematic discrepancies. Use --previous prior/report.json to reuse unchanged per-view fits. |
 | draft lineplan.json out --request paths.json | Build an unapproved spatial first pass or inspect an existing line-only file. Use --previous prior/overview.json to compare revisions. |
 | seamfit case.json out --registration pose/audit.json --request paths.json --hints | Compare provisional 3D adjustments against independently held photos. |

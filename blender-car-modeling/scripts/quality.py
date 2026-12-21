@@ -53,7 +53,10 @@ def write(path, result):
 
 
 def array(x, shape, what):
-    a = np.asarray(x, dtype=float)
+    try:
+        a = np.asarray(x, dtype=float)
+    except (ValueError, TypeError) as exc:
+        raise ValueError(f"{what}: expected finite numeric array {shape}") from exc
     check(
         a.ndim == len(shape)
         and all(k is None or k == s for k, s in zip(shape, a.shape))

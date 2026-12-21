@@ -36,6 +36,8 @@ def present(case, report, views, images, matrices, paths, tracks, dest):
             source=encode(images[k]) if k in images else "",
             hfov=info["hfov_deg"],
             validation=info.get("validation", {}),
+            scale=info.get("scale_check", {}),
+            change=(report.get("progress") or {}).get("views", {}).get(k),
             rim=[e["rim"]["rms"] for e in info["wheel_metrics"].values() if "rim" in e],
             box=project(P, v["corners"]).tolist() if "corners" in v else [],
             wheels=[],

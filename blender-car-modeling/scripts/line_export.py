@@ -13,6 +13,11 @@ from quality import read, write, flag, result, check, file_id
 
 def snapshot(controls=None):
     scene = bpy.context.scene
+    if bpy.app.background and scene.view_layers.get("03 All guides") and scene.objects.get("Line draft"):
+        # Activate the complete evaluation layer in this private read-only process.
+        # The saved near-side presentation must not hide any guide from the audit.
+        bpy.context.window.view_layer = scene.view_layers["03 All guides"]
+        bpy.context.view_layer.update()
     factor = scene.unit_settings.scale_length * 1000
     issues = []
     rails = {}

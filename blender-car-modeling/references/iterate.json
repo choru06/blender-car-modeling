@@ -1,0 +1,5 @@
+{
+  "case": "../assets/fixture/case.json",
+  "request": "firstpass.json",
+  "profiles": "corners.json"
+}

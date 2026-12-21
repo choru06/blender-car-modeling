@@ -238,12 +238,9 @@ def validate_geometry(plan, meta, controls, instances, claims, ids, issues):
                     "REVIEW",
                 )
             points = np.array(curves[name]["points_mm"])
-            if not r.get("mirror") and node.get("side") in ("positive", "negative"):
-                sign = 1 if node["side"] == "positive" else -1
-                if sign * np.median(points[:, 1]) <= 0:
-                    flag(
-                        issues, "GUIDE_WRONG_SIDE", name, "Check the physical side in world coordinates."
-                    )
+            from spatial_checks import check_side
+
+            check_side(name, points, "paired" if r.get("mirror") else node.get("side"), issues)
             (direct if positive else mates)[rid] = points
             by_object[name] = dict(
                 instance=label,
@@ -265,7 +262,7 @@ def validate_geometry(plan, meta, controls, instances, claims, ids, issues):
         if item.get("side") == "paired":
             check_loop(key, item, mates, issues)
         if item["type"] in ("soft_roll", "hard_edge"):
-            folds[key] = feature_turn.audit(item, direct, ids, issues)
+            folds[key] = feature_turn.audit(item, direct, ids, issues, require_profile=True)
         inner = item.get("inner", {})
         if inner.get("state") == "present":
             if not inner.get("rails") or not item.get("rails"):

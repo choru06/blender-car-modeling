@@ -10,6 +10,8 @@ A Codex skill and local Blender tools for reconstructing car proportions from ph
 
 ## 작업 순서
 
+버전 2.6은 입력에 따라 두 경로를 제공한다. [사진](blender-car-modeling/references/first-pass.md)은 바퀴 후보와 공통 기준점으로 전체 비율부터 확인한다. [정투상 도면](blender-car-modeling/references/ortho.md)은 키프리스 등에서 받은 PDF나 이미지의 기준점으로 축척과 위치를 계산한다. [모서리 및 사진 검증](blender-car-modeling/references/corner-review.md)은 형상 수정과 측정점 변경을 따로 평가한다.
+
 1. **사진 정합** — 휠베이스, 윤거, 림, 타이어와 독립 기준점으로 사진마다 카메라를 추정한다. 크롭, 왜곡, 트림과 조향 상태를 점검한다.
 2. **차량 전체 선 초안** — 보닛, 도어, 유리, 램프 조립 경계, 흡기구의 입구와 안쪽 턱을 구분한다. 반사띠를 실제 능선으로 오인하지 않도록 여러 시점과 단면을 대조한다.
 3. **사용자 검토** — 로컬 HTML에서 선을 돌려 보고 사진에 투영한다. 선을 선택하면 이름과 3D 좌표로 수정 의견을 남길 수 있다. 같은 버전에 대한 명시적인 승인이 있어야 면 작업으로 넘어간다.
@@ -34,15 +36,18 @@ Codex를 다시 시작해 설치한 스킬을 불러온다. ZIP으로 설치하�
 
 ## 로컬에서 시험하기
 
-아래 명령은 포함된 합성 사진과 관측점으로 카메라 정합 및 3D 가이드 생성을 시험한다. 같은 결과 폴더를 덮어쓰지 않으므로 다시 실행할 때는 새 경로를 지정한다.
+아래 명령은 포함된 합성 사진과 도면으로 카메라 정합과 3D 가이드 생성을 시험한다. `iterate`는 같은 경로에서 반복한다. 다른 명령은 새 출력 경로를 지정한다. 초안 단계의 `REVIEW`는 정상적인 검토 대기 상태이며 종료 코드는 2다.
 
 ~~~powershell
 $S = './blender-car-modeling'
+python -B "$S/scripts/car.py" iterate "$S/references/iterate.json" ./work/runs
+python -B "$S/scripts/car.py" ortho "$S/references/ortho.json" ./work/sheets
 python -B "$S/scripts/car.py" photos "$S/assets/fixture/case.json" ./work/demo
 python -B "$S/scripts/car.py" recheck ./work/demo/controls.json ./work/check --blend ./work/demo/Guides.blend
 ~~~
 
-- `work/demo/review.html`에서 사진별 투영을 확인한다.
+- `work/runs/r00001/review.html`과 `work/sheets/draft/review.html`에서 첫 초안과 정투상 투영을 본다. 같은 입력으로 `iterate`를 반복하면 기존 검토본을 재사용한다.
+- `work/demo/review.html`에서 정밀 정합 결과를 확인한다.
 - `work/demo/Guides.blend`에서 편집 가능한 3D 선과 섭디 경계를 확인한다.
 - [패널 예제](blender-car-modeling/assets/CompoundDemo.blend)와 [Geometry Nodes 라이브러리](blender-car-modeling/assets/VehicleNodes.blend)를 사용할 때는 [절단 가이드](blender-car-modeling/references/cutting.md)를 참고한다.
 

@@ -102,16 +102,57 @@ def job(a, folder):
     outcome = folder / "report.json"
     log = folder / "blender.log"
     tool = a.action
-    if a.blend and tool in ("photos", "drawings", "measure", "rimhint", "seamfit", "start", "confirm"):
+    if a.blend and tool in (
+        "photos",
+        "drawings",
+        "measure",
+        "rimhint",
+        "seamfit",
+        "start",
+        "confirm",
+        "preflight",
+        "firstpass",
+        "corners",
+    ):
         raise ValueError("This operation does not edit an existing blend file")
     if a.controls and (tool not in ("loft", "edgecheck", "lines") or not a.blend):
         raise ValueError("--controls requires lines, loft or edgecheck with a saved guide file")
     if a.analysis_only and tool != "photos":
         raise ValueError("--analysis-only applies to photos")
-    if (a.registration or a.request) and tool not in ("measure", "seamfit", "draft"):
-        raise ValueError("--registration and --request apply to measure, draft or seamfit")
-    if a.previous and tool not in ("lines", "draft", "rimhint"):
-        raise ValueError("--previous requires draft, lines or rimhint")
+    if tool == "handoff":
+        if any((a.previous, a.blend, a.registration, a.request, a.trial, a.hints)):
+            raise ValueError("handoff needs only an iterate revision and a fresh output folder")
+        from handoff import run
+
+        return run(src, folder)
+    if tool == "corners":
+        if a.request or a.previous or a.trial or a.hints:
+            raise ValueError("corners takes a profile specification and optional --registration")
+        from corners import run
+
+        return run(src, folder, a.registration)
+    if (a.registration or a.request) and tool not in ("measure", "seamfit", "draft", "firstpass"):
+        raise ValueError("--registration and --request apply to measure, draft, firstpass or seamfit")
+    if a.previous and tool not in (
+        "lines",
+        "draft",
+        "rimhint",
+        "firstpass",
+        "start",
+        "photos",
+        "spotcheck",
+        "iterate",
+        "ortho",
+    ):
+        raise ValueError(
+            "--previous requires start, photos, firstpass, draft, lines, spotcheck or rimhint"
+        )
+    if tool in ("preflight", "rimhint"):
+        from photo_preflight import run as validate
+
+        _, out = validate(src, folder, "auto" if tool == "preflight" else tool)
+        if tool == "preflight" or out["status"] == "FAIL":
+            return out
     if a.trial and tool not in ("place", "align", "loft", "cut", "organize", "bodyfit"):
         raise ValueError("--trial applies to place, align, loft, cut, bodyfit or organize")
     if a.hints and tool not in (
@@ -126,10 +167,8 @@ def job(a, folder):
         raise ValueError(
             "--hints applies to place, panel, recheck, sections, occupant, bodyfit or seamfit"
         )
-    if tool == "draft":
-        from draft import run
-
-        if not a.request:
+    if tool in ("draft", "firstpass", "spotcheck", "iterate", "ortho"):
+        if tool == "draft" and not a.request:
             raise ValueError(
                 "Supply --request with the whole draft, or bindings for the current line file"
             )
@@ -155,6 +194,24 @@ def job(a, folder):
                 folder / (script + ".log"),
             )
 
+        if tool == "spotcheck":
+            from spotcheck import run
+
+            return run(src, folder, a.blend, a.previous, background)
+        if tool == "iterate":
+            from iterate import run
+
+            return run(src, folder, a.previous, background, shutil.which(a.blender))
+        if tool == "ortho":
+            if a.blend:
+                raise ValueError("Use ortho with sheets or their registration job")
+            from ortho import run
+
+            return run(src, folder, a.previous, background, shutil.which(a.blender))
+        if tool == "firstpass":
+            from first_pass import run
+        else:
+            from draft import run
         return run(
             src,
             a.request,
@@ -231,7 +288,7 @@ def job(a, folder):
     if tool == "start":
         from intake import run
 
-        return run(src, folder)
+        return run(src, folder, a.previous)
     if tool == "rimhint":
         from rimhint import run
 
@@ -244,7 +301,7 @@ def job(a, folder):
         from photos import audit
         from quality import file_id, read
 
-        return audit(read(src), src.parent, folder, a.blender, a.analysis_only, file_id(src))
+        return audit(read(src), src.parent, folder, a.blender, a.analysis_only, file_id(src), a.previous)
     if tool == "measure":
         if not a.registration or not a.request:
             raise ValueError("measure needs --registration audit.json and --request points.json")
@@ -324,6 +381,13 @@ def main():
         choices=[
             "doctor",
             "start",
+            "preflight",
+            "firstpass",
+            "iterate",
+            "handoff",
+            "ortho",
+            "spotcheck",
+            "corners",
             "draft",
             "lines",
             "confirm",
@@ -353,9 +417,26 @@ def main():
     if a.action == "library" and a.folder is None:
         a.folder = a.spec
         a.spec = HERE / "panel_library.py"
-    if not a.spec or not a.folder or a.folder.exists():
+    if not a.spec or not a.folder or (a.folder.exists() and a.action != "iterate"):
         parser.error("Provide input JSON and a fresh output folder")
     folder = a.folder.resolve()
+    if a.action == "iterate":
+        from iterate import revision, record
+
+        try:
+            folder, stamp, cached = revision(a)
+        except (OSError, KeyError, ValueError, TypeError) as exc:
+            parser.error(str(exc))
+        if cached:
+            result = (
+                cached
+                if a.full
+                else dict(
+                    tool=a.action, status=cached["status"], run=folder.name, next=cached["brief"]["next"]
+                )
+            )
+            print(json.dumps(dict(result, unchanged=True), ensure_ascii=True, separators=(",", ":")))
+            return 2
     folder.mkdir(parents=True)
     try:
         info = job(a, folder)
@@ -393,6 +474,8 @@ def main():
         )
         code = 1
     put(folder / "result.json", gate)
+    if a.action == "iterate" and code != 1:
+        record(folder, a.spec, stamp)
     short = {
         k: v
         for k, v in gate.items()

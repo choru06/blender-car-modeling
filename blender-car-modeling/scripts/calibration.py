@@ -177,8 +177,35 @@ def wheel_group(project, views, tracks, issues):
     raw = {}
     init = {}
     starts = {}
+    reuse = {}
+    reused = []
+    from vehicle_plan import fingerprint
+    from quality import file_id
+
+    engine = file_id(lens.__file__)
     for name, v in views.items():
-        q, stats = lens.solve(c, v, False)
+        stamp = fingerprint(
+            [
+                engine,
+                c,
+                v["width"],
+                v["height"],
+                v["side"],
+                v["principal"],
+                v.get("fixed_f"),
+                v["wheels"],
+                v.get("_digest"),
+            ]
+        )
+        rec = v.get("_wheel_seed", {})
+        if rec.get("key") == stamp and rec.get("digest") == fingerprint(rec.get("values")):
+            q = np.asarray(rec["values"]["q"], float)
+            stats = rec["values"]["stats"]
+            reused.append(name)
+        else:
+            q, stats = lens.solve(c, v, False)
+        val = dict(q=q, stats=stats)
+        reuse[name] = dict(key=stamp, values=val, digest=fingerprint(val))
         starts[name] = stats
         raw[name] = lens.camera(q, v)
         if stats["box_spread_px"] > cfg["worst_px"]:
@@ -239,7 +266,7 @@ def wheel_group(project, views, tracks, issues):
         details[tag] = dict(record, role=t["role"])
         if t["role"] == "check":
             for oid, e in record["heldout_px"].items():
-                evals[base(oid)].append((tag, e, t["observations"][oid]))
+                evals[base(oid)].append((tag, e, t["observations"][oid], oid.endswith("~")))
             if not record["heldout_px"]:
                 flag(
                     issues,
@@ -252,9 +279,15 @@ def wheel_group(project, views, tracks, issues):
         known = v["checks"]
         errors = list(np.linalg.norm(lens.pixel(matrices[name], known[:, :3]) - known[:, 3:], axis=1))
         coords = list(known[:, 3:])
-        for tag, val, uv in evals[name]:
+        samples = [
+            dict(id="xyz:" + fingerprint(list(a[:3]))[:20], xy=a[3:], error_px=e)
+            for a, e in zip(known, errors)
+        ]
+        for tag, val, uv, reflected in evals[name]:
             errors.append(val)
             coords.append(uv)
+            samples.append(dict(id=tag + ("~" if reflected else ""), xy=uv, error_px=val))
+        cameras[name]["check_samples"] = samples
         if len(known) + len(set(item[0] for item in evals[name])) < cfg["min_checks"]:
             flag(
                 issues,
@@ -290,5 +323,7 @@ def wheel_group(project, views, tracks, issues):
         starts=starts,
         bundle=joint,
         validation_points=details,
+        wheel_seeds=reuse,
+        reused_wheels=reused,
         limits=cfg,
     ), matrices

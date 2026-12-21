@@ -1,0 +1,127 @@
+{
+  "source": "Synthetic isolated glazing with analytic drawing datums. No vehicle dimensions implied.",
+  "synthetic": true,
+  "vehicle": "Analytic glazing",
+  "datums_mm": {
+    "A": [-1250, -700, 150],
+    "B": [1100, 600, 1150],
+    "C": [-850, 300, 950],
+    "D": [800, -400, 250]
+  },
+  "views": {
+    "side": {
+      "image": "../assets/plates/side.png",
+      "orientation": "side",
+      "axes": ["+x", "-z"],
+      "anchors": {
+        "A": [105, 525],
+        "B": [1092, 105]
+      },
+      "checks": {
+        "C": [273, 189],
+        "D": [966, 483]
+      }
+    },
+    "top": {
+      "image": "../assets/plates/top.png",
+      "orientation": "top",
+      "axes": ["+x", "-y"],
+      "anchors": {
+        "A": [105, 714],
+        "B": [1092, 168]
+      },
+      "checks": {
+        "C": [273, 294],
+        "D": [966, 588]
+      }
+    },
+    "front": {
+      "image": "../assets/plates/front.png",
+      "orientation": "front",
+      "axes": ["+y", "-z"],
+      "anchors": {
+        "A": [126, 525],
+        "B": [672, 105]
+      },
+      "checks": {
+        "C": [546, 189],
+        "D": [252, 483]
+      }
+    },
+    "opposite": {
+      "image": "../assets/plates/opposite.png",
+      "orientation": "opposite",
+      "axes": ["+x", "-z"],
+      "anchors": {
+        "A": [105, 525],
+        "B": [1092, 105]
+      },
+      "checks": {
+        "C": [273, 189],
+        "D": [966, 483]
+      }
+    }
+  },
+  "limits": {
+    "noise_px": 0.65,
+    "tol_mm": 3.5,
+    "max_probe_mm": 4.8,
+    "sigma_mm": 2.5,
+    "max_px": 2,
+    "mirror_mm": 4.8
+  },
+  "rails": [
+    {
+      "id": "Cowl",
+      "kind": "glass",
+      "family": "windscreen",
+      "boundary_evidence": "Physical glass border in two elevations",
+      "axis": "y",
+      "mirror": true,
+      "tol_mm": 1.65,
+      "range_mm": [-20, -640, 32],
+      "views": {
+        "front": {
+          "window": [207, 296],
+          "pick": "border"
+        },
+        "top": {
+          "window": [80, 280],
+          "pick": "border"
+        }
+      },
+      "holdout": {
+        "side": {},
+        "opposite": {
+          "mirror": true
+        }
+      }
+    },
+    {
+      "id": "Header",
+      "kind": "glass",
+      "family": "windscreen",
+      "boundary_evidence": "Physical glass border in two elevations",
+      "axis": "y",
+      "mirror": true,
+      "tol_mm": 1.65,
+      "range_mm": [-20, -640, 32],
+      "views": {
+        "front": {
+          "window": [45, 180],
+          "pick": "border"
+        },
+        "top": {
+          "window": [407, 610],
+          "pick": "border"
+        }
+      },
+      "holdout": {
+        "side": {},
+        "opposite": {
+          "mirror": true
+        }
+      }
+    }
+  ]
+}

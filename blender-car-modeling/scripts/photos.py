@@ -42,12 +42,29 @@ def run_blender(spec, out, exe):
     return read(out.with_suffix(".json"))
 
 
-def audit(case, root, dst, blender="blender", analysis_only=False, project_sha256=None):
+def audit(case, root, dst, blender="blender", analysis_only=False, project_sha256=None, previous=None):
     from report import present
 
     cfg = copy.deepcopy(case)
     issues = []
     interior = cfg.get("mode") == "cabin"
+    if not interior:
+        from photo_preflight import normalize, brief
+
+        cfg, findings = normalize(case, root, "photos")
+        preflight = dict(
+            status=result(findings),
+            scope="Observation preflight",
+            issues=findings,
+            brief=brief(findings),
+            ready_for_panel_trial=False,
+        )
+        write(dst / "preflight.json", preflight)
+        if preflight["status"] == "FAIL":
+            report = dict(preflight, stage="preflight", project_sha256=project_sha256, mode="body")
+            write(dst / "audit.json", report)
+            return report
+        issues.extend(f for f in findings if f["code"] == "PAGE_UNRESOLVED")
     report = dict(
         schema=2,
         project_sha256=project_sha256,
@@ -62,7 +79,43 @@ def audit(case, root, dst, blender="blender", analysis_only=False, project_sha25
         pose, P, views, tracks, images = assess(cfg, root, issues)
     else:
         views, tracks, images = prepare(cfg, root, issues)
+        prior = read(previous) if previous else {}
+        if previous:
+            check(
+                prior.get("mode") == "body" and prior.get("pose"),
+                "Use the prior photos/audit.json as --previous",
+            )
+        for key, v in views.items():
+            v["_digest"] = report["source_hashes"].get(key)
+            v["_wheel_seed"] = prior.get("pose", {}).get("wheel_seeds", {}).get(key, {})
+        from photo_frames import match_project
+
+        for a, b, hit in match_project(cfg["photos"], images):
+            flag(
+                issues,
+                "DUPLICATE_PHOTO",
+                b,
+                "Check repeated crops. Use only one copy for geometric evidence.",
+                other=a,
+                match=hit,
+            )
+        if any(f["code"] == "DUPLICATE_PHOTO" for f in issues):
+            report.update(
+                stage="preflight",
+                mode="body",
+                status="FAIL",
+                ready_for_panel_trial=False,
+                brief=brief(issues),
+            )
+            write(dst / "audit.json", report)
+            return report
         pose, P = calibrate(cfg, views, tracks, issues)
+        from view_progress import report_views, compact
+
+        report["view_quality"], report["progress"] = report_views(
+            cfg, pose, report["source_hashes"], prior, issues
+        )
+        write(dst / "views.json", dict(quality=report["view_quality"], progress=report["progress"]))
     report["mode"] = "cabin" if interior else "body"
     report["pose"] = pose
     paths = {}
@@ -127,6 +180,8 @@ def audit(case, root, dst, blender="blender", analysis_only=False, project_sha25
     report["next_stage"] = "Whole-vehicle line survey and explicit user confirmation"
     if (dst / "controls.json").exists():
         report["controls_sha256"] = file_id(dst / "controls.json")
+    if not interior:
+        report["brief"] = compact(report)
     write(dst / "audit.json", report)
     present(cfg, report, views, images, P, paths, tracks, dst / "review.html")
     return report
