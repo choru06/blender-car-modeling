@@ -89,6 +89,11 @@ line("BumperR", "rear_bumper", "shut", body(np.linspace(0.93, 0.92, 7), np.linsp
 line("DeckSide", "deck", "shut", body(np.linspace(0.8, 0.97, 9), 0.4))
 line("ScreenSide", "windscreen", "glass", body(np.linspace(0.31, 0.45, 9), np.linspace(0.5, 0.36, 9)))
 line("RearGlassSide", "rear_glass", "glass", body(np.linspace(0.68, 0.79, 9), np.linspace(0.34, 0.42, 9)))
+loop = np.linspace(0, 2 * np.pi, 41)[:-1]
+box = lambda t: np.sign(t) * np.abs(t) ** 0.35
+door = body(0.52 + 0.085 * box(np.cos(loop)), 0.72 + 0.19 * box(np.sin(loop)))
+paths.append(dict(id="DoorLoop", family="doors", type="shut", marks_mm=door.tolist(), side="paired", mirror=True,
+                  closed=True, max_cv=60, source="Analytic body"))  # fmt: skip
 held_out = ["HoodSide", "Lamp", "DoorCut", "TailLamp", "DeckSide", "ScreenSide", "RearGlassSide"]
 
 U, V = np.meshgrid(np.linspace(0, 1, 2400), np.linspace(0, 1, 1100))
@@ -157,7 +162,8 @@ spec = dict(line_approval="approved/approval.json", object="Body", patches=patch
 r = car("shell", put("shell.json", spec), "body", "--blend", blend, "--trial", code=0)
 made = json.loads((work / "body/report.json").read_text(encoding="utf8"))
 need(r["status"] == "ESTIMATE" and r["basis"] == "estimated" and "Trial.blend" in r["artifacts"], r)
-last = made["attempts"][-1]
+last = next(a for a in made["attempts"] if a["quads"] == made["brief"]["quads"])
+need(made["brief"]["settled"], made["brief"])
 need(last["topology"]["components"] == 1 and not last["topology"]["nonmanifold_edges"], last["topology"])
 probe = work / "probe.py"
 probe.write_text(
@@ -179,6 +185,39 @@ with np.load(work / "body.npz") as f:
 d, _ = tree.query(np.c_[p[:, 0], -np.abs(p[:, 1]), p[:, 2]])
 print("quads", last["quads"], "error mm median %.2f p95 %.2f max %.2f" % (np.median(d), np.percentile(d, 95), d.max()))
 need(np.median(d) < 2 and np.percentile(d, 95) < 7 and d.max() < 13, np.median(d), np.percentile(d, 95), d.max())
+
+# Rows alone give the same body. Nobody has to list patches.
+auto = dict(line_approval="approved/approval.json", object="Body", check=[n + ".direct" for n in held_out],
+            grid=dict(rows=["Center", at("Rail"), at("Shoulder"), at("Sill")], arches=["Arch*.direct"]),
+            fit=["Rib*.direct"])  # fmt: skip
+net = car("network", put("rows.json", auto["grid"]), "network", "--blend", blend, code=2)
+need(net["brief"]["arches"] == 2 and net["brief"]["half_quads"] > 100, net)
+need(not list((work / "network").glob("*.blend")), "The dry run must not build anything")
+r = car("shell", put("auto.json", auto), "auto", "--blend", blend, "--trial", code=0)
+need(r["status"] == "ESTIMATE" and r["brief"]["settled"], r)
+
+# Parting lines come last. They are laid on the skin, then both doors are cut.
+laid = dict(line_approval="approved/approval.json", master="Body", witness=[n + ".direct" for n in held_out[:4]],
+            lines=dict(DoorL="DoorLoop.direct", DoorR="DoorLoop.opposite"))  # fmt: skip
+trial = work / "auto/Trial.blend"
+car("seams", put("seams.json", laid), "seams", "--blend", trial, "--trial", code=0)
+cut = json.loads((work / "seams/cut.json").read_text(encoding="utf8"))
+need(cut["shape_review"] == "pending" and cut["expected_islands"] == 3, cut)
+cut["line_approval"] = "approved/approval.json"
+r = car("cut", put("early.json", cut), "early", "--blend", work / "seams/Trial.blend", "--trial", code=2)
+need("MASTER_SHAPE_UNCONFIRMED" in r["codes"], r)
+cut.update(shape_review="approved", cuts=cut["cuts"][:1], expected_islands=2)
+r = car("cut", put("cut.json", cut), "cut", "--blend", work / "seams/Trial.blend", "--trial")
+report = json.loads((work / "cut/report.json").read_text(encoding="utf8"))
+# The body itself must be clean enough to cut. A long door line can still leave a sliver, and
+# then nothing may be saved.
+need(not {"MASTER_PINCH", "CUT_OFF_SURFACE", "CUT_GUIDE_MISS", "FLOW_COVERAGE"} & set(r.get("codes", [])), r)
+need(report["cuts"]["DoorL"]["gap_error_mm"]["maximum"] < 0.05, report["cuts"])
+need(("Trial.blend" in r["artifacts"]) == (r["status"] == "PASS"), r)
+print("Door cut:", r["status"], r.get("codes"))
+stray = dict(laid, lines=dict(Belt="Rib3.direct"))
+r = car("seams", put("stray.json", stray), "stray", "--blend", trial, "--trial", code=2)
+need("SEAM_OPEN_END" in r["codes"] and "Trial.blend" not in r["artifacts"], r)
 
 # A declared fold is kept exactly, on both halves and in the evaluated surface.
 fold = dict(spec, creases=["Shoulder.direct"], quad_mm=[140])

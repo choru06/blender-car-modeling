@@ -88,7 +88,11 @@ def preflight(spec):
     issues = report["issues"]
     report["topology"] = topology(
         master,
-        dict(require_subd=True, min_quad_ratio=spec.get("min_quad_ratio", 0.9)),
+        dict(
+            require_subd=True,
+            min_quad_ratio=spec.get("min_quad_ratio", 0.9),
+            intersection_budget=int(spec.get("intersection_budget", 160000)),
+        ),
         panel,
         issues,
     )
@@ -520,7 +524,7 @@ def review(spec, report, before):
     check(origin in scene.objects, "Missing vehicle root")
     report["layout"] = Vehicle(origin).audit()
     issues.extend(report["layout"]["issues"])
-    if len(after.faces) < 150000:
+    if len(after.faces) < max(150000, 2 * int(spec.get("intersection_budget", 0))):
         pairs = [
             (a, b)
             for a, b in after.tree.overlap(after.tree)

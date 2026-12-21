@@ -54,6 +54,25 @@ def reach(tree, pts):
     return np.array([tree.find_nearest(Vector(p))[3] for p in pts])
 
 
+def facing(p, tri):
+    n = np.cross(p[tri[:, 1]] - p[tri[:, 0]], p[tri[:, 2]] - p[tri[:, 0]])
+    return n / np.maximum(np.linalg.norm(n, axis=1), 1e-12)[:, None]
+
+
+def settled(a, b):
+    """How much the skin still changes when its quads get smaller. Correct vertices prove
+    nothing about the surface between them, and a coarse cage bulges exactly there."""
+    (p, tri), (q, other) = a, b
+    tree = BVHTree.FromPolygons(q.tolist(), other.tolist(), all_triangles=True)
+    n, m = facing(p, tri), facing(q, other)
+    centre = p[tri].mean(1)
+    pick = np.arange(0, len(tri), max(1, len(tri) // 12000))
+    hits = [tree.find_nearest(Vector(centre[i])) for i in pick]
+    gap = np.array([h[3] for h in hits])
+    turn = np.degrees(np.arccos(np.clip([n[i] @ m[h[2]] for i, h in zip(pick, hits)], -1, 1)))
+    return dict(gap_p95_mm=float(np.percentile(gap, 95)), turn_p95_deg=float(np.percentile(turn, 95)))
+
+
 def judge(ob, plan, note, samples, spec, mm):
     issues, assumptions = [], []
     name = ob.name
@@ -145,19 +164,40 @@ def run(spec, plan, folder, out, trial):
     check(level in (1, 2, 3), "Use level 1..3")
     with np.load(folder / "samples.npz") as f:
         samples = {k: f[k] for k in f.files}
-    attempts, ob, best = [], None, None
-    for file, note in zip(plan["files"], plan["notes"]):
+    gap_limit = float(spec.get("settle_mm", 2.0))
+    turn_limit = float(spec.get("settle_deg", 3.0))
+    attempts, plans, skins, chosen = [], [], [], None
+
+    def drop(ob):
+        me = ob.data
+        bpy.data.objects.remove(ob, do_unlink=True)
+        bpy.data.meshes.remove(me)
+
+    for i, (file, note) in enumerate(zip(plan["files"], plan["notes"])):
         with np.load(folder / file) as f:
             data = {k: f[k] for k in f.files}
         ob = make(name, data, level, mm)
         rec = judge(ob, data, note, samples, spec, mm)
         attempts.append(rec)
-        if rec["status"] == "PASS":
-            best = rec
-            break
-        me = ob.data
-        bpy.data.objects.remove(ob, do_unlink=True)
-        bpy.data.meshes.remove(me)
+        plans.append(data)
+        skins.append(surface(ob, mm))
+        drop(ob)
+        if i and attempts[i - 1]["status"] == "PASS" and rec["status"] == "PASS":
+            change = settled(skins[i - 1], skins[i])
+            attempts[i - 1]["finer_change"] = change
+            if change["gap_p95_mm"] <= gap_limit and change["turn_p95_deg"] <= turn_limit:
+                chosen = i - 1
+                break
+    if chosen is None:
+        # Nothing finer agreed with it. Keep the finest valid body and say so.
+        chosen = next((i for i in range(len(attempts) - 1, -1, -1) if attempts[i]["status"] == "PASS"), None)
+        if chosen is not None:
+            flag(attempts[chosen]["assumptions"], "SHAPE_NOT_SETTLED", name,
+                 "The skin still changes with quad size. Add a smaller quad_mm or a section.", "REVIEW")  # fmt: skip
+    best = attempts[chosen] if chosen is not None else None
+    if best:
+        best["assumptions"] = plan.get("layout", []) + best["assumptions"]
+    ob = make(name, plans[chosen], level, mm) if best else None
     last = best or attempts[-1]
     estimated = scene.get("guide_basis") == "estimated"
     issues = list(last["issues"])
@@ -175,6 +215,7 @@ def run(spec, plan, folder, out, trial):
         trial=None,
         ready_for_panel_trial=False,
         brief=dict(quads=last["quads"], quad_mm=last["quad_mm"], tried=len(attempts),
+                   settled=bool(best) and "finer_change" in last and chosen < len(attempts) - 1,
                    guide_mm=round(max(last["guide_mm"].values(), default=0), 2),
                    base_p95_mm=round(last["base_mm"]["p95"], 2),
                    held_mm={k: round(v["maximum"], 1) for k, v in list(last["held"].items())[:5]}),

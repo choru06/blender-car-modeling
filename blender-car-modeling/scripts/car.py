@@ -29,6 +29,7 @@ TOOLS = {
     "cut": ("late_cut.py", True),
     "cutcheck": ("late_cut.py", True),
     "sections": ("sections.py", True),
+    "seams": ("seams.py", True),
 }
 
 
@@ -160,7 +161,7 @@ def job(a, folder):
         _, out = validate(src, folder, "auto" if tool == "preflight" else tool)
         if tool == "preflight" or out["status"] == "FAIL":
             return out
-    if a.trial and tool not in ("place", "align", "loft", "shell", "cut", "organize", "bodyfit"):
+    if a.trial and tool not in ("place", "align", "loft", "shell", "seams", "cut", "organize", "bodyfit"):
         raise ValueError("--trial applies to place, align, loft, shell, cut, bodyfit or organize")
     if a.hints and tool not in (
         "place",
@@ -264,13 +265,19 @@ def job(a, folder):
         from vehicle_approval import confirm
 
         return confirm(src, folder)
-    if tool in ("loft", "shell", "align", "place", "cut", "bodyfit"):
+    if tool in ("loft", "shell", "seams", "align", "place", "cut", "bodyfit"):
         from vehicle_approval import blocked
 
         stopped = blocked(src, tool, a.blend, a.controls)
         if stopped:
             put(outcome, stopped)
             return stopped
+    if tool == "network":
+        if not a.blend:
+            raise ValueError("network needs --blend with the current line file")
+        from shell_plan import run
+
+        return run(src, folder, a.blend, background)
     if tool == "shell":
         if not a.blend:
             raise ValueError("shell needs --blend with the approved line file")
@@ -364,7 +371,7 @@ def job(a, folder):
     if tool == "loft" and a.blend and a.controls:
         args += ["--controls", a.controls.resolve(strict=True)]
     if tool == "rails":
-        args = [src, folder / "Guides.blend"]
+        args = [src, folder / "Guides.blend", "--no-render"]
     if tool == "wheel":
         args = [src, folder / "Wheels.blend"]
     if tool == "library":
@@ -383,6 +390,11 @@ def job(a, folder):
         args.append(folder / "Inspection.blend")
     execute([*cmd, "-P", HERE / script, "--", *args], log)
     if tool == "rails":
+        from preview import picture
+
+        missing = picture(exe, folder / "Guides.blend")
+        if missing:
+            (folder / "Guides.preview.txt").write_text(missing + "\n", encoding="utf8")
         return load(folder / "Guides.quality.json")
     if tool == "library":
         return dict(status="INFO", scope="Six procedural geometry node assets")
@@ -411,6 +423,7 @@ def main():
             "draft",
             "lines",
             "estimate",
+            "network",
             "shell",
             "confirm",
             "photos",
@@ -481,6 +494,8 @@ def main():
         if "ready_for_panel_trial" in info:
             gate["ready_for_panel_trial"] = info["ready_for_panel_trial"]
         gate["pace"] = pace
+        if (folder / "Guides.preview.txt").is_file():
+            gate["preview"] = (folder / "Guides.preview.txt").read_text(encoding="utf8").strip()
         for key in ("basis", "disclosed_id", "question"):
             if info.get(key):
                 gate[key] = info[key]
@@ -525,6 +540,7 @@ def main():
             "brief",
             "basis",
             "disclosed_id",
+            "preview",
         )
     }
     if gate.get("pace", {}).get("warning"):

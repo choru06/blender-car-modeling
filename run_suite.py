@@ -116,6 +116,8 @@ call(
         tests / "test_rapid.py",
         tests / "test_route.py",
         tests / "test_votes.py",
+        tests / "test_network.py",
+        tests / "test_preview.py",
         tests / "test_cabin.py",
         tests / "test_drawings.py",
         "--tb=short",

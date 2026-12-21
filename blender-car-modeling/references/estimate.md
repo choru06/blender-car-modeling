@@ -12,6 +12,7 @@ python -B $T shell body.json body --blend runs/r00003/Draft.blend --trial
 ~~~
 
 1. Finish the whole vehicle with [iterate](first-pass.md). Its Draft.blend already carries family, role and side, so nothing is mapped twice. Set holdout in the project to photos that were never fitted. The held report must describe the exact same Blender file.
+   Then run [network](shell.md) once. A line set that cannot carry a continuous body is not ready to show.
 2. Copy [estimate.json](estimate.json) and fill it. Run estimate. Exit code 2 is normal because an estimate is never reported as PASS. Read approval_state.
 3. BLOCKED means something is wrong. Fix the listed codes. AWAITING_ESTIMATE means only unknowns remain. Stop refining and ask.
 4. Show the user review.html, a rendered view and the text of ask-user.txt in their language. State the largest photo error and every kind of estimate. Wait for a real reply.

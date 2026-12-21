@@ -60,6 +60,8 @@ def station(curve, ref, curves):
 
 def spots(ref, curves):
     """A node written as Curve@station, for example Sill@0.4 or Roof@end or Belt@@Pillar."""
+    if not isinstance(ref, str):
+        return array(ref, (3,), "bridge node")
     name, _, where = ref.partition("@")
     check(name in curves, f"Unknown node curve {name}")
     try:
@@ -263,6 +265,9 @@ def edges(patches, tol):
     return rows
 
 
+STARVE = 4.0
+
+
 def allocate(patches, rows, size):
     """Smallest change from the ideal spacing that gives every patch equal opposite sides."""
     n = len(rows)
@@ -282,7 +287,8 @@ def allocate(patches, rows, size):
     for k in range(n):
         for sign in (1, -1):
             row = np.zeros(2 * n)
-            row[k], row[n + k] = sign, -1
+            # Too few quads leave a bulge between correct vertices. Too many only cost a little.
+            row[k], row[n + k] = sign, -1 if sign > 0 else -1 / STARVE
             A.append(row)
             lo.append(-np.inf)
             hi.append(sign * ideal[k])
@@ -434,7 +440,9 @@ def mirror(pts, quads, owner, tags, tol):
     free = np.flatnonzero(~middle)
     other[free] = len(pts) + np.arange(len(free))
     pts = np.vstack([pts, pts[free] * [1, -1, 1]])
-    quads = np.vstack([quads, other[quads][:, ::-1]])
+    # Keep the first corner. Otherwise the two halves split their quads along different diagonals,
+    # and a door that cuts cleanly on one side fails on the other.
+    quads = np.vstack([quads, other[quads][:, [0, 3, 2, 1]]])
     tags = {**tags, **{int(other[i]): t for i, t in tags.items()}}
     return pts, quads, owner + [o + "~" for o in owner], tags, other, shift
 
@@ -479,55 +487,6 @@ class Topology:
             sharp = set(self.line[v])
             return [p for p in pairs if not sharp or set(p) <= sharp or not sharp & (set(ring) - set(p))]
         return []
-
-
-def bending(topo, pts, calm=150.0, plate=1.0, twist=1.2):
-    """Bending plus the change of curvature along each grid line.
-
-    Plain bending alone flattens the skin at every opening and tolerates a slow wobble.
-    The second term leaves a constant bow alone and punishes a wobble. Weights were chosen on
-    an analytic body by normal error, not by eye. Fold lines may break the slope.
-    """
-    r, c, w = [], [], []
-    second = {}
-    k = 0
-
-    def add(ids, values):
-        nonlocal k
-        r.extend([k] * len(ids))
-        c.extend(ids)
-        w.extend(values)
-        k += 1
-
-    for v in range(topo.n):
-        pairs = topo.through(v)
-        for a, b in pairs:
-            h1, h2 = (max(np.linalg.norm(pts[x] - pts[v]), 1e-6) for x in (a, b))
-            f = 2 / (h1 + h2)
-            second[v, a] = second[v, b] = {a: f / h1, v: -f / h1 - f / h2, b: f / h2}
-            g = np.sqrt((h1 + h2) / 2) * 100 * plate
-            add([a, v, b], [x * g for x in (f / h1, -f / h1 - f / h2, f / h2)])
-        if not pairs and not topo.line[v]:
-            ring = topo.nbr[v]
-            h = max(np.mean([np.linalg.norm(pts[x] - pts[v]) for x in ring]), 1e-6)
-            f = 100 * np.sqrt(h) / h**2 * 1.4
-            add([*ring, v], [f / len(ring)] * len(ring) + [-f])
-    for v, x in list(second):
-        if v < x and (x, v) in second:
-            h = max(np.linalg.norm(pts[v] - pts[x]), 1e-6)
-            row = defaultdict(float)
-            for i, y in second[v, x].items():
-                row[i] += y
-            for i, y in second[x, v].items():
-                row[i] -= y
-            g = calm / np.sqrt(h) * 100
-            add(list(row), [y * g for y in row.values()])
-    for q in topo.quads:
-        a, b, d, e = pts[q]
-        area = max(0.5 * np.linalg.norm(np.cross(d - a, e - b)), 1.0)
-        f = 100 * area**-0.75 * twist
-        add(list(map(int, q)), [f, -f, f, -f])
-    return sparse.csr_matrix((w, (r, c)), shape=(k, topo.n))
 
 
 def normals(pts, quads):
@@ -579,66 +538,144 @@ def project(points, pts, quads, reach=24):
     return dict(distance=best[i, j], signed=((points - foot) * unit).sum(1), ids=tri[f], bary=bary, normal=unit)
 
 
-def fair(topo, pts, fixed, samples, rounds=4, loose=(), relax=0.0):
-    """Minimum bending between pinned curves, pulled along the normal by interior sections.
+def frame(n):
+    a = np.eye(3)[int(np.argmin(np.abs(n)))]
+    e = np.cross(n, a)
+    e /= np.linalg.norm(e)
+    return np.stack([e, np.cross(n, e)])
+
+
+def curvature(topo, pts, nrm, calm=600.0, plate=1.0):
+    """Rows for the curvature of the skin and for its change between neighbours.
+
+    Each vertex fits a small quadratic patch in its own tangent plane. A grid line that merely
+    turns sideways, as rows do beside a wheel opening, is therefore not mistaken for a bend.
+    The unknown is one step along each vertex normal.
+    """
+    r, c, w, rhs = [], [], [], []
+    local = {}
+    for v in range(topo.n):
+        near = {int(x) for f in topo.vf[v] for x in topo.quads[f]}
+        if topo.line[v]:
+            # A fold may turn. An opening may not, its rim must stay as calm as the field, so a
+            # border vertex looks two rows inward.
+            if any(tuple(sorted((v, x))) not in topo.border for x in topo.line[v]):
+                continue
+            near |= {int(x) for u in near if not topo.line[u] for f in topo.vf[u] for x in topo.quads[f]}
+        ids = sorted(near - {v})
+        F = frame(nrm[v])
+        d = pts[ids] - pts[v]
+        x, y = d @ F[0], d @ F[1]
+        size = np.sqrt(np.mean(x * x + y * y))
+        a, b = x / size, y / size
+        W = 1 / np.sqrt(0.15 + a * a + b * b)
+        A = np.stack([a, b, a * a / 2, a * b, b * b / 2], 1) * W[:, None]
+        if len(ids) < 5 or np.linalg.cond(A) > 1e4:
+            continue
+        G = (np.linalg.pinv(A)[2:] * W) / size**2
+        gain = np.c_[G * (nrm[ids] @ nrm[v]), -G.sum(1)]
+        area = sum(
+            0.125 * np.linalg.norm(np.cross(pts[q[2]] - pts[q[0]], pts[q[3]] - pts[q[1]]))
+            for q in topo.quads[topo.vf[v]]
+        )
+        local[v] = (np.r_[ids, v], gain, G @ (d @ nrm[v]), F, area)
+    k = 0
+    norm = np.array([1, np.sqrt(2), 1])
+    for v, (ids, G, k0, F, area) in local.items():
+        f = norm * np.sqrt(area) * plate * 1000
+        for m in range(3):
+            r.extend([k] * len(ids))
+            c.extend(ids)
+            w.extend(G[m] * f[m])
+            rhs.append(-k0[m] * f[m])
+            k += 1
+    for a, b in topo.faces:
+        if a not in local or b not in local:
+            continue
+        ia, Ga, ka, Fa, Aa = local[a]
+        ib, Gb, kb, Fb, Ab = local[b]
+        # Turn the neighbour's tangent frame into this one before comparing the two tensors.
+        R = Fa @ Fb.T
+        u, _, vt = np.linalg.svd(R)
+        R = u @ vt
+        T = np.array([
+            [R[0, 0] ** 2, 2 * R[0, 0] * R[0, 1], R[0, 1] ** 2],
+            [R[0, 0] * R[1, 0], R[0, 0] * R[1, 1] + R[0, 1] * R[1, 0], R[0, 1] * R[1, 1]],
+            [R[1, 0] ** 2, 2 * R[1, 0] * R[1, 1], R[1, 1] ** 2],
+        ])  # fmt: skip
+        f = norm * np.sqrt((Aa + Ab) / 4) * calm / np.linalg.norm(pts[a] - pts[b]) * 1000
+        for m in range(3):
+            r.extend([k] * (len(ia) + len(ib)))
+            c.extend(ia)
+            c.extend(ib)
+            w.extend(Ga[m] * f[m])
+            w.extend(-(T[m] @ Gb) * f[m])
+            rhs.append((T[m] @ kb - ka[m]) * f[m])
+            k += 1
+    return sparse.csr_matrix((w, (r, c)), shape=(k, topo.n)), np.array(rhs)
+
+
+def fair(topo, pts, fixed, samples, rounds=6, loose=(), relax=0.0):
+    """Calmest skin through the exact edges, near the inner guides and through the sections.
 
     Loose vertices lie on inner guides. Measured curves carry a few millimetres of noise, and
     a skin that repeats that noise shows it as wobbling reflections. They may leave their
     curve by at most relax, and only as far as this makes the whole surface calmer.
     """
-    loose = np.asarray(loose, int)
-    if relax > 0 and len(loose):
-        lo, hi, best = -6.0, 4.0, None
-        for _ in range(9):
-            mid = (lo + hi) / 2
-            out = _solve(topo, pts, fixed, samples, rounds, loose, 10**mid)
-            if np.linalg.norm(out[loose] - pts[loose], axis=1).max() <= relax:
-                best, hi = out, mid
-            else:
-                lo = mid
-        if best is not None:
-            return best
-    return _solve(topo, pts, np.union1d(fixed, loose).astype(int), samples, rounds, (), 0.0)
-
-
-def _solve(topo, pts, fixed, samples, rounds, loose, hold):
-    B = bending(topo, pts)
+    start, out = pts, pts.copy()
+    fixed, loose = np.asarray(fixed, int), np.asarray(loose, int)
+    if relax <= 0:
+        fixed, loose = np.union1d(fixed, loose).astype(int), loose[:0]
     free = np.setdiff1d(np.arange(topo.n), fixed)
     if not len(free):
         return pts
-    E = (B.T @ B).tocsr()
-    scale = float(E.diagonal()[free].mean())
-    # A tiny anchor removes sliding inside flat areas without holding the shape.
-    E3 = sparse.kron(E + sparse.identity(topo.n) * scale * 1e-6, sparse.identity(3), format="csr")
-    spring = np.zeros(topo.n)
-    if len(loose):
-        spring[loose] = scale * hold
-        E3 = E3 + sparse.diags(np.repeat(spring, 3))
-    ix = (free[:, None] * 3 + np.arange(3)).ravel()
-    fx = (np.asarray(fixed)[:, None] * 3 + np.arange(3)).ravel()
-    start = pts.copy()
-    out = pts.copy()
-    for step in range(rounds if len(samples) else 1):
-        A, rhs = E3.copy(), (start * (scale * 1e-6 + spring[:, None])).ravel()
+    for step in range(rounds):
+        nrm = normals(out, topo.quads)
+        A, b = curvature(topo, out, nrm)
+        E, g = (A.T @ A).tocsr(), A.T @ b
+        scale = float(np.median(E.diagonal()[free]))
+        E = E + sparse.identity(topo.n) * scale * 1e-7
         if len(samples):
             hit = project(samples, out, topo.quads)
             # A section beside an opening must not be dragged onto its rim.
-            use = hit["distance"] < 250 if step == 0 else hit["distance"] < 120
-            m = int(use.sum())
-            rows = np.repeat(np.arange(m), 9)
-            cols = (hit["ids"][use][:, :, None] * 3 + np.arange(3)).reshape(m, 9).ravel()
-            vals = (hit["bary"][use][:, :, None] * hit["normal"][use][:, None]).reshape(m, 9).ravel()
-            C = sparse.csr_matrix((vals, (rows, cols)), shape=(m, topo.n * 3))
-            d = (samples[use] * hit["normal"][use]).sum(1)
-            A = A + C.T @ C * scale * 6
-            rhs = rhs + C.T @ d * scale * 6
-        A = A.tocsr()
-        known = out.ravel()[fx]
-        x = splu(A[ix][:, ix].tocsc()).solve(rhs[ix] - A[ix][:, fx] @ known)
-        flat = out.ravel().copy()
-        flat[ix] = x
-        out = flat.reshape(-1, 3)
+            use = hit["distance"] < (250 if step == 0 else 120)
+            n, ids, bary = hit["normal"][use], hit["ids"][use], hit["bary"][use]
+            m = len(ids)
+            vals = bary * np.einsum("ij,ikj->ik", n, nrm[ids])
+            C = sparse.csr_matrix(
+                (vals.ravel(), (np.repeat(np.arange(m), 3), ids.ravel())), shape=(m, topo.n)
+            )
+            gap = ((samples[use] - (out[ids] * bary[..., None]).sum(1)) * n).sum(1)
+            E, g = E + C.T @ C * scale * 0.5, g + C.T @ gap * scale * 0.5
+        E = E.tocsr()
+
+        def move(hold, E=E, g=g, nrm=nrm, out=out):
+            if not len(loose):
+                return out + _step(E, g, free)[:, None] * nrm
+            spring = np.zeros(topo.n)
+            spring[loose] = scale * hold
+            back = ((start - out) * nrm).sum(1)
+            return out + _step(E + sparse.diags(spring), g + spring * back, free)[:, None] * nrm
+
+        best = None
+        if len(loose):
+            lo, hi = -5.0, 3.0
+            for _ in range(8):
+                mid = (lo + hi) / 2
+                trial = move(10**mid)
+                off = np.abs(((trial - start)[loose] * nrm[loose]).sum(1)).max()
+                if off <= relax:
+                    best, hi = trial, mid
+                else:
+                    lo = mid
+        out = best if best is not None else move(1e4)
     return out
+
+
+def _step(E, g, free):
+    x = np.zeros(E.shape[0])
+    x[free] = splu(E.tocsr()[free][:, free].tocsc()).solve(g[free])
+    return x
 
 
 def limit_matrix(topo):
@@ -711,7 +748,12 @@ def build(spec, curves, size):
     tags = {}
     for r, ids in zip(rows, chain):
         # A free inner bridge only sets the quad flow. The bending solve decides its shape.
-        for i in ids if len(r["users"]) == 1 or not r["free"] else r["ends"]:
+        inner = len(r["users"]) == 2
+        real = getattr(r["path"], "real", None)
+        at = np.linspace(*r["span"], len(ids))
+        for i, t in zip(ids, at):
+            if inner and i not in (ids[0], ids[-1]) and (r["free"] or real and not real(t)):
+                continue
             tags.setdefault(int(i), set()).update(r["names"])
     quads = unify(quads)
     crease = pick({n for r in rows for n in r["names"]}, spec.get("creases", []))
@@ -759,7 +801,7 @@ def build(spec, curves, size):
     rel = target - axis
     rel[:, 0] *= 0.35
     if (N * rel).sum() < 0:
-        quads = quads[:, ::-1]
+        quads = quads[:, [0, 3, 2, 1]]
         topo = _reorient(topo, quads)
     control = cage(topo, target)
     return dict(

@@ -32,6 +32,7 @@ def run_blender(spec, out, exe):
         "--",
         str(spec.resolve()),
         str(out.resolve()),
+        "--no-render",
     ]
     with out.with_suffix(".log").open("x", encoding="utf8") as log:
         proc = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, check=False)
@@ -39,6 +40,11 @@ def run_blender(spec, out, exe):
         proc.returncode == 0 and out.exists(),
         f"Blender failed. See {out.with_suffix('.log')}",
     )
+    from preview import picture
+
+    missing = picture(path, out)
+    if missing:
+        (out.with_suffix(".preview.txt")).write_text(missing + "\n", encoding="utf8")
     return read(out.with_suffix(".json"))
 
 

@@ -6,7 +6,8 @@ import shell_net as net
 
 FIELDS = {
     "line_approval", "object", "root", "patches", "mirror", "snap_mm", "quad_mm", "fit", "check",
-    "creases", "corner_deg", "guide_mm", "base_p95_mm", "check_mm", "max_aspect", "level",
+    "creases", "corner_deg", "guide_mm", "base_p95_mm", "check_mm", "max_aspect", "level", "grid",
+    "relax_mm", "settle_mm", "settle_deg", "grade",
 }  # fmt: skip
 
 
@@ -27,7 +28,10 @@ def unlisted(curves, bindings, result, checks):
 def run(src, dst, blend, background, trial):
     spec = read(src)
     check(not set(spec) - FIELDS, "Unexpected field: " + ", ".join(sorted(set(spec) - FIELDS)))
-    check(spec.get("object") and spec.get("patches"), "Supply object and patches")
+    check(
+        spec.get("object") and bool(spec.get("patches")) != bool(spec.get("grid")),
+        "Supply object and either grid or patches",
+    )
     receipt = read(src.parent / spec["line_approval"])
     bindings = read(receipt["report"])["bindings"]
     background("line_export.py", [dst / "native.json"], blend)
@@ -37,6 +41,18 @@ def run(src, dst, blend, background, trial):
         for n in bindings
         if n in saved
     }  # fmt: skip
+    laid, found = None, []
+    if spec.get("grid"):
+        from shell_plan import expand
+
+        approved = curves
+        laid = expand(spec["grid"], curves, bindings, float(spec.get("snap_mm", 5)))
+        curves, found = laid["curves"], laid["issues"]
+        spec = {**{k: v for k, v in spec.items() if k != "grid"}, "patches": laid["patches"]}
+        write(dst / "patches.json", dict(patches=laid["patches"], layout=laid["notes"]))
+        for key in ("fit", "check"):
+            for want in spec.get(key, []):
+                check(net.pick(approved, [want]), f"{key}: no approved curve matches {want}")
     checks = net.pick(curves, spec.get("check", []))
     fitted = net.pick(curves, spec.get("fit", []))
     check(not set(checks) & set(fitted), "A curve cannot both shape and verify the body")
@@ -78,13 +94,16 @@ def run(src, dst, blend, background, trial):
     for patch in net.resolve(net.arches(spec["patches"], curves), curves):
         for side in patch["sides"]:
             for p in side:
+                real = getattr(p["path"], "real", None)
                 if not p["free"]:
                     t = np.linspace(p["a"], p["b"], max(9, int(abs(p["b"] - p["a"]) * p["path"].length / 20)))
-                    guide.append((p["path"].name, p["path"].at(t)))
+                    t = t[[real(x) for x in t]] if real else t
+                    if len(t):
+                        guide.append((p["path"].name, p["path"].at(t)))
     flat = {f"guide/{i}/{n}": q for i, (n, q) in enumerate(guide)}
     flat.update({f"check/{n}": curves[n].at(np.linspace(0, 1, 121)) for n in checks})
     np.savez(dst / "samples.npz", **flat)
-    write(dst / "plan.json", dict(spec=spec, files=names, notes=notes, checks=checks, fitted=fitted))
+    write(dst / "plan.json", dict(spec=read(src), layout=found, files=names, notes=notes, checks=checks, fitted=fitted))
     args = [src, dst / "report.json", dst / "plan.json"]
     if trial:
         args += ["--trial", dst / "Trial.blend"]

@@ -1,40 +1,66 @@
 # One continuous body from approved curves
 
-Use `shell` after `confirm`. It turns the approved guide network into a single uncut quad skin with live subdivision. Neighbouring patches share vertices, so there is no seam to join later. Use loft only for a separate part such as a spoiler or a mirror cap.
+`shell` turns the approved guide network into a single uncut quad skin with live subdivision. Neighbouring patches share vertices, so there is no seam to join later. Use loft only for a separate part such as a spoiler or a mirror cap.
 
 ~~~powershell
+python -B $T network rows.json layout --blend runs/r00003/Draft.blend
 python -B $T shell body.json body --blend runs/r00003/Draft.blend --trial
+python -B $T seams seams.json laid --blend body/Trial.blend --trial
 ~~~
 
-## Plan the patches
+## 1. Name rows, not patches
 
-Work on one half with mirror true. Each patch has exactly four sides, listed in order around it. Follow [shell.json](shell.json).
+Run `network` while drawing, before asking for approval. It builds no surface. It tells you which spans are missing while adding them is still cheap.
 
-1. Choose three or four long rails: center, roof rail, belt or shoulder, sill. Choose columns where the shape changes: nose, both sides of each wheel, windscreen base, B-post, tail.
-2. Write each side as a curve with a span. A station is 0..1, start, end, or @OtherCurve for the closest approach. Prefer @. It survives edits. @Other:start uses an endpoint.
-3. Use an arch entry for a wheel opening: arch, front, rear, top and sill. It builds three patches whose rows follow the opening. Never let one four-sided patch swallow an arch foot.
-4. A side may chain several pieces in a list. Where no curve exists use {"bridge":["Curve@0.3","Other@end"]}. An inner bridge only sets quad flow. A bridge on an open edge is a guess and is reported. Add via_mm to shape it.
-5. Keep lamps, grille and glass inside the skin. The skin runs over them and is cut last. Leave only true openings such as wheel arches and the underside.
-6. Put interior sections in fit. Put other curves that lie on the body, such as door and hood gaps, in check. A curve cannot do both. Without check curves the shape between the rails is unknown.
-7. List verified folds in creases. Everything else stays in one smooth flow.
+~~~json
+{
+  "rows": [["Long.Hood", "Long.Canopy", "Long.Hatch"], ["Shoulder.direct"], ["Lip.Front", "Sill.direct", "Lip.Rear"]],
+  "arches": ["ArchFront.direct", "ArchRear.direct"],
+  "nose": "Long.Fascia",
+  "tail": "Long.RearFace"
+}
+~~~
 
-## Settings
+- A row runs from nose to tail. The first is the centre line of hood, glass and roof. The last is the lower edge of the body, in front of, between and behind the wheels. Put one or two rows between them, for example roof rail and shoulder. All rows below the centre use the same side.
+- Give a list when a row consists of several curves. Small gaps are bridged. Gaps above 250 mm are reported as ROW_GAP. Draw them, except over a wheel opening.
+- A bumper lip across the whole car is fine in a row. Only the working half is used.
+- nose and tail are the centre lines of the front and rear faces. With them the rows close on the centre plane and the faces are not left open. Without them the ends are guessed and reported as OPEN_END.
+- Columns come from sections that cross the rows, plus one on each side of every wheel. Add x positions in mm in columns only when a long smooth area needs one.
+- NETWORK_OPEN names the curve to repair. shell.json in the output folder is ready for the next step.
+
+## 2. Build
+
+Copy the proposed [shell.json](shell.json). Move some curves from fit to check, for example door and hood gaps. A curve cannot do both. Without check curves the shape between the rows is unknown. List verified folds in creases.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| quad_mm | [190, 140, 100, 75] | Tried from coarse to fine. The first passing cage is kept. |
+| quad_mm | [190, 140, 100, 75] | Tried from coarse to fine. |
+| settle_mm, settle_deg | 2, 3 | A cage is accepted only when the next finer one agrees this closely. |
 | snap_mm | 5 | Allowed gap between curve ends at a corner. Repair larger gaps in the draft. |
 | relax_mm | 2.5 | How far an inner guide may move to calm the surface. Openings and creases stay exact. |
 | guide_mm | 4 | Largest distance from a used curve to the subdivided skin. |
 | check_mm | 30 | Largest distance to a check curve. Tighten it when the sections are reliable. |
 | base_p95_mm | 12 | Distance between the bare cage and the subdivided skin. |
 
-## Read the result
+Use patches instead of grid only for an unusual layout. Each patch has four sides in order. A side is a curve with a span, a list of pieces, or {"bridge":["Curve@0.3","Other@end"]}. A station is 0..1, start, end or @OtherCurve. An entry with arch, front, rear, top and sill builds the flow around one wheel.
 
-- ESTIMATE saves Trial.blend and lists assumptions. FAIL names the patch or curve to repair and saves nothing.
-- "A and B are 38 mm apart" means a wrong span, not a small gap. Do not raise snap_mm for it.
-- HELD_CURVE_MISS means the rails do not describe the volume. Add a section through that region.
+## 3. Read the result
+
+- ESTIMATE saves Trial.blend and lists assumptions. FAIL names the patch or curve and saves nothing.
+- "A and B are 38 mm apart" means a wrong span or curve. Do not raise snap_mm for it.
+- HELD_CURVE_MISS means the rows do not describe the volume. Add a section through that region.
+- SHAPE_NOT_SETTLED means the skin still changes with quad size. Add 60 to quad_mm or a section.
 - CURVES_OFF_SKIN lists approved curves away from the body. Separate parts are fine. A door gap is not.
-- Then run [stripes](../../blender-auto-fairing/SKILL.md) when that skill is installed, look from both ends, and compare with the photos before cutting. A corner where three or five patches meet can still show a kink. Move it away from a long highlight.
+- Look at moving stripes from both ends and compare with the photos before cutting.
 
-On the bundled analytic body, 516 quads built from the guides alone stay within 1.2 mm median, 4.7 mm at the 95th percentile and 8 mm maximum of the true surface. That body has clean guides and no trim. Expect more on a real car, where the photo error of the guides dominates.
+On the analytic test body 678 quads stay within 1.1 mm median, 4.6 mm at the 95th percentile and 8 mm maximum of the true surface. That body has clean guides and no trim. Expect more on a real car, where the photo error of the guides dominates.
+
+## 4. Parting lines last
+
+`seams` lays the approved gaps onto the skin. It names lines more than 12 mm off, ends that stop inside the body and lines that wrap too far for one cutting direction. Several curves may form one opening.
+
+~~~json
+{"line_approval":"approved/approval.json","master":"Body","lines":{"DoorL":["Door.Front.direct","Door.Sill.direct","Door.Rear.direct","Door.Top.direct"]},"witness":["Hood.Side.direct"]}
+~~~
+
+It writes cut.json with shape_review pending. Confirm the body first, then follow [cutting](cutting.md). **Known limit:** on a full body a door line of several metres can graze a mesh edge and leave one or two slivers. cut then reports CORNER_NORMAL_DRIFT, WALL_NORMAL_BLEED or CUT_INTERSECTION and saves nothing. Try one opening at a time and another pitch_mm between 4 and 9 a few times. If it still fails, deliver the uncut body with the laid lines and say so. Never loosen the checks.
