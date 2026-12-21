@@ -40,4 +40,4 @@ jobs:
         if: failure()
         shell: pwsh
         run: |
-          Get-ChildItem "$env:RUNNER_TEMP/regression" -Filter *.log | Sort-Object LastWriteTime | Select-Object -Last 2 | ForEach-Object { "== $($_.Name)"; Get-Content $_ -Tail 80 }
+          Get-ChildItem "$env:RUNNER_TEMP/regression" -Recurse -Filter *.log | Sort-Object LastWriteTime | Select-Object -Last 3 | ForEach-Object { "== $($_.Name)"; Get-Content $_ -Tail 60 }
