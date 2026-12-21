@@ -1,0 +1,122 @@
+{
+  "occupants": [
+    {
+      "id": "mock",
+      "basis": "approved_fixture",
+      "state": "mid test setting",
+      "points": {
+        "head": "Head center",
+        "eye": [
+          80,
+          -350,
+          1150
+        ],
+        "display": [
+          -670,
+          -350,
+          980
+        ],
+        "shoulder": [
+          92,
+          -350,
+          995
+        ],
+        "grip": [
+          -340,
+          -535,
+          954
+        ],
+        "outer": [
+          40,
+          -550,
+          695
+        ],
+        "hip": [
+          60,
+          -350,
+          480
+        ],
+        "ankle": [
+          -644,
+          -350,
+          150
+        ],
+        "up": [
+          0,
+          -350,
+          880
+        ],
+        "armrest": [
+          -40,
+          -540,
+          655
+        ]
+      },
+      "limbs": [
+        {
+          "id": "elbow",
+          "root": "shoulder",
+          "target": "grip",
+          "pole": "outer",
+          "length_mm": [
+            315,
+            325
+          ]
+        },
+        {
+          "id": "knee",
+          "root": "hip",
+          "target": "ankle",
+          "pole": "up",
+          "length_mm": [
+            441,
+            433
+          ]
+        }
+      ],
+      "clearance": [
+        {
+          "point": "head",
+          "radius_mm": 104,
+          "against": [
+            "Roof"
+          ],
+          "minimum_mm": 20
+        },
+        {
+          "point": "knee",
+          "radius_mm": 63,
+          "against": [
+            "Knee pad"
+          ],
+          "minimum_mm": 10
+        }
+      ],
+      "offsets": [
+        {
+          "id": "rest",
+          "a": "armrest",
+          "b": "elbow",
+          "axis": [
+            0,
+            0,
+            1
+          ],
+          "range_mm": [
+            -12,
+            190
+          ]
+        }
+      ],
+      "sight": [
+        {
+          "eye": "eye",
+          "target": "display",
+          "obstacles": [
+            "Column"
+          ]
+        }
+      ]
+    }
+  ]
+}

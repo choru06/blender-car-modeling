@@ -1,0 +1,58 @@
+# Blender Car Modeling
+
+A Codex skill and local Blender tools for reconstructing car proportions from photographs and drawings. Review the full vehicle as editable 3D curves before building the surface.
+
+사진과 도면에서 자동차의 주요 경계를 3D로 잡고, 사진별로 비율을 검토한 뒤 Blender에서 편집 가능한 차체를 만드는 Codex 스킬이다. 사진을 첨부하고 아래처럼 요청한다.
+
+> $blender-car-modeling 이 차 만들어줘.
+
+[한국어 사용 가이드](Guide.ko.md) · [스킬 지침](blender-car-modeling/SKILL.md) · [Agent workflow](blender-car-modeling/references/workflow.md) · [CLI reference](blender-car-modeling/references/tools.md)
+
+## 작업 순서
+
+1. **사진 정합** — 휠베이스, 윤거, 림, 타이어와 독립 기준점으로 사진마다 카메라를 추정한다. 크롭, 왜곡, 트림과 조향 상태를 점검한다.
+2. **차량 전체 선 초안** — 보닛, 도어, 유리, 램프 조립 경계, 흡기구의 입구와 안쪽 턱을 구분한다. 반사띠를 실제 능선으로 오인하지 않도록 여러 시점과 단면을 대조한다.
+3. **사용자 검토** — 로컬 HTML에서 선을 돌려 보고 사진에 투영한다. 선을 선택하면 이름과 3D 좌표로 수정 의견을 남길 수 있다. 같은 버전에 대한 명시적인 승인이 있어야 면 작업으로 넘어간다.
+4. **차체와 패널** — 통짜 차체의 기본 제어망과 Catmull–Clark 결과를 비교한다. 중간 단면과 노말을 검증한 뒤 마지막에 패널을 분리한다.
+
+## 설치
+
+Windows에서 Blender 실행 파일을 PATH에 추가하거나 `BLENDER_EXE`에 지정한다. 아래 예시는 PowerShell에서 저장소 루트를 기준으로 실행한다. 호스트 Python은 3.11 이상을 권장한다. Blender 안에 패키지를 설치할 필요는 없다.
+
+~~~powershell
+python -m pip install -r requirements.txt
+python -B ./blender-car-modeling/scripts/car.py doctor
+
+$skills = Join-Path $HOME '.codex/skills'
+$target = Join-Path $skills 'blender-car-modeling'
+if (Test-Path -LiteralPath $target) { throw 'Existing skill detected. Back it up before updating.' }
+New-Item -ItemType Directory -Path $skills -Force | Out-Null
+Copy-Item -LiteralPath ./blender-car-modeling -Destination $target -Recurse
+~~~
+
+Codex를 다시 시작해 설치한 스킬을 불러온다. ZIP으로 설치하려면 [Releases](https://github.com/choru06/blender-car-modeling/releases)에서 스킬 압축 파일을 받아 `blender-car-modeling/SKILL.md`가 스킬 폴더 아래에 오도록 풀면 된다.
+
+## 로컬에서 시험하기
+
+아래 명령은 포함된 합성 사진과 관측점으로 카메라 정합 및 3D 가이드 생성을 시험한다. 같은 결과 폴더를 덮어쓰지 않으므로 다시 실행할 때는 새 경로를 지정한다.
+
+~~~powershell
+$S = './blender-car-modeling'
+python -B "$S/scripts/car.py" photos "$S/assets/fixture/case.json" ./work/demo
+python -B "$S/scripts/car.py" recheck ./work/demo/controls.json ./work/check --blend ./work/demo/Guides.blend
+~~~
+
+- `work/demo/review.html`에서 사진별 투영을 확인한다.
+- `work/demo/Guides.blend`에서 편집 가능한 3D 선과 섭디 경계를 확인한다.
+- [패널 예제](blender-car-modeling/assets/CompoundDemo.blend)와 [Geometry Nodes 라이브러리](blender-car-modeling/assets/VehicleNodes.blend)를 사용할 때는 [절단 가이드](blender-car-modeling/references/cutting.md)를 참고한다.
+
+## 검증과 한계
+
+~~~powershell
+python -m pip install -r requirements-dev.txt
+python -B run_suite.py regression-local
+~~~
+
+테스트 환경은 Windows, Blender 5.3.1, Python 3.14다. 회귀 검사는 합성 입력, 의도적으로 틀린 측정값, 승인 전 작업 차단을 포함한다. `PASS`는 해당 검사 범위에서만 유효하다. 실제 차량의 제조 공차나 전역 G2·G3 연속성을 보증하지 않는다.
+
+사진에서 가려진 경계와 깊이는 추가 자료가 필요할 수 있다. 관측점 선정과 차량 식별은 에이전트가 담당하며, CLI만으로 임의의 사진을 완성차로 자동 변환하지 않는다. 실제 사진과 검토 HTML은 개인 작업 폴더에 보관한다. 사진이 포함된 결과물을 공개하기 전에 반드시 내용을 확인한다.

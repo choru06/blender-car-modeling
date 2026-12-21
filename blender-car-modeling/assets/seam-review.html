@@ -1,0 +1,86 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3D 파팅라인 검토</title>
+<style>
+:root{color-scheme:dark;--bg:#101417;--panel:#1b2024;--edge:#32393d;--text:#f3f5f3;--mute:#aebbc1;--accent:#64e6cd;--gold:#f6c364}
+*{box-sizing:border-box}body{font:14px/1.58 "Segoe UI","Malgun Gothic",sans-serif;letter-spacing:-.02em;color:var(--text);margin:0;background:var(--bg)}
+main{max-width:1550px;margin:auto;padding:24px 3vw 32px}header,.row,.tools,.top{display:flex;align-items:center;gap:12px;justify-content:space-between;flex-wrap:wrap}header{margin-bottom:20px}
+h1{font-weight:630;font-size:clamp(22px,2vw,32px);margin:0;line-height:1.4}small,.small{font-size:12px;letter-spacing:.02em;color:var(--mute)}.label{font:600 11px/1.5 ui-monospace,Consolas,monospace;letter-spacing:.12em;color:var(--accent);text-transform:uppercase;margin-bottom:6px}.badge{font-size:12px;background:#443622;color:#f9d688;padding:5px 12px;border:1px solid #705936;border-radius:50px}
+.wrap{display:grid;grid-template-columns:minmax(0,1fr) minmax(274px,325px);gap:16px}
+.panel{background:var(--panel);border:1px solid var(--edge);border-radius:14px;overflow:hidden}
+.top,.tools{padding:12px 16px}.tools{justify-content:flex-start;gap:8px}
+button,select{cursor:pointer;font:inherit;font-size:13px;font-weight:600;color:var(--text);background:#282f33;border:1px solid #424b50;border-radius:7px;padding:7px 12px}button:hover,select:hover{border-color:var(--accent)}
+button.active{background:#cef8ec;color:#122820;border-color:#cef8ec}
+button:focus-visible,select:focus-visible{outline:2px solid white;outline-offset:2px}select{max-width:210px}
+#photo{display:block;background:#0b0e11;width:100%;height:clamp(345px,63vh,780px);touch-action:none;cursor:grab}
+#photo:active{cursor:grabbing}aside{display:flex;flex-direction:column;gap:15px}section{padding:18px}h2{margin:0 0 14px;font-size:16px}.line{border-bottom:1px solid var(--edge);padding:9px 0;display:flex;justify-content:space-between;align-items:baseline;gap:8px}.line:last-child{border:0}
+em{font:500 16px/1.4 ui-monospace,Consolas,monospace;color:var(--text)}p{color:var(--mute);margin:12px 0 0;font-size:13px}i{display:inline-block;border-radius:20px;width:10px;height:10px;background:var(--c);margin-right:7px}.muted{color:var(--mute)}
+nav{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0 12px}nav button{min-width:35px}input{accent-color:var(--accent);width:100%}#strip{display:flex;gap:1px;height:11px;margin:12px 0 5px}#strip div{flex:1;background:var(--c);min-width:0}footer{margin-top:18px;color:var(--mute);font-size:12px;overflow-wrap:anywhere}#notice{color:#edda9b;margin:0 0 14px}
+@media(max-width:900px){.wrap{grid-template-columns:1fr}aside{display:grid;grid-template-columns:1fr 1fr}#photo{height:54vh}}@media(max-width:580px){aside{display:flex}.tools button{padding:6px 8px}.top,.tools{padding:10px}main{padding:16px 12px}.badge{font-size:11px}header{gap:7px}#photo{height:52vh}}
+</style>
+<main><header><div><div class="label">Body study &nbsp;/&nbsp; seam inspection</div><h1>3D 파팅라인 검토</h1></div><span class="badge">검토용 · 절단 보류</span></header>
+<p id="notice"></p>
+<div class="wrap"><div class="panel">
+<div class="top"><select id="path" aria-label="가이드 선택"></select><span id="tag"></span><button id="reset">화면 맞춤</button></div>
+<canvas id="photo" aria-label="실제 3D 곡선을 해당 카메라로 투영한 비교 화면"></canvas>
+<div class="tools" id="modes"><button data-m="0">사진만</button><button data-m="1">입력선</button><button data-m="2">수정 후보</button><button data-m="3">겹쳐 보기</button><button data-m="4">구간별 근거</button></div></div>
+<aside><section class="panel"><h2>사진 선택</h2>
+<div class="small">위치 계산에서 제외한 사진</div><nav id="hold"></nav>
+<div class="small">위치 계산에 쓴 사진</div><nav id="fit"></nav>
+<p>~ 표시는 같은 3D 선의 반대편을 실제 사진에서 확인한 지점이야. 사진 자체는 뒤집지 않았어.</p>
+<div class="line"><span>어두운 틈 일치율</span><em id="rate"></em></div>
+<div class="line"><span>밝은 띠만 관측</span><em id="glow"></em></div>
+<div class="line"><span>3D 최대 이동량</span><em id="delta"></em></div>
+</section>
+<section class="panel"><h2>구간별 근거</h2><div id="strip"></div><div class="row small"><span>시작점</span><span>끝점</span></div>
+<div class="line"><span><i style="--c:#ff995c"></i>입력선</span><span><i style="--c:#55ece1"></i>수정 후보</span></div>
+<div class="line"><span><i style="--c:#64e6cd"></i>양쪽 경계 검출</span><span><i style="--c:#f6c364"></i>밝은 띠만 관측</span></div>
+<div class="line"><span><i style="--c:#ed7f99"></i>불일치·미검출</span><span><i style="--c:#535c61"></i>관측 제외</span></div>
+<p id="summary"></p><p>밝은 띠는 선을 옮기는 계산에서 제외돼. 일치율은 1.5px 이내의 어두운 틈 비율이야. 물리적 패널 경계인지는 별도로 확인해야 해.</p>
+</section></aside></div>
+<footer>휠로 확대 · 드래그로 이동 · ← → 사진 전환 · 숫자 1~5 표시 전환<br><span id="source"></span></footer></main>
+<script>
+const data=/*DATA*/null;
+const $=id=>document.getElementById(id),c=$('photo'),g=c.getContext('2d'),pct=x=>Math.round(100*x)+'%',palette={paired_dark:'#64e6cd',bright_only:'#f6c364',missing_or_offset:'#ed7f99',off:'#535c61'};
+let rail,view,img,mode=3,iv=0,zoom=1,offset=[0,0],pan=null,states=[];
+function reset(){zoom=1;offset=[0,0];draw()}
+function draw(){
+ if(!view||!img||!img.naturalWidth)return;
+ const d=Math.min(2,window.devicePixelRatio||1),w=c.clientWidth,h=c.clientHeight;
+ c.width=w*d;c.height=h*d;g.scale(d,d);g.fillStyle='#0a0e11';g.fillRect(0,0,w,h);
+ const x=view.after.map(v=>v[0]),y=view.after.map(v=>v[1]),a=Math.min(...x),b=Math.max(...x),t=Math.min(...y),u=Math.max(...y),s=Math.min(w/(b-a+95),h/(u-t+95))*zoom;
+ const ox=(w-(a+b)*s)/2+offset[0],oy=(h-(t+u)*s)/2+offset[1];g.imageSmoothingEnabled=true;g.drawImage(img,ox,oy,img.naturalWidth*s,img.naturalHeight*s);
+ function plot(points,color,flags){
+  g.lineCap='round';g.lineJoin='round';
+  for(let i=0;i<points.length-(rail.closed?0:1);i++){
+   if(states[i]==='off')continue;
+   let j=(i+1)%points.length;if(states[j]==='off')continue;
+   const p=points[i],q=points[j];g.beginPath();g.moveTo(ox+p[0]*s,oy+p[1]*s);g.lineTo(ox+q[0]*s,oy+q[1]*s);
+   g.strokeStyle='rgba(6,15,22,.64)';g.lineWidth=4;g.stroke();g.strokeStyle=flags?palette[states[i]]:color;g.lineWidth=2;g.stroke()
+  }
+ }
+ if([1,3].includes(mode))plot(view.before,'#ff995c');
+ if([2,3,4].includes(mode))plot(view.after,'#55ece1',mode===4);
+}
+function buttonMode(m){mode=m;document.querySelectorAll('[data-m]').forEach(b=>b.classList.toggle('active',+b.dataset.m===m));draw()}
+function setView(index){
+ iv=(index+rail.views.length)%rail.views.length;view=rail.views[iv];const q=view.stats;
+ for(let name of ['fit','hold'])$(name).replaceChildren();
+ rail.views.forEach((v,i)=>{let b=document.createElement('button');b.textContent=v.id;b.onclick=()=>setView(i);if(i===iv)b.className='active';$(v.role).append(b)});
+ $('tag').textContent=view.id+' · '+(view.role==='fit'?'계산용':'검증용');$('glow').textContent=pct(q.bright_only_fraction);$('rate').textContent=(view.prior?pct(view.prior.matched)+' → ':'')+pct(q.matched);$('delta').textContent=rail.maximum.toFixed(1)+' mm';
+ $('strip').replaceChildren();states=Array(rail.votes.length).fill('off');Object.entries(q.by_station).forEach(([k,ids])=>ids.forEach(i=>states[i]=k));
+ states.forEach((k,i)=>{const el=document.createElement('div');el.style.setProperty('--c',palette[k]);el.title=(i+1)+' / '+states.length+' · '+k;$('strip').append(el)});
+ $('summary').textContent='전체 '+rail.votes.length+'개 지점 중 '+rail.votes.filter(v=>v==='supported').length+'곳에서 여러 구도가 같은 3D 위치를 지지했어.';
+ img=new Image;img.onload=draw;img.src=data.images[view.file];reset()
+}
+if(data&&data.paths.length){
+ $('notice').textContent=data.note||'';$('source').textContent=data.synthetic?'합성 시험 자료 · 실제 차량의 허용 오차와 별개로 해석해.':'이 화면은 등록한 카메라와 해당 사진의 좌표계를 사용해.';
+ data.paths.forEach((p,i)=>$('path').add(new Option(p.id,i)));
+ $('path').onchange=()=>{rail=data.paths[+$('path').value];setView(0)};$('path').onchange();
+ document.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>buttonMode(+b.dataset.m));buttonMode(mode);$('reset').onclick=reset;
+ window.onresize=draw;
+ c.onwheel=e=>{e.preventDefault();let f=Math.max(.22,Math.min(14,zoom*Math.exp(-e.deltaY/650)))/zoom;let dx=e.offsetX-c.clientWidth/2,dy=e.offsetY-c.clientHeight/2;offset=[dx+(offset[0]-dx)*f,dy+(offset[1]-dy)*f];zoom*=f;draw()};
+ c.onpointerdown=e=>{pan=[e.clientX-offset[0],e.clientY-offset[1]];c.setPointerCapture(e.pointerId)};
+ c.onpointermove=e=>{if(pan){offset=[e.clientX-pan[0],e.clientY-pan[1]];draw()}};c.onpointerup=c.onpointercancel=()=>pan=null;
+ window.onkeydown=e=>{if(e.target.tagName==='SELECT')return;if(e.key==='ArrowRight')setView(iv+1);if(e.key==='ArrowLeft')setView(iv-1);if(/^[1-5]$/.test(e.key))buttonMode(+e.key-1)}
+}else{$('notice').textContent='비교할 수 있는 구간이 없어. 관측 범위와 카메라를 확인해.'}
+</script></html>

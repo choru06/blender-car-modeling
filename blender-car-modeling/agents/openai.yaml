@@ -1,0 +1,4 @@
+interface:
+  display_name: "Automotive 3D Surfacing"
+  short_description: "Draft a complete 3D car guide network and review it before surfacing"
+  default_prompt: "Use $blender-car-modeling to reconstruct this car from the supplied photos. Prepare and check all major 3D lines together and show them for my approval before creating any surfaces."

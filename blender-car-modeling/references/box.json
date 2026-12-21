@@ -1,0 +1,1 @@
+{"ignore":["StudioFloor"],"include":["*"],"length":{"target_mm":4527,"exclude":["Plane","Stalk*","MirrorCase*"]},"width":{"target_mm":1937,"exclude":["Plane","Stalk*","MirrorCase*","Antenna*"]},"height":{"target_mm":1211,"ground_mm":0,"exclude":["Plane","Antenna*"]}}

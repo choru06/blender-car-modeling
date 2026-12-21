@@ -1,0 +1,75 @@
+# Running the tools
+
+Tested on Windows, Blender 5.3.1, Python 3.14, NumPy 2.4, SciPy 1.17 and OpenCV 4.13. Host Python 3.11+ is recommended. Native scripts use Blender's own NumPy. Photo processing runs in host Python. No add-on, cloud key or network is required. Use an existing working installation, or isolate host dependencies in a project environment.
+
+~~~powershell
+$S = "$HOME/.codex/skills/blender-car-modeling"
+$T = "$S/scripts/car.py"
+$R = "$S/references"
+python -B $T doctor
+python -B $T drawings "$R/drawings.json" ./traced
+python -B $T edgecheck "$R/edgecheck.json" ./scores --blend ./traced/Guides.blend --controls ./traced/controls.json
+python -B $T photos "$S/assets/fixture/case.json" ./demo
+python -B $T recheck ./demo/controls.json ./recheck --blend ./demo/Guides.blend
+python -B $T loft "$R/loft.json" ./panel-study --trial
+python -B $T library ./node-library
+python -B $T cutcheck "$R/cut.json" ./inspect --blend "$S/assets/PanelDemo.blend"
+python -B $T cutcheck "$R/compound.json" ./dual --blend "$S/assets/CompoundDemo.blend"
+python -B $T panel "$R/shading.json" ./normals --blend "$S/assets/PanelDemo.blend" --hints
+~~~
+
+Use a new output directory each time. Use `--blender <absolute executable>` or BLENDER_EXE if needed. The wrapper starts Blender in a clean background process with automatic scripts disabled. Simple parameter drivers are embedded in the cut demo. Keep the saved original. Files containing linked external assets should be tested again at their delivery path.
+
+| Command after car.py | Scope |
+| --- | --- |
+| doctor | Check executable and host packages. |
+| start pictures intake | Index reference photos, detect duplicates, prepare camera inputs and the full vehicle inventory. The agent completes the records. |
+| rimhint seed.json out | Measure actual cap and rim candidates, perturb inputs and diagnose systematic discrepancies. Use --previous prior/report.json to reuse unchanged per-view fits. |
+| draft lineplan.json out --request paths.json | Build an unapproved spatial first pass or inspect an existing line-only file. Use --previous prior/overview.json to compare revisions. |
+| seamfit case.json out --registration pose/audit.json --request paths.json --hints | Compare provisional 3D adjustments against independently held photos. |
+| lines lineplan.json out --blend Guides.blend --controls controls.json | Check vehicle-wide boundaries, physical edge sections and the actual native curves. Show review.html and wait for the user's decision. |
+| confirm decision.json out | Record only the actual user approval after an eligible review. See [agent workflow](workflow.md). |
+| bodycheck checks.json out --blend Master.blend | Test the continuous master, control cage, projections, intervening sections and guide contact. |
+| bodyfit checks.json out --blend Master.blend --hints --trial | Test bounded changes of broad shape after confirmation. Requires independent depth checks. |
+| drawings drawings.json out | Triangulate physical crossings at given stations, challenge mirrored and withheld observations, then build and check Blender curves. See [registered drawings](drawings.md). |
+| edgecheck edgecheck.json out --blend Guides.blend --controls controls.json | After freezing a reconstruction, compare the evaluated 3D guides with the unique open edges of a known GLB at the same stations. |
+| assemble groups.json out | Restore registered local datums and combine accepted drawing sets into a fresh 3D guide file. Include edge scores during reference validation. |
+| photos case.json out | Camera checks, optional 3D rails, Blender verification, review.html and audit.json. Add --analysis-only to defer Blender. A calibration-only project omits rails. |
+| measure case.json out --registration pass/audit.json --request new.json | Triangulate provisional points and predict image search positions. Optionally measure cross sections. |
+| wheel spec.json out | Separate nominal 3D wheel references. |
+| rails controls.json out | Measured drawings or existing 3D landmarks. Includes unverified diagnostics and hidden ribbon cages. |
+| recheck controls.json out --blend Guides.blend --hints | Inspect saved world-space guides against controls, opposite side, cameras and SubD strips. |
+| catalog pick.json out --blend source.blend | Empty object {} inventories the scene. For a mesh, specify object and near_mm, vertices or selected IDs. |
+| place move.json out --blend source.blend --hints --trial | Report explicit cage adjustments, draw original-scale 3D arrows and write a passed candidate. |
+| align edges.json out --blend source.blend --trial | Match existing open quad-strip counts without infill. |
+| loft patch.json out --trial | Fit a candidate patch to world-space guides and cross sections. With --blend Guides.blend also provide --controls controls.json for generated guides. |
+| panel checks.json out --blend master.blend --hints | Cage, stack, cross-section envelope, symmetry, gap, offset and flush checks. |
+| sections comb.json out --blend master.blend --hints | Two fitting spans and optional 3D curvature combs. |
+| cut split.json out --blend master.blend --trial | Final procedural split. Refuses a premature or failed result. |
+| cutcheck split.json out --blend live.blend | Recalculate the cut using edited controls. |
+| library out | Generate six Blender node assets in VehicleNodes.blend. |
+| organize groups.json out --blend source.blend --trial | Group an explicit set of local, unanimated objects in a new file. |
+| occupant person.json out --blend cabin.blend --hints | Mock-up reach, space and sight checks. |
+
+The last stdout line is JSON. Read result.json and the linked report.json, audit.json or Guides.quality.json. Exit 0 is PASS or INFO, 2 indicates REVIEW or FAIL, 1 indicates a technical error. Invalid CLI arguments can also exit 2 before a result exists. Require an explicit status. An absent trial file is expected for a blocked job. Calling the low-level .py files directly bypasses wrapper exit handling. Never upload a review folder automatically because it includes embedded copies of input photographs.
+
+## Reusable inputs
+
+For a more curved test use references/compound.json with assets/fixture/compound.blend as the uncut source. Use the same spec with assets/CompoundDemo.blend to check the two independent live cuts. Change Gap forward or Gap rear on Panel Controls in a separate working copy. The 121 wall sections per cut are checked separately, followed by a whole-output topology and shading inspection. The bundled library marks its node groups as version 2.4. Load updated assets in a clean scene. Do not silently overwrite existing user node groups.
+
+Use the paired fixtures under assets/fixture. Supply base.blend to place or panel, open.blend to align, cabin.blend to occupant, and shell.blend to cut. The corresponding specs are named after their commands. Use assets/PanelDemo.blend for cutcheck and references/shading.json for the standalone panel normal audit. The six Geometry Nodes assets in assets/VehicleNodes.blend can also be generated with library. The synthetic drawings use assets/plates. Keep assets/validation out of the recovery workspace until scoring.
+
+The fixture under assets/fixture contains synthetic reference images, no commercial model. references/458.json and wheel0/2.json contain historic example measurements with estimated wheel offsets. The images are intentionally not bundled. references/rails.json includes old estimated spatial controls and is a **negative** control for independent verification. references/interior.json is synthetic. Other JSON examples refer to named test meshes or a local study file. Replace dimensions, thresholds and object names.
+
+## Registered 3D benchmark
+
+Isolate the car and use the same datum and ppm in both runs. First create an orthographic drawing set. Keep the original mesh and depth archive out of the reconstruction workspace. For final scoring only, sample the candidate in the same world frame. Use --frame 6 3 2.5 for larger vehicles and --include with explicit object names to avoid lights, floors or helper geometry. --auto-center makes the result relative only. Normalized front and rear maps share image axes. They are independent depth casts with a common alignment, so their mask overlap is not two independent shape tests.
+
+~~~powershell
+blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P "$S/scripts/project.py" -- --model input.glb --front y --out original.npz
+python "$S/scripts/drawing.py" --maps original.npz --out plans
+blender -b --factory-startup --disable-autoexec trial.blend --python-exit-code 1 -P "$S/scripts/project.py" -- --out trial.npz
+python "$S/scripts/score.py" original.npz trial.npz comparison
+~~~
+
+Depth residuals are first-hit differences and can switch physical parts at occlusions. Inspect the per-station errors and both sides. Overall IoU can hide local mistakes. The exported views.json sidecar contains the calibrated projection matrices in the normalized world coordinates. Use --exclude StudioFloor to omit a named studio floor. For a negative direction use --front=-x or --front=-y. The default is -x.

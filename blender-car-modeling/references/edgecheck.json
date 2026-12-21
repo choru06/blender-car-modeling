@@ -1,0 +1,102 @@
+{
+  "controls": "../traced/controls.json",
+  "reference": "../assets/validation/Reference.glb",
+  "edges": [
+    {
+      "guide": "Cowl.Yn",
+      "axis": "y",
+      "object": "Glass",
+      "bounds_mm": [
+        [
+          -1260,
+          -670,
+          765
+        ],
+        [
+          -830,
+          670,
+          905
+        ]
+      ],
+      "step_mm": 0.5,
+      "limit_mm": 4.8,
+      "span_mm": [
+        -640,
+        -20
+      ],
+      "endpoint_mm": 1.3
+    },
+    {
+      "guide": "Cowl.Yp",
+      "axis": "y",
+      "object": "Glass",
+      "bounds_mm": [
+        [
+          -1260,
+          -670,
+          765
+        ],
+        [
+          -830,
+          670,
+          905
+        ]
+      ],
+      "step_mm": 0.5,
+      "limit_mm": 4.8,
+      "span_mm": [
+        20,
+        640
+      ],
+      "endpoint_mm": 1.3
+    },
+    {
+      "guide": "Header.Yn",
+      "axis": "y",
+      "object": "Glass",
+      "bounds_mm": [
+        [
+          -510,
+          -670,
+          1070
+        ],
+        [
+          -150,
+          670,
+          1250
+        ]
+      ],
+      "step_mm": 0.5,
+      "limit_mm": 4.8,
+      "span_mm": [
+        -640,
+        -20
+      ],
+      "endpoint_mm": 1.3
+    },
+    {
+      "guide": "Header.Yp",
+      "axis": "y",
+      "object": "Glass",
+      "bounds_mm": [
+        [
+          -510,
+          -670,
+          1070
+        ],
+        [
+          -150,
+          670,
+          1250
+        ]
+      ],
+      "step_mm": 0.5,
+      "limit_mm": 4.8,
+      "span_mm": [
+        20,
+        640
+      ],
+      "endpoint_mm": 1.3
+    }
+  ]
+}

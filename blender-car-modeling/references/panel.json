@@ -1,0 +1,88 @@
+{
+  "panels": [
+    {
+      "object": "Lower",
+      "symmetry_mm": 0.2,
+      "mirror_peer": "Upper"
+    },
+    {
+      "object": "Upper"
+    }
+  ],
+  "envelope": {
+    "include": [
+      "*"
+    ],
+    "length": {
+      "target_mm": 1000,
+      "tolerance_mm": 0.2,
+      "basis": "Exclude mirror",
+      "exclude": [
+        "MirrorCase"
+      ]
+    },
+    "width": {
+      "target_mm": 604,
+      "tolerance_mm": 0.2,
+      "basis": "Exclude mirror",
+      "exclude": [
+        "MirrorCase"
+      ]
+    },
+    "height": {
+      "target_mm": 815,
+      "tolerance_mm": 0.2,
+      "basis": "Exclude mirror",
+      "exclude": [
+        "MirrorCase"
+      ],
+      "ground_mm": 0
+    }
+  },
+  "stations": [
+    {
+      "objects": [
+        "Lower",
+        "Upper"
+      ],
+      "x_mm": 0,
+      "targets": {
+        "width_mm": 604,
+        "z_max_mm": 800
+      },
+      "tolerance_mm": 0.2
+    }
+  ],
+  "seams": [
+    {
+      "id": "center",
+      "a": "Lower",
+      "b": "Upper",
+      "out": [
+        0,
+        0,
+        1
+      ],
+      "points_mm": [
+        [
+          -430,
+          0,
+          805
+        ],
+        [
+          430,
+          0,
+          805
+        ]
+      ],
+      "samples": 35,
+      "gap_range_mm": [
+        3.7,
+        4.3
+      ],
+      "max_flush_mm": 0.25,
+      "max_offset_mm": 0.25,
+      "max_variation_mm": 0.25
+    }
+  ]
+}

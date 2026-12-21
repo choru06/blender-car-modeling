@@ -1,0 +1,166 @@
+<!doctype html><html lang="ko"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>차체 검증 · 3D 가이드</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101417;color:#eef2f3;font:14px/1.55 'Segoe UI','Malgun Gothic',sans-serif}main{max-width:1760px;margin:auto;padding:24px 3.5vw 32px}
+header,.row,.filters,nav,.stats{display:flex;gap:12px;align-items:center;flex-wrap:wrap}header{justify-content:space-between;padding-bottom:19px;border-bottom:1px solid #34404a}
+h1,h2,p{margin:0}h1{font-size:21px;letter-spacing:-.04em}h2{font-size:16px}a{color:#95dbe5;text-decoration:none}small,.note,.caption{color:#a0adb5;font-size:12px}
+.badge{font:600 12px/1.2 Consolas,monospace;letter-spacing:.06em;border:1px solid;padding:6px 10px;border-radius:5px}
+.PASS{color:#73e9bb}.FAIL{color:#ff9579}.REVIEW{color:#f5cd73}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);padding:24px 0;gap:16px}
+.stats b{display:block;font:500 28px/1.35 'Segoe UI',sans-serif;font-variant-numeric:tabular-nums}
+.stats span{font-size:12px;color:#a1b2bf}#main{display:grid;grid-template-columns:minmax(0,1fr) minmax(290px,26%);gap:24px}article{min-width:0}
+button,select{font:inherit;color:#e9eff1;padding:7px 12px;cursor:pointer;border:1px solid #44515b;background:#20292f;border-radius:6px}button:hover{background:#35434d}
+button[aria-pressed=true]{background:#b8eddf;color:#101417;border-color:#b8eddf}
+nav{margin-bottom:12px;gap:7px}#viewer{position:relative}canvas{display:block;width:100%;height:clamp(345px,57vh,840px);background:#080b0e;border-radius:6px;cursor:grab;touch-action:none}
+canvas:active{cursor:grabbing}#reset{position:absolute;right:12px;bottom:12px;font-size:12px}#cursor{position:absolute;left:12px;bottom:12px;background:#111b23db;padding:4px 9px;font:12px Consolas,monospace;pointer-events:none}
+.filters{padding:12px 0;gap:10px 18px}label{display:flex;align-items:center;gap:4px;font-size:13px}input{accent-color:#63dbc5}
+#conditions{margin-top:12px;color:#b6c4cc}
+aside{display:flex;flex-direction:column;max-height:calc(57vh + 170px);border-left:1px solid #34404a;padding-left:20px}
+#list{overflow:auto;margin-top:12px}#list section{border-top:1px solid #34404a;padding:14px 6px;overflow-wrap:anywhere}#list strong{display:block;margin:5px 0}
+#list section p{font-size:13px;color:#c2ced4}#list .key{font:12px Consolas,monospace}
+#filter{margin-left:auto;font-size:12px}#list details{margin-top:7px;color:#9fb2bc;font-size:12px}pre{white-space:pre-wrap;word-break:break-word}
+#message{color:#d3dfe4;margin-top:18px}footer{border-top:1px solid #34404a;padding-top:15px;margin-top:24px}
+@media(max-width:960px){main{padding:18px}#main{grid-template-columns:1fr}aside{padding:0;max-height:480px;border:none}.stats{grid-template-columns:1fr 1fr}canvas{height:48vh}.stats b{font-size:24px}}
+</style>
+<main>
+<header><div class="row"><h1>차체 검증</h1><span class="badge" id="status"></span><small id="type"></small></div>
+<div class="row"><span class="note" id="meta"></span><a href="audit.json">검사 기록 ↗</a></div></header>
+<p id="message"></p>
+<div class="stats">
+<div><span>수평 화각</span><b id="fov"></b></div>
+<div><span>림 잔차 RMS · 가장 큰 값</span><b id="rim"></b></div>
+<div><span>별도 검증점 RMS</span><b id="err"></b></div>
+<div><span>최대 검증 오차</span><b id="max"></b></div></div>
+<div id="main"><article><nav id="tabs"></nav>
+<div id="viewer"><canvas id="scene" aria-label="차체 사진에 3D 측정 결과 투영"></canvas><span id="cursor"></span><button id="reset">전체 보기</button></div>
+<div class="filters" id="options"></div>
+<p class="caption">휠로 확대 · 드래그로 이동 · 스페이스를 누르는 동안 원본 보기</p>
+<p id="conditions"></p><p id="details" class="caption"></p>
+<p id="credit" class="caption" style="overflow-wrap:anywhere;margin-top:12px"></p>
+</article><aside><div class="row"><h2 id="title"></h2><select id="filter" aria-label="검사 결과 필터"><option value="">전체</option><option>FAIL</option><option>REVIEW</option></select></div><div id="list"></div></aside></div>
+<footer class="note">픽셀은 왜곡 보정 후 기준이다. 원은 관측값, 십자는 재투영 위치다. 반대편은 같은 3D 점을 차체 중앙면에 대칭시켜 같은 카메라로 다시 투영했다. 실선과 점선의 구분은 측정한 쪽과 대칭한 쪽이다.</footer>
+</main>
+<script>
+'use strict';
+const report=/*PAYLOAD*/;
+const el=id=>document.getElementById(id), text=(id,t)=>el(id).textContent=t;
+const canvas=el('scene'),ctx=canvas.getContext('2d'), names=Object.keys(report.shots);
+const fmt=(n,u=' px')=>Number.isFinite(n)?n.toFixed(2)+u:'미측정';
+text('meta',names.length+'개 시점  ·  '+report.counts.datums+'개 고정점 관측  ·  '+report.counts.tracks+'개 대응점  ·  '+report.counts.rails+'개 3D 선');
+text('type',report.synthetic?'합성 시험 · 실차 검증 아님':'사진 기반 검사');
+text('status',report.status);el('status').classList.add(report.status);
+text('message',report.ready?'검사 기준을 충족했다. 형상 검토 후 패널 시험을 진행할 수 있다.':report.status==='PASS'?'시험 조건에서 통과했다. 실제 차량의 정확도와 구분한다.':report.stage==='camera'?'카메라 검증 보류. 차체 형상을 조정하기 전에 시점과 치수부터 확인한다.':'선 또는 섭디 검증 보류. 판정 근거와 관측 구간을 확인한다.');
+let selected,shot,img,zoom=1,tx=0,ty=0,original=false,drag=null,view;
+const cabin=report.mode==='cabin';
+if(cabin){
+ document.querySelector('h1').textContent='실내 검증';
+ el('rim').previousElementSibling.textContent='렌즈 왜곡 계수 k1';
+}
+if(report.stage==='calibration_only'&&report.status==='PASS')text('message','카메라 검사만 통과했다. 아직 3D 선과 패널을 검사하지 않았다.');
+const layers={photo:true,box:false,wheels:!cabin,checks:true,marks:cabin,parting:true,more:false,opposite:true};
+const labels={photo:'사진',box:'제원 범위',wheels:'바퀴',checks:'검증점',marks:'기준점',parting:'파팅라인',more:'기타 선',opposite:'대칭선'};
+for(const [k,label] of Object.entries(labels)){
+ if(cabin&&['box','wheels'].includes(k))continue;
+ if(!report.counts.rails&&['parting','more','opposite'].includes(k))continue;
+ let l=document.createElement('label'),b=document.createElement('input');b.type='checkbox';b.checked=layers[k];b.onchange=()=>{layers[k]=b.checked;draw()};l.append(b,label);el('options').append(l)
+}
+function draw(){
+ if(!shot)return;
+ const W=canvas.clientWidth,H=canvas.clientHeight,d=window.devicePixelRatio||1;
+ canvas.width=W*d;canvas.height=H*d;ctx.scale(d,d);
+ const z=Math.min(W/shot.width,H/shot.height)*zoom;
+ let x=(W-z*shot.width)/2+tx,y=(H-z*shot.height)/2+ty;view={x,y,z};
+ const coord=([u,v])=>[u*z+x,v*z+y];
+ if(img&&img.naturalWidth&&(layers.photo||original))ctx.drawImage(img,x,y,z*shot.width,z*shot.height);
+ if(original)return;
+ function line(path,color,dash=false,width=1.5){
+  ctx.beginPath();ctx.setLineDash(dash?[6,4]:[]);path.forEach((p,i)=>ctx[i?'lineTo':'moveTo'](...coord(p)));
+  ctx.lineJoin='round';ctx.strokeStyle='#06131ca6';ctx.lineWidth=width+1.6;ctx.stroke();ctx.strokeStyle=color;ctx.lineWidth=width;ctx.stroke();ctx.setLineDash([])
+ }
+ function circle(p,color,r){ctx.beginPath();ctx.arc(...coord(p),r,0,7);ctx.strokeStyle=color;ctx.lineWidth=1.7;ctx.stroke()}
+ if(layers.box)shot.box.forEach((p,i)=>[1,2,4].forEach(bit=>{if(i<(i^bit))line([p,shot.box[i^bit]],'#b8c7fc',false,1)}));
+ if(layers.wheels)for(let w of shot.wheels)for(let k of ['rim','tyre']){
+  let color=k==='rim'?'#54e8ec':'#bded7e';line([...w[k],w[k][0]],color,false,1.1);w[k+'_marks'].forEach(p=>circle(p,color,2))
+ }
+ for(let r of shot.rails)if(layers[r.kind==='parting'?'parting':'more']&&(!r.opposite||layers.opposite)){
+  line(r.xy,r.status!=='supported'?'#ffc96d':r.opposite?'#ec99fe':'#71ebda',r.opposite,2)
+ }
+ for(let p of shot.points){
+  let test=p.tag==='probe'||p.tag==='check'; if(!layers[test?'checks':'marks'])continue;
+  const color=test?'#ff9950':'#ffffff', [x,y]=p.guess,m=5/z;
+  circle(p.observed,color,4);line([p.observed,p.guess],color);line([[x-m,y],[x+m,y]],color);line([[x,y-m],[x,y+m]],color)
+ }
+}
+function reset(){zoom=1;tx=0;ty=0;draw()}
+function choose(k){
+ selected=k;shot=report.shots[k];img=new Image();img.onload=draw;if(shot.source)img.src=shot.source;
+ text('fov',fmt(shot.hfov,'°'));text('rim',fmt(Math.max(...shot.rim)));text('err',fmt(shot.validation.rms));text('max',fmt(shot.validation.maximum));
+ text('conditions',Object.values(shot.conditions).join('  ·  ')||'촬영 조건 미기록');
+ text('credit',shot.credit);
+ if(cabin)text('rim',shot.lens.k1==null?'미측정':shot.lens.k1.toFixed(4));
+ text('details',shot.rails.map(r=>r.id+(r.opposite?' (대칭)':'')+' '+(r.support==null?'관측 없음':Math.round(100*r.support)+'%')).join('  ·  '));
+ for(let b of el('tabs').children)b.setAttribute('aria-pressed',b.textContent===k);
+ reset();list()
+}
+for(let k of names){let b=document.createElement('button');b.textContent=k;b.onclick=()=>choose(k);el('tabs').append(b)}
+canvas.onwheel=e=>{e.preventDefault();let factor=Math.max(1,Math.min(14,zoom*Math.exp(-e.deltaY*.0014)))/zoom;
+ tx=tx*factor+(e.offsetX-canvas.clientWidth/2)*(1-factor);ty=ty*factor+(e.offsetY-canvas.clientHeight/2)*(1-factor);zoom*=factor;if(zoom===1)reset();else draw()};
+canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);drag=[e.clientX-tx,e.clientY-ty]};
+canvas.onpointermove=e=>{if(drag){tx=e.clientX-drag[0];ty=e.clientY-drag[1];draw()}let u=(e.offsetX-view.x)/view.z,v=(e.offsetY-view.y)/view.z;
+ let p=shot.points.find(p=>Math.hypot(p.observed[0]-u,p.observed[1]-v)<10/view.z);text('cursor',p?p.id+'  '+fmt(p.held??Math.hypot(p.guess[0]-p.observed[0],p.guess[1]-p.observed[1])):Math.round(u)+', '+Math.round(v))};
+canvas.onpointerup=canvas.onpointercancel=()=>drag=null;
+window.onkeydown=e=>{if(e.code==='Space'&&e.target===document.body){e.preventDefault();original=true;draw()}};
+window.onkeyup=window.onblur=()=>{original=false;draw()};el('reset').onclick=reset;
+const terms={
+CROP_UNKNOWN:'원본 사진인지 확인하고, 잘라낸 사진은 광학 중심을 보정한다.',
+STEERING_UNKNOWN:'앞바퀴가 돌아갔는지 확인하고 조향각을 지정한다.',
+APPROXIMATE_WHEEL:'하중이 걸린 반경과 림 테두리, 허브의 돌출량을 확인한다.',
+TOO_FEW_PHOTOS:'다른 각도에서 찍은 사진을 추가한다. 같은 사진을 반전해도 독립된 관측이 되지 않는다.',
+HUB_MISS:'휠 중심 표시와 윤거, 허브 높이를 확인한다.',
+BODY_CHECK:'카메라 계산에 쓰지 않은 차체 기준점이 어긋났다. 위치와 트림을 확인한다.',
+VIEW_REJECTED:'검증 오차가 허용치를 넘었다. 해당 사진으로는 차체를 조정하지 않는다.',
+BODY_ANCHOR:'기준점이 어긋났다. 장착 상태와 좌표를 재확인한다.',
+WHEEL_CONTOUR:'림 또는 타이어 외곽이 맞지 않는다. 조향각과 외경을 확인한다.',
+FOCAL_UNCERTAIN:'초점거리의 불확실성이 크다. 렌즈 정보나 다른 시점을 추가한다.',
+CHECK_COVERAGE:'별도 검증점이 부족하다. 차체 전후와 높이 방향에 나누어 추가한다.',
+HELD_VIEW_MISS:'한 사진을 제외하고 복원한 점이 그 사진에서 맞지 않는다.',
+RAY_MISMATCH:'시점별 광선이 한 곳에서 만나지 않는다. 동일한 물리적 지점인지 확인한다.',
+UNCONFIRMED_FEATURE:'반사광이나 도색 경계를 형상으로 확정하지 않는다.',
+OPPOSITE_UNVERIFIED:'반대편에서 독립적으로 대응점을 확보한다.',
+MIRROR_3D_MISS:'양쪽을 따로 복원한 결과가 일치하지 않는다.',
+MIRROR_TRANSFER:'한쪽에서 추정한 위치가 반대쪽 관측과 다르다.',
+WEAK_DEPTH:'카메라 사이 각도가 좁거나 깊이 오차가 크다.',
+ENDPOINT_UNSUPPORTED:'끝점까지 이어지는 근거가 부족하다. 실제로 선이 끝나는 지점을 확인한다.',
+CONSENSUS_GAP:'여러 시점에서 같은 구간의 증거가 끊긴다.',
+SEAM_HIDDEN:'가려진 파팅라인의 측면 사진이나 근접 사진을 보강한다.',
+GAP_UNRESOLVED:'틈 폭보다 측정 불확실성이 크다. 가까운 사진이 필요하다.',
+LIMITED_PHOTO_SUPPORT:'같은 위치의 형상을 확인할 수 있는 시점이 부족하다.',
+LIGHTING_UNCONFIRMED:'다른 조명 조건에서 파팅라인인지 확인한다.',
+PROBE_MISS:'제어점 사이의 독립 검증점이 선에서 벗어난다.',
+CURVE_KINK:'곡선에 급격한 꺾임이 있다. 의도한 모서리인지 확인한다.',
+CABIN_PROJECTION:'실내 고정 기준점과 투영이 다르다. 렌즈 왜곡과 트림을 확인한다.',
+CABIN_SCALE:'실내 기준 치수와 실제 길이가 다르다.',
+CABIN_VARIANT:'운전석 방향 또는 트림이 일치하지 않는다.',
+ADJUSTMENT_CHANGED:'시트나 스티어링 칼럼 설정이 다른 사진을 분리한다.',
+CABIN_PROPORTION:'실내 부품 크기가 측정 기준을 벗어났다.',
+VANISHING_DIRECTION:'소실 방향을 확인한다. 실제 직선인 구조물만 사용한다.',
+NATIVE_PENDING:'Blender에서 섭디와 실제 핸들을 확인해야 한다.'
+};
+function list(){
+ const root=el('list');root.replaceChildren();
+ const priority=i=>(i.where.split('/')[0]===selected?0:2)+(i.severity==='FAIL'?0:1);
+ const issues=report.issues.filter(i=>!el('filter').value||i.severity===el('filter').value).sort((a,b)=>priority(a)-priority(b));
+ text('title','확인할 항목 '+issues.length);
+ if(!issues.length){let p=document.createElement('p');p.textContent='이 조건에 해당하는 항목이 없다.';root.append(p)}
+ for(let {severity,code,where,action,...data} of issues){
+  let sec=document.createElement('section'),tag=document.createElement('span'),id=document.createElement('strong'),p=document.createElement('p');
+  tag.className='key '+severity;tag.textContent=code;id.textContent=where;p.textContent=terms[code]||action;sec.append(tag,id,p);
+  if(Object.keys(data).length){let d=document.createElement('details'),s=document.createElement('summary'),pre=document.createElement('pre');
+  s.textContent='측정값';pre.textContent=JSON.stringify(data,null,2);d.append(s,pre);sec.append(d)}
+  root.append(sec)
+ }
+}
+el('filter').onchange=list;new ResizeObserver(draw).observe(canvas);choose(names[0]);list();
+</script></html>

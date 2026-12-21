@@ -1,0 +1,21 @@
+{
+  "flow_checks": [
+    {
+      "master": "Shallow Crown",
+      "rings": [3, 5],
+      "height_mm": 0.30,
+      "normal_deg": 1.0
+    }
+  ],
+  "shading_checks": [
+    {
+      "master": "Shallow Crown",
+      "target": "Panels",
+      "rails": ["Rail"],
+      "band_mm": 12,
+      "require_tangent": true,
+      "max_deg": 1.0,
+      "surface_mm": 0.10
+    }
+  ]
+}

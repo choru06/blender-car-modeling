@@ -1,0 +1,55 @@
+{
+  "master": "Shallow Crown",
+  "output": "Panels",
+  "thickness_mm": 2.0,
+  "bevel_mm": 0.28,
+  "expected_islands": 2,
+  "shape_review": "fixture",
+  "witness_mm": [
+    [
+      150,
+      65,
+      710.691995019228
+    ],
+    [
+      150,
+      335,
+      710.691995019228
+    ],
+    [
+      500,
+      65,
+      711.52425
+    ],
+    [
+      500,
+      335,
+      711.52425
+    ],
+    [
+      850,
+      65,
+      710.691995019228
+    ],
+    [
+      850,
+      335,
+      710.691995019228
+    ]
+  ],
+  "witness_tolerance_mm": 0.4,
+  "cuts": [
+    {
+      "id": "access",
+      "rail": "Rail",
+      "gap_mm": 4.0,
+      "out": [
+        0,
+        0,
+        1.0
+      ],
+      "pitch_mm": 4
+    }
+  ],
+  "cleanup_mm": 0.45
+}

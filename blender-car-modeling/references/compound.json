@@ -1,0 +1,86 @@
+{
+  "master": "Shallow Crown",
+  "output": "Panels",
+  "thickness_mm": 2.0,
+  "bevel_mm": 0.38,
+  "expected_islands": 3,
+  "shape_review": "fixture",
+  "witness_mm": [
+    [
+      200.0,
+      109.0,
+      760.428675
+    ],
+    [
+      200.0,
+      291.0,
+      760.428675
+    ],
+    [
+      500.0,
+      109.0,
+      784.908675
+    ],
+    [
+      500.0,
+      291.0,
+      784.908675
+    ],
+    [
+      800.0,
+      109.0,
+      760.428675
+    ],
+    [
+      800.0,
+      291.0,
+      760.428675
+    ]
+  ],
+  "witness_tolerance_mm": 0.65,
+  "cuts": [
+    {
+      "id": "forward",
+      "rail": "Rail",
+      "gap_mm": 3.8,
+      "out": [
+        0,
+        0,
+        1.0
+      ],
+      "pitch_mm": 3,
+      "samples": 121
+    },
+    {
+      "id": "rear",
+      "rail": "Rear path",
+      "gap_mm": 4.5,
+      "out": [
+        0,
+        0,
+        1.0
+      ],
+      "pitch_mm": 3,
+      "samples": 121
+    }
+  ],
+  "cleanup_mm": 0.45,
+  "alternate_pitch_mm": [
+    {
+      "forward": 2,
+      "rear": 2
+    },
+    {
+      "forward": 1.5,
+      "rear": 1.5
+    },
+    {
+      "forward": 4,
+      "rear": 4
+    },
+    {
+      "forward": 2.5,
+      "rear": 2.5
+    }
+  ]
+}

@@ -1,0 +1,3 @@
+{"width":1937,"height":1211,"box_policy":"nominal body, exclude mirror and aerial for comparison, verify variant","length":4527,"wheelbase":2650,"front_overhang":1107,
+"front":{"track":1672,"tyre":[235,35,20],"lip":12,"face_offset":103,"deflection":10},
+"rear":{"track":1606,"tyre":[295,35,20],"lip":12,"face_offset":125,"deflection":10}}

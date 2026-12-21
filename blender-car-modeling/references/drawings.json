@@ -1,0 +1,215 @@
+{
+  "registration": "../assets/plates/plates.json",
+  "images": {
+    "top": "../assets/plates/top.png",
+    "front": "../assets/plates/front.png",
+    "side": "../assets/plates/side.png",
+    "opposite": "../assets/plates/opposite.png"
+  },
+  "source": "Isolated synthetic glazing, 420 pixels per meter, metric coordinates.",
+  "synthetic": true,
+  "limits": {
+    "noise_px": 0.65,
+    "tol_mm": 3.5,
+    "max_probe_mm": 4.8,
+    "sigma_mm": 2.5,
+    "max_px": 2,
+    "mirror_mm": 4.8
+  },
+  "rails": [
+    {
+      "id": "Cowl",
+      "kind": "glass",
+      "boundary_evidence": "Lower glass border visible from front and in plan.",
+      "axis": "y",
+      "mirror": true,
+      "tol_mm": 1.65,
+      "stations_mm": [
+        -20,
+        -40,
+        -60,
+        -80,
+        -100,
+        -120,
+        -140,
+        -160,
+        -180,
+        -200,
+        -220,
+        -240,
+        -260,
+        -280,
+        -300,
+        -320,
+        -340,
+        -360,
+        -380,
+        -400,
+        -420,
+        -440,
+        -460,
+        -480,
+        -500,
+        -520,
+        -540,
+        -560,
+        -580,
+        -600,
+        -620,
+        -640
+      ],
+      "checks_mm": [
+        -30,
+        -50,
+        -70,
+        -90,
+        -110,
+        -130,
+        -150,
+        -170,
+        -190,
+        -210,
+        -230,
+        -250,
+        -270,
+        -290,
+        -310,
+        -330,
+        -350,
+        -370,
+        -390,
+        -410,
+        -430,
+        -450,
+        -470,
+        -490,
+        -510,
+        -530,
+        -550,
+        -570,
+        -590,
+        -610,
+        -630
+      ],
+      "views": {
+        "front": {
+          "window": [
+            207,
+            296
+          ],
+          "pick": "border"
+        },
+        "top": {
+          "window": [
+            80,
+            280
+          ],
+          "pick": "border"
+        }
+      },
+      "holdout": {
+        "side": {},
+        "opposite": {
+          "mirror": true
+        }
+      }
+    },
+    {
+      "id": "Header",
+      "kind": "glass",
+      "boundary_evidence": "Upper glass border visible from front and in plan.",
+      "axis": "y",
+      "mirror": true,
+      "tol_mm": 1.65,
+      "stations_mm": [
+        -20,
+        -40,
+        -60,
+        -80,
+        -100,
+        -120,
+        -140,
+        -160,
+        -180,
+        -200,
+        -220,
+        -240,
+        -260,
+        -280,
+        -300,
+        -320,
+        -340,
+        -360,
+        -380,
+        -400,
+        -420,
+        -440,
+        -460,
+        -480,
+        -500,
+        -520,
+        -540,
+        -560,
+        -580,
+        -600,
+        -620,
+        -640
+      ],
+      "checks_mm": [
+        -30,
+        -50,
+        -70,
+        -90,
+        -110,
+        -130,
+        -150,
+        -170,
+        -190,
+        -210,
+        -230,
+        -250,
+        -270,
+        -290,
+        -310,
+        -330,
+        -350,
+        -370,
+        -390,
+        -410,
+        -430,
+        -450,
+        -470,
+        -490,
+        -510,
+        -530,
+        -550,
+        -570,
+        -590,
+        -610,
+        -630
+      ],
+      "views": {
+        "front": {
+          "window": [
+            45,
+            180
+          ],
+          "pick": "border"
+        },
+        "top": {
+          "window": [
+            407,
+            610
+          ],
+          "pick": "border"
+        }
+      },
+      "holdout": {
+        "side": {},
+        "opposite": {
+          "mirror": true
+        }
+      }
+    }
+  ]
+}

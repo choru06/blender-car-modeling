@@ -1,0 +1,18 @@
+{
+  "object": "Lower",
+  "move_axes": "z",
+  "rings": 1,
+  "max_move_mm": 3.5,
+  "tolerance_mm": 0.04,
+  "cage_tolerance_mm": 1.2,
+  "max_shape_mm": 1.5,
+  "guard_mm": 0.04,
+  "locked": [32, 48],
+  "targets": [
+    {"id": "hood shoulder", "vertex": 40, "axes": "z", "target_mm": [0,-2,802]}
+  ],
+  "guards": [
+    {"id":"left stay","vertex":32},
+    {"id":"right stay","vertex":48}
+  ]
+}

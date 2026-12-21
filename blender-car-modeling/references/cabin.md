@@ -1,0 +1,17 @@
+# Cabin proportions without visible wheels
+
+Use photos with mode "cabin". Study [interior.json](interior.json), a generated metric rig with known intrinsics reserved for testing. Keep an exterior coordinate frame. Never infer the size of an entire cabin from a single steering wheel, assumed screen size or one near seat.
+
+## Fixed references and optics
+
+- Require identifying variant, trim, steering side and independent scale. Use pillar bases, windscreen edges, door aperture, floor structure, roof hardpoints or fixed rail mounts with known xyz_mm. Class must be pillar, opening, windscreen, roof, floor, rail_mount, bulkhead, sill or fixed_trim. Never fit a camera from sliding seats, reclining backs or adjustable steering columns.
+- Each fixed datum has role anchor or check and source measured, manufacturer or verified_shell. Reserve distributed check points. A length_checks row identifies a, b, mm, tolerance_mm and source. Choose an independently measured baseline across fixed features. A low projection error does not prove physical scale. If reliable datums are unavailable, keep the cabin provisional.
+- Use driver, passenger and rear views of the same physical cabin. Give each photo image, size, variant, drive, frame, position and datums. Mark state for each adjustable component used by tracks. Separate adjustment states. A moving_part track can be wheel, driver_seat, passenger_seat, rear_seat or display. A missing or different state blocks the cross-view measurement. Mirror only an explicitly symmetric part with verified opposite landmarks.
+- Lens model pinhole assumes corrected pixels. opencv takes principal, f_px and distortion. fit_k1 estimates a centered single radial coefficient and focal length together using at least ten noncoplanar anchors, preferably including image corners. For fisheye, panorama, uncertain cropping or complex distortion prefer a calibrated, independently undistorted image. A fitted k1 is not a universal correction. axis_lines can include an axis and several raw image pixels on a physically straight line parallel to a world axis. Curved instrument panels are not vanishing directions.
+- Check held-out projections across cabin width, depth and height. Components identify endpoints a and b in the triangulated tracks and an optional verified metric measurement. Check both the apparent large near steering wheel and the far seat. Keep a reported size as an estimate unless the exact part and adjustment state are supported.
+
+## Editable occupant proxy
+
+Use occupant with [occupant.json](occupant.json) and --hints. Each point is a world-space mm triplet or a named scene object used as an adjustable pivot. Move the pivots and re-run in a saved work copy. Use measured anthropometry or identify the study as an estimate. Each limb uses two explicit segment lengths and a pole direction. Define contact targets at the wrist or ankle after accounting for hand or foot offsets. The elbow or knee is calculated geometrically. Include the opposing arm or leg when relevant.
+
+Check sphere margins at the head and knees against named mesh faces, armrest heights along a measured axis and eye-to-instrument rays against explicit opaque obstacles. Results depend on the occupant, seat, lamp cluster, camera and selected barriers. These are geometric proxies only. They do not model joint limits, soft tissue, crash protection, legal compliance, ergonomics or occupant safety.

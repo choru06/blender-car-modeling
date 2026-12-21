@@ -1,0 +1,419 @@
+"""One command surface for Blender automobile studies. Results are always written to fresh folders."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+
+HERE = Path(__file__).resolve().parent
+TOOLS = {
+    "bodycheck": ("bodycheck.py", True),
+    "bodyfit": ("bodyfit.py", True),
+    "assemble": ("assembly.py", False),
+    "catalog": ("catalog.py", True),
+    "edgecheck": ("edgecheck.py", True),
+    "wheel": ("wheel_proxy.py", False),
+    "library": ("panel_library.py", False),
+    "organize": ("hierarchy.py", True),
+    "rails": ("rails.py", False),
+    "recheck": ("qa_native.py", True),
+    "panel": ("panel_audit.py", True),
+    "occupant": ("interior_check.py", True),
+    "place": ("place.py", True),
+    "loft": ("loft.py", False),
+    "align": ("align_edges.py", True),
+    "cut": ("late_cut.py", True),
+    "cutcheck": ("late_cut.py", True),
+    "sections": ("sections.py", True),
+}
+
+
+def put(path, payload):
+    with path.open("x", encoding="utf8") as dst:
+        json.dump(payload, dst, ensure_ascii=False, indent=2, allow_nan=False)
+
+
+def load(path):
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def execute(cmd, log):
+    env = dict(
+        os.environ,
+        PYTHONDONTWRITEBYTECODE="1",
+        OPENBLAS_NUM_THREADS="1",
+        OPENCV_OPENCL_RUNTIME="disabled",
+    )
+    # Avoid changing add-ons or preferences; keep Blender in a separate factory-startup process.
+    with log.open("x", encoding="utf8") as f:
+        code = subprocess.run(
+            [str(s) for s in cmd],
+            env=env,
+            stdout=f,
+            stderr=subprocess.STDOUT,
+            check=False,
+        ).returncode
+    if code:
+        raise RuntimeError(f"Exit {code}: " + log.read_text(encoding="utf8", errors="replace")[-1500:])
+
+
+def doctor(exe):
+    import importlib
+
+    subjects = {}
+    for name in ("numpy", "scipy", "cv2"):
+        try:
+            subjects[name] = importlib.import_module(name).__version__
+        except (ImportError, OSError) as err:
+            subjects[name] = str(err)
+    path = shutil.which(exe)
+    version = None
+    if path:
+        version = (
+            subprocess.check_output([path, "--version"], timeout=45)
+            .decode("utf8", errors="replace")
+            .splitlines()[0]
+        )
+    good = bool(
+        version and sys.version_info >= (3, 11) and all(v[:1].isdigit() for v in subjects.values())
+    )
+    print(
+        json.dumps(
+            dict(
+                status="PASS" if good else "ERROR",
+                python=sys.version.split()[0],
+                host=subjects,
+                blender=version,
+                executable=path,
+                skill=str(HERE.parent),
+            ),
+            ensure_ascii=False,
+        )
+    )
+    return 0 if good else 1
+
+
+def job(a, folder):
+    src = a.spec.resolve(strict=True)
+    outcome = folder / "report.json"
+    log = folder / "blender.log"
+    tool = a.action
+    if a.blend and tool in ("photos", "drawings", "measure", "rimhint", "seamfit", "start", "confirm"):
+        raise ValueError("This operation does not edit an existing blend file")
+    if a.controls and (tool not in ("loft", "edgecheck", "lines") or not a.blend):
+        raise ValueError("--controls requires lines, loft or edgecheck with a saved guide file")
+    if a.analysis_only and tool != "photos":
+        raise ValueError("--analysis-only applies to photos")
+    if (a.registration or a.request) and tool not in ("measure", "seamfit", "draft"):
+        raise ValueError("--registration and --request apply to measure, draft or seamfit")
+    if a.previous and tool not in ("lines", "draft", "rimhint"):
+        raise ValueError("--previous requires draft, lines or rimhint")
+    if a.trial and tool not in ("place", "align", "loft", "cut", "organize", "bodyfit"):
+        raise ValueError("--trial applies to place, align, loft, cut, bodyfit or organize")
+    if a.hints and tool not in (
+        "place",
+        "panel",
+        "occupant",
+        "sections",
+        "recheck",
+        "seamfit",
+        "bodyfit",
+    ):
+        raise ValueError(
+            "--hints applies to place, panel, recheck, sections, occupant, bodyfit or seamfit"
+        )
+    if tool == "draft":
+        from draft import run
+
+        if not a.request:
+            raise ValueError(
+                "Supply --request with the whole draft, or bindings for the current line file"
+            )
+
+        def background(script, values, scene):
+            exe = shutil.which(a.blender)
+            if not exe:
+                raise ValueError("Missing Blender")
+            execute(
+                [
+                    exe,
+                    "-b",
+                    "--factory-startup",
+                    "--disable-autoexec",
+                    *([scene.resolve(strict=True)] if scene else []),
+                    "--python-exit-code",
+                    "1",
+                    "-P",
+                    HERE / script,
+                    "--",
+                    *values,
+                ],
+                folder / (script + ".log"),
+            )
+
+        return run(
+            src,
+            a.request,
+            folder,
+            a.blend,
+            a.registration,
+            a.previous,
+            background,
+            shutil.which(a.blender),
+        )
+    if tool == "lines":
+        from line_gate import run
+
+        if a.blend:
+            exe = shutil.which(a.blender)
+            if not exe:
+                raise ValueError("Missing Blender")
+            execute(
+                [
+                    exe,
+                    "-b",
+                    "--factory-startup",
+                    "--disable-autoexec",
+                    a.blend.resolve(strict=True),
+                    "--python-exit-code",
+                    "1",
+                    "-P",
+                    HERE / "line_export.py",
+                    "--",
+                    folder / "native.json",
+                    *([a.controls.resolve(strict=True)] if a.controls else []),
+                ],
+                log,
+            )
+        return run(src, folder, a.blend, a.controls, a.previous)
+    if tool == "confirm":
+        from vehicle_approval import confirm
+
+        return confirm(src, folder)
+    if tool in ("loft", "align", "place", "cut", "bodyfit"):
+        from vehicle_approval import blocked
+
+        stopped = blocked(src, tool, a.blend, a.controls)
+        if stopped:
+            put(outcome, stopped)
+            return stopped
+    if tool == "seamfit":
+        from seamfit import run
+
+        if not a.registration or not a.request:
+            raise ValueError("seamfit needs --registration audit.json and --request paths.json")
+        data = run(src, a.registration, a.request, folder)
+        if a.hints:
+            exe = shutil.which(a.blender)
+            if not exe:
+                raise ValueError("Missing Blender")
+            execute(
+                [
+                    exe,
+                    "-b",
+                    "--factory-startup",
+                    "--disable-autoexec",
+                    "--python-exit-code",
+                    "1",
+                    "-P",
+                    HERE / "seam_preview.py",
+                    "--",
+                    outcome,
+                    folder / "Inspection.blend",
+                ],
+                log,
+            )
+        return data
+    if tool == "start":
+        from intake import run
+
+        return run(src, folder)
+    if tool == "rimhint":
+        from rimhint import run
+
+        return run(src, folder, a.previous)
+    if tool == "drawings":
+        from drawings import run
+
+        return run(src, folder, a.blender)
+    if tool == "photos":
+        from photos import audit
+        from quality import file_id, read
+
+        return audit(read(src), src.parent, folder, a.blender, a.analysis_only, file_id(src))
+    if tool == "measure":
+        if not a.registration or not a.request:
+            raise ValueError("measure needs --registration audit.json and --request points.json")
+        execute(
+            [
+                sys.executable,
+                "-B",
+                HERE / "measure.py",
+                src,
+                a.registration,
+                a.request,
+                outcome,
+            ],
+            folder / "measure.log",
+        )
+        return load(outcome)
+    script, needs = TOOLS[tool]
+    exe = shutil.which(a.blender)
+    if not exe:
+        raise ValueError("Missing Blender. Use --blender with an executable path.")
+    cmd = [
+        exe,
+        "-b",
+        "--factory-startup",
+        "--disable-autoexec",
+        "--python-exit-code",
+        "1",
+    ]
+    if needs and not a.blend:
+        raise ValueError(tool + " needs --blend input.blend")
+    if a.blend:
+        if tool in ("wheel", "rails", "library", "assemble"):
+            raise ValueError(tool + " needs a fresh process")
+        path = a.blend.resolve(strict=True)
+        if path.suffix.lower() != ".blend":
+            raise ValueError("Expected a saved .blend")
+        cmd.append(path)
+    args = [src, outcome]
+    if tool == "edgecheck" and a.controls:
+        args.append(a.controls.resolve(strict=True))
+    if tool == "loft" and a.blend and a.controls:
+        args += ["--controls", a.controls.resolve(strict=True)]
+    if tool == "rails":
+        args = [src, folder / "Guides.blend"]
+    if tool == "wheel":
+        args = [src, folder / "Wheels.blend"]
+    if tool == "library":
+        args = [folder / "VehicleNodes.blend"]
+    if tool == "sections":
+        args = ["--spec", src, "--report", outcome]
+    if tool == "cutcheck":
+        args.append("--recheck")
+    if a.trial:
+        args += ["--trial", folder / "Trial.blend"]
+    if a.hints:
+        if tool in ("place", "bodyfit"):
+            args.append("--hints")
+        if tool in ("occupant", "sections"):
+            args.append("--preview")
+        args.append(folder / "Inspection.blend")
+    execute([*cmd, "-P", HERE / script, "--", *args], log)
+    if tool == "rails":
+        return load(folder / "Guides.quality.json")
+    if tool == "library":
+        return dict(status="INFO", scope="Six procedural geometry node assets")
+    if tool == "wheel":
+        if not (folder / "Wheels.blend").exists():
+            raise RuntimeError("No wheel output")
+        return dict(status="INFO", scope="Dimensional proxy only")
+    return load(outcome)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "action",
+        choices=[
+            "doctor",
+            "start",
+            "draft",
+            "lines",
+            "confirm",
+            "photos",
+            "drawings",
+            "measure",
+            "rimhint",
+            "seamfit",
+            *TOOLS,
+        ],
+    )
+    parser.add_argument("spec", type=Path, nargs="?")
+    parser.add_argument("folder", type=Path, nargs="?")
+    parser.add_argument("--blend", type=Path)
+    parser.add_argument("--registration", type=Path)
+    parser.add_argument("--request", type=Path)
+    parser.add_argument("--previous", type=Path)
+    parser.add_argument("--full", action="store_true", help="Print the complete result summary")
+    parser.add_argument("--controls", type=Path)
+    parser.add_argument("--blender", default=os.environ.get("BLENDER_EXE", "blender"))
+    parser.add_argument("--trial", action="store_true")
+    parser.add_argument("--hints", action="store_true")
+    parser.add_argument("--analysis-only", action="store_true")
+    a = parser.parse_args()
+    if a.action == "doctor":
+        return doctor(a.blender)
+    if a.action == "library" and a.folder is None:
+        a.folder = a.spec
+        a.spec = HERE / "panel_library.py"
+    if not a.spec or not a.folder or a.folder.exists():
+        parser.error("Provide input JSON and a fresh output folder")
+    folder = a.folder.resolve()
+    folder.mkdir(parents=True)
+    try:
+        info = job(a, folder)
+        status = info.get("status", "INFO")
+        records = info.get("issues", [])
+        gate = dict(
+            status=status,
+            tool=a.action,
+            folder=str(folder),
+            issues=len(records),
+            codes=sorted({r["code"] for r in records}),
+            artifacts=sorted(f.name for f in folder.iterdir()),
+            scope=info.get("scope", info.get("stage", a.action)),
+        )
+        if "ready_for_panel_trial" in info:
+            gate["ready_for_panel_trial"] = info["ready_for_panel_trial"]
+        if tool_id := info.get("review_id"):
+            gate.update(review_id=tool_id, approval_state=info.get("approval_state"))
+        if info.get("brief"):
+            gate["brief"] = info["brief"]
+        if "reused_views" in info:
+            gate["reused_views"] = len(info["reused_views"])
+        if "controls" in info and a.action in ("place", "bodyfit"):
+            gate["top_moves"] = info["controls"][:5]
+        if a.action == "loft" and "attempts" in info:
+            gate["selected_grid"] = info["attempts"][-1]["shape"] if status == "PASS" else None
+        code = 0 if status in ("PASS", "INFO") else 2
+    except Exception as e:
+        gate = dict(
+            status="ERROR",
+            tool=a.action,
+            error=type(e).__name__,
+            reason=str(e),
+            folder=str(folder),
+        )
+        code = 1
+    put(folder / "result.json", gate)
+    short = {
+        k: v
+        for k, v in gate.items()
+        if k
+        in (
+            "status",
+            "tool",
+            "issues",
+            "error",
+            "reason",
+            "review_id",
+            "approval_state",
+            "reused_views",
+            "brief",
+        )
+    }
+    if gate.get("codes") and "brief" not in gate:
+        short["codes"] = gate["codes"][:6]
+    print(json.dumps(gate if a.full else short, ensure_ascii=True, separators=(",", ":")))
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
