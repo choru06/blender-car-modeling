@@ -114,6 +114,7 @@ call(
         tests / "test_spotcheck.py",
         tests / "test_ortho.py",
         tests / "test_rapid.py",
+        tests / "test_route.py",
         tests / "test_cabin.py",
         tests / "test_drawings.py",
         "--tb=short",
@@ -642,4 +643,5 @@ for action in ("loft", "place", "cut", "align"):
         "LINES_OR_APPROVAL_REQUIRED" in no["codes"] and "Trial.blend" not in no["artifacts"],
         "Premature surface",
     )
+call("estimated_route", [*python, tests / "estimate_route.py", dst / "estimated"])
 print("ALL STEPS PASSED", len(stats), flush=True)

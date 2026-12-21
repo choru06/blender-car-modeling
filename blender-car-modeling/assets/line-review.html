@@ -58,6 +58,7 @@ details{margin-top:14px}summary{cursor:pointer;font-weight:620}#findings{max-hei
 <section class="card responses"><div class="title"><h2>검토 의견</h2><span class="help">면 작업은 채팅에서 이 버전을 승인한 뒤에 시작</span></div>
 <p id="advice"></p><textarea id="feedback" aria-label="검토 의견" placeholder="예시  빛 반사와 램프 조립선이 겹치는 부분을 다시 확인해줘."></textarea>
 <div class="response"><button id="correction">선택 지점 추가</button><button id="copy">의견 복사</button><button class="accent" id="approve" disabled>승인 문구 준비</button><span id="message" role="status"></span></div></section>
+<section class="card" id="estimates" hidden><div class="title"><h2>추정이 포함된 항목</h2></div><div id="disclosed"></div></section>
 <details class="card"><summary id="issueTitle">검사 기록</summary><div id="findings"></div></details>
 <footer id="note"></footer>
 </main>
@@ -65,7 +66,7 @@ details{margin-top:14px}summary{cursor:pointer;font-weight:620}#findings{max-hei
 const d=/*DATA*/null;
 const $=id=>document.getElementById(id),canvas=$('viewer'),ctx=canvas.getContext('2d'),put=(id,s)=>$(id).textContent=s;
 const types={shut:['파팅라인','#7fedd0'],assembly:['램프·조립부','#ffbd7d'],opening:['개구부','#f79880'],throat:['안쪽 턱','#d78861'],hard_edge:['하드 엣지','#f6e05f'],soft_roll:['둥근 전환','#cba3ff'],section:['단면','#7fb6ef'],glass:['유리','#5fdbff'],trim:['부착부','#98a9bb'],unclassified:['미확정','#f18ba4']};
-const shown=new Set(Object.keys(types)),entries=Object.entries(d.groups),allowed=d.approval==='AWAITING_USER'&&!d.issues.length;
+const shown=new Set(Object.keys(types)),entries=Object.entries(d.groups),estimated=d.approval==='AWAITING_ESTIMATE',allowed=estimated||d.approval==='AWAITING_USER'&&!d.issues.length;
 let selected=-1,picked=null,section='',angle='orbit',pix=null,photo=null,baseOnly=false,pan=[0,0],zoom=1,rot=[-.67,.35],drag=null,drawn=[];
 const points=Object.entries(d.landmarks||{});let showPoints=!d.traces.length;
 const priorities=d.focus||[];let current=null,aim=null;
@@ -192,17 +193,18 @@ if(d.wheels?.length){const l=document.createElement('label'),ctl=document.create
 if(d.envelope?.length){const l=document.createElement('label'),ctl=document.createElement('input');ctl.type='checkbox';ctl.onchange=()=>{box=ctl.checked;reset()};l.style.setProperty('--c','#84acb9');l.append(ctl,'제원 박스');$('legend').append(l)}
 for(const [k,group] of entries){const b=document.createElement('button');b.dataset.key=k;b.onclick=()=>choose(section===k?'':k);
  const title=document.createElement('span');title.textContent=group.title;
- const tag=document.createElement('b');tag.textContent=group.state==='present'?group.count+'개':group.state==='absent'?'해당 없음':'미확인';
+ const tag=document.createElement('b');tag.textContent=group.state==='present'?group.count+'개':group.state==='absent'?'해당 없음':group.state==='deferred'?'보류':'미확인';
  if(group.state==='present'||group.state==='absent'){complete++;b.className='ready'}
  if(group.reason)b.title=group.reason;b.append(title,tag);$('groups').append(b)}
-put('name',d.vehicle+' · 3D 설계선');put('id',[d.variant,'검토 버전 '+d.review].filter(Boolean).join('  /  '));put('stage',allowed?'사용자 승인 대기':'근거 보완 중 · 면 생성 잠금');
+put('name',d.vehicle+' · 3D 설계선');put('id',[d.variant,'검토 버전 '+d.review].filter(Boolean).join('  /  '));put('stage',estimated?'추정 포함 · 사용자 승인 대기':allowed?'사용자 승인 대기':'근거 보완 중 · 면 생성 잠금');
 $('stage').classList.toggle('ok',allowed);put('lineCount',d.traces.length);put('groupCount',complete+' / '+entries.length);put('problemCount',d.issues.length);
+if(d.disclosed?.length){$('estimates').hidden=false;for(const r of d.disclosed){const p=document.createElement('p'),b=document.createElement('b');b.textContent=r.label+' '+r.count+'곳';p.append(b,document.createElement('br'),r.where.slice(0,8).join(', ')+(r.count>8?' 외 '+(r.count-8)+'곳':''));$('disclosed').append(p)}}
 put('issueTitle','검사 기록 '+d.issues.length+'건');
 for(const item of d.issues){const p=document.createElement('p'),code=document.createElement('code');code.textContent=item.where+' / '+item.code;p.append(code,document.createElement('br'),item.action);$('findings').append(p)}
-put('advice',allowed?'정면·후면과 양쪽 사선, 상단을 검토하고 의견을 채팅으로 전달해줘. 승인 문구를 준비하는 것만으로 면 생성이 시작되지는 않아.':'확인이 필요한 구간이 있어. 선을 선택해 의견을 전달할 수 있고, 검사가 끝나면 승인 문구를 준비할 수 있어.');
+put('advice',estimated?'아래 추정 목록을 확인하고, 이 추정을 포함해 면 작업을 시작할지 채팅으로 알려줘. 고칠 선이 있으면 선택해서 의견을 남겨줘.':allowed?'정면·후면과 양쪽 사선, 상단을 검토하고 의견을 채팅으로 전달해줘. 승인 문구를 준비하는 것만으로 면 생성이 시작되지는 않아.':'확인이 필요한 구간이 있어. 선을 선택해 의견을 전달할 수 있고, 검사가 끝나면 승인 문구를 준비할 수 있어.');
 put('note',d.notes||'사진과 좌표가 포함된 로컬 검토본 · 원본 3D 파일은 변경되지 않음');
 $('correction').onclick=()=>{const q=$('feedback');q.value+=(q.value?'\n':'')+'수정 요청 '+d.review+' / '+(photo?photo.id:angle)+' / '+$('location').textContent+'  ';q.focus()};
-$('approve').disabled=!allowed;$('approve').onclick=()=>{if(!allowed)return;if($('feedback').value.trim()){put('message','먼저 기존 수정 의견을 확인해줘.');return}$('feedback').value='3D 선 검토 '+d.review+' 승인. 이 버전으로 차체 면 작업을 진행해줘.';put('message','승인하려면 이 문구를 채팅에 보내줘.')};
+$('approve').disabled=!allowed;$('approve').onclick=()=>{if(!allowed)return;if($('feedback').value.trim()){put('message','먼저 기존 수정 의견을 확인해줘.');return}$('feedback').value='3D 선 검토 '+d.review+' '+(estimated?'추정 포함 ':'')+'승인. 이 버전으로 차체 면 작업을 진행해줘.';put('message','승인하려면 이 문구를 채팅에 보내줘.')};
 $('copy').onclick=async()=>{const box=$('feedback');if(!box.value.trim())return;box.select();try{await navigator.clipboard.writeText(box.value);put('message','복사됨 · 채팅에 붙여넣기')}catch{put('message','선택된 문구를 직접 복사해줘.')}};
 canvas.onwheel=e=>{e.preventDefault();let s=Math.min(15,Math.max(.18,zoom*Math.exp(-e.deltaY/650)))/zoom;zoom*=s;pan=pan.map((x,i)=>x*s+([e.offsetX-canvas.clientWidth/2,e.offsetY-canvas.clientHeight/2][i])*(1-s));draw()};
 canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);drag=[e.clientX,e.clientY,...rot,...pan,angle==='orbit'&&!e.shiftKey]};

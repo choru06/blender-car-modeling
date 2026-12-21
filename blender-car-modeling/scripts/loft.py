@@ -21,7 +21,8 @@ def read_guide(g, mm):
     if "curve" in g:
         ob = bpy.context.scene.objects[g["curve"]]
         check(
-            ob.get("role") != "candidate",
+            # The guard only sets this basis after the user accepted this exact set of estimates.
+            ob.get("role") != "candidate" or bpy.context.scene.get("guide_basis") == "estimated",
             "Cannot skin an unverified highlight or candidate rail",
         )
         (a, l, r), closed = coords(ob)
@@ -261,6 +262,17 @@ def evaluate(spec, ob, cage, guides, ts, mm, physical, plan):
     return dict(stats, status=result(issues), issues=issues)
 
 
+# Missing measurements between guides. Mesh health and guide drift are never on this list.
+UNKNOWN_SHAPE = {"NO_CROSS_SECTIONS", "RIB_UNRESOLVED", "RIB_BLIND_BAND", "LOFT_UNVERIFIED"}
+
+
+def accept_estimate(report):
+    """After an accepted estimate, unmeasured crown is recorded. Actual defects still reject."""
+    report["assumptions"] = [i for i in report["issues"] if i["code"] in UNKNOWN_SHAPE]
+    report["issues"] = [i for i in report["issues"] if i["code"] not in UNKNOWN_SHAPE]
+    report["status"] = result(report["issues"]) if report["issues"] else "ESTIMATE"
+
+
 def run(spec, out, trial=None, controls=None):
     scene = bpy.context.scene
     mm = scene.unit_settings.scale_length * 1000
@@ -304,6 +316,7 @@ def run(spec, out, trial=None, controls=None):
                 ),
             )
             return
+    estimated = scene.get("guide_basis") == "estimated"
     guides = [read_guide(g, mm) for g in spec["guides"]]
     check(len(guides) >= 2, "At least two physical guides are required")
     ts = np.array([r["v"] for r in spec["guides"]])
@@ -324,14 +337,19 @@ def run(spec, out, trial=None, controls=None):
         cage = build_control(matched, ts, m, n, spec, physical, plan)
         ob = mesh(spec["object"], cage, level, mm, spec.get("reverse_normals", False))
         report = evaluate(spec, ob, cage, matched, ts, mm, physical, plan)
+        if estimated:
+            accept_estimate(report)
         attempts.append(report)
-        if report["status"] == "PASS":
+        if report["status"] in ("PASS", "ESTIMATE"):
             break
         data = ob.data
         bpy.data.objects.remove(ob, do_unlink=True)
         bpy.data.meshes.remove(data)
     payload = dict(status=report["status"], attempts=attempts, trial=None, issues=report["issues"])
-    if report["status"] == "PASS" and trial:
+    if estimated:
+        payload.update(basis="estimated", assumptions=report["assumptions"])
+    if report["status"] in ("PASS", "ESTIMATE") and trial:
+        ob["shape_basis"] = "estimated" if estimated else "measured"
         check(trial.suffix == ".blend" and not trial.exists(), "Fresh .blend required")
         from hierarchy import Vehicle
 

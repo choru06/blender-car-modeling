@@ -85,6 +85,10 @@ def build(inp, dest):
         ob["feature_type"] = prop
         ob["approval"] = "DRAFT"
         ob["evidence"] = item["confidence"]
+        # Carried into later checks, so a finished draft never has to be mapped again.
+        ob["family"] = item["family"]
+        ob["instance"] = item["instance"]
+        ob["side_intent"] = item["side"]
         points.extend(p)
     has_curves = bool(points)
     for label, record in inp.get("landmarks", {}).items():

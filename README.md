@@ -10,11 +10,11 @@ A Codex skill and local Blender tools for reconstructing car proportions from ph
 
 ## 작업 순서
 
-버전 2.6은 입력에 따라 두 경로를 제공한다. [사진](blender-car-modeling/references/first-pass.md)은 바퀴 후보와 공통 기준점으로 전체 비율부터 확인한다. [정투상 도면](blender-car-modeling/references/ortho.md)은 키프리스 등에서 받은 PDF나 이미지의 기준점으로 축척과 위치를 계산한다. [모서리 및 사진 검증](blender-car-modeling/references/corner-review.md)은 형상 수정과 측정점 변경을 따로 평가한다.
+버전 2.7은 입력에 따라 두 경로를 제공한다. [사진](blender-car-modeling/references/first-pass.md)은 바퀴 후보와 공통 기준점으로 전체 비율부터 확인한다. [정투상 도면](blender-car-modeling/references/ortho.md)은 키프리스 등에서 받은 PDF나 이미지의 기준점으로 축척과 위치를 계산한다. [모서리 및 사진 검증](blender-car-modeling/references/corner-review.md)은 형상 수정과 측정점 변경을 따로 평가한다.
 
 1. **사진 정합** — 휠베이스, 윤거, 림, 타이어와 독립 기준점으로 사진마다 카메라를 추정한다. 크롭, 왜곡, 트림과 조향 상태를 점검한다.
 2. **차량 전체 선 초안** — 보닛, 도어, 유리, 램프 조립 경계, 흡기구의 입구와 안쪽 턱을 구분한다. 반사띠를 실제 능선으로 오인하지 않도록 여러 시점과 단면을 대조한다.
-3. **사용자 검토** — 로컬 HTML에서 선을 돌려 보고 사진에 투영한다. 선을 선택하면 이름과 3D 좌표로 수정 의견을 남길 수 있다. 같은 버전에 대한 명시적인 승인이 있어야 면 작업으로 넘어간다.
+3. **사용자 검토** — 로컬 HTML에서 선을 돌려 보고 사진에 투영한다. 선을 선택하면 이름과 3D 좌표로 수정 의견을 남길 수 있다. 사진으로 확인할 수 없는 부분은 [추정 목록](blender-car-modeling/references/estimate.md)으로 공개한다. 같은 버전에 대한 명시적인 승인이 있어야 면 작업으로 넘어간다.
 4. **차체와 패널** — 통짜 차체의 기본 제어망과 Catmull–Clark 결과를 비교한다. 중간 단면과 노말을 검증한 뒤 마지막에 패널을 분리한다.
 
 ## 설치

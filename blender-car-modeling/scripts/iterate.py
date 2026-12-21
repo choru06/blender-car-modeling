@@ -129,6 +129,7 @@ def priorities(issues, spot):
         "SPOT_TRAINING_VIEW",
         "MIRROR_CROSSING",
         "GUIDE_WRONG_SIDE",
+        "CLICK_FLAT",
         "FEATURE_UNSURVEYED",
         "JUNCTION_GAP",
         "SPOT_SIDE",
@@ -241,9 +242,19 @@ def run(src, dest, previous, background, blender):
     )
     issues = list(data["issues"])
     summary = data["brief"]
+    from clicks import inspect as screen
+
+    clicked = dict(checked=0, suspects=0)
+    for field in ("case", "holdout"):
+        if project.get(field):
+            found = screen(read(path(field)), path(field).parent, issues, dest, "clicks-" + field)
+            for k in clicked:
+                clicked[k] += found[k]
     counts = dict(
         run=dest.name, lines=summary.get("curves", 0), cached=bool(summary.get("reused_blender"))
     )
+    if clicked["suspects"]:
+        counts["flat_clicks"] = clicked["suspects"]
     if "changes" in summary:
         counts["edited"] = summary["changes"]["edited"]
     if "joins" in summary:

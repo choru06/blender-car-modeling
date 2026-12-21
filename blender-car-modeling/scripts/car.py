@@ -119,6 +119,12 @@ def job(a, folder):
         raise ValueError("--controls requires lines, loft or edgecheck with a saved guide file")
     if a.analysis_only and tool != "photos":
         raise ValueError("--analysis-only applies to photos")
+    if tool == "clicks":
+        if any((a.previous, a.blend, a.registration, a.request, a.trial, a.hints)):
+            raise ValueError("clicks takes one case or spotcheck JSON and a fresh output folder")
+        from clicks import run
+
+        return run(src, folder)
     if tool == "handoff":
         if any((a.previous, a.blend, a.registration, a.request, a.trial, a.hints)):
             raise ValueError("handoff needs only an iterate revision and a fresh output folder")
@@ -143,6 +149,7 @@ def job(a, folder):
         "spotcheck",
         "iterate",
         "ortho",
+        "estimate",
     ):
         raise ValueError(
             "--previous requires start, photos, firstpass, draft, lines, spotcheck or rimhint"
@@ -167,7 +174,7 @@ def job(a, folder):
         raise ValueError(
             "--hints applies to place, panel, recheck, sections, occupant, bodyfit or seamfit"
         )
-    if tool in ("draft", "firstpass", "spotcheck", "iterate", "ortho"):
+    if tool in ("draft", "firstpass", "spotcheck", "iterate", "ortho", "estimate"):
         if tool == "draft" and not a.request:
             raise ValueError(
                 "Supply --request with the whole draft, or bindings for the current line file"
@@ -194,6 +201,12 @@ def job(a, folder):
                 folder / (script + ".log"),
             )
 
+        if tool == "estimate":
+            if a.blend:
+                raise ValueError("Name the blend file inside the estimate JSON")
+            from estimate import run
+
+            return run(src, folder, a.previous, background)
         if tool == "spotcheck":
             from spotcheck import run
 
@@ -387,9 +400,11 @@ def main():
             "handoff",
             "ortho",
             "spotcheck",
+            "clicks",
             "corners",
             "draft",
             "lines",
+            "estimate",
             "confirm",
             "photos",
             "drawings",
@@ -411,6 +426,7 @@ def main():
     parser.add_argument("--trial", action="store_true")
     parser.add_argument("--hints", action="store_true")
     parser.add_argument("--analysis-only", action="store_true")
+    parser.add_argument("--extra-solve", metavar="REASON", help="Record why another camera solve is needed")
     a = parser.parse_args()
     if a.action == "doctor":
         return doctor(a.blender)
@@ -439,7 +455,11 @@ def main():
             return 2
     folder.mkdir(parents=True)
     try:
-        info = job(a, folder)
+        import budget
+
+        info = budget.allow(folder.parent, a.action, a.extra_solve) or job(a, folder)
+        # iterate nests its numbered folders one level deeper than the other commands.
+        pace = budget.note(folder.parents[1] if a.action == "iterate" else folder.parent, a.action, info)
         status = info.get("status", "INFO")
         records = info.get("issues", [])
         gate = dict(
@@ -453,6 +473,10 @@ def main():
         )
         if "ready_for_panel_trial" in info:
             gate["ready_for_panel_trial"] = info["ready_for_panel_trial"]
+        gate["pace"] = pace
+        for key in ("basis", "disclosed_id", "question"):
+            if info.get(key):
+                gate[key] = info[key]
         if tool_id := info.get("review_id"):
             gate.update(review_id=tool_id, approval_state=info.get("approval_state"))
         if info.get("brief"):
@@ -462,8 +486,10 @@ def main():
         if "controls" in info and a.action in ("place", "bodyfit"):
             gate["top_moves"] = info["controls"][:5]
         if a.action == "loft" and "attempts" in info:
-            gate["selected_grid"] = info["attempts"][-1]["shape"] if status == "PASS" else None
-        code = 0 if status in ("PASS", "INFO") else 2
+            gate["selected_grid"] = (
+                info["attempts"][-1]["shape"] if status in ("PASS", "ESTIMATE") else None
+            )
+        code = 0 if status in ("PASS", "INFO", "ESTIMATE") else 2
     except Exception as e:
         gate = dict(
             status="ERROR",
@@ -490,8 +516,12 @@ def main():
             "approval_state",
             "reused_views",
             "brief",
+            "basis",
+            "disclosed_id",
         )
     }
+    if gate.get("pace", {}).get("warning"):
+        short["pace"] = gate["pace"]
     if gate.get("codes") and "brief" not in gate:
         short["codes"] = gate["codes"][:6]
     print(json.dumps(gate if a.full else short, ensure_ascii=True, separators=(",", ":")))

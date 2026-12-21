@@ -21,6 +21,7 @@ def snapshot(controls=None):
     factor = scene.unit_settings.scale_length * 1000
     issues = []
     rails = {}
+    tags = {}
     P = {}
     native = None
     allowed = set()
@@ -96,6 +97,13 @@ def snapshot(controls=None):
                 rails[ob.name] = dict(
                     points_mm=points * factor, cyclic=closed, role=ob.get("role", "unclassified")
                 )
+                tags[ob.name] = dict(
+                    family=ob.get("family"),
+                    instance=ob.get("instance"),
+                    side=ob.get("side_intent"),
+                    role=ob.get("feature_type"),
+                    evidence=ob.get("evidence"),
+                )
             except Exception as exc:
                 flag(issues, "LINE_READ", ob.name, str(exc))
         elif ob.type in ("SURFACE", "META", "VOLUME", "CURVES", "FONT") or ob.instance_collection:
@@ -111,6 +119,7 @@ def snapshot(controls=None):
         issues=issues,
         status=result(issues),
         curves=rails,
+        tags=tags,
         projection={k: v for k, v in P.items() if not k.endswith("~")},
         native=native,
         blend_sha256=file_id(bpy.data.filepath),

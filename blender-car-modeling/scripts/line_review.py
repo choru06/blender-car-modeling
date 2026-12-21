@@ -136,6 +136,7 @@ def render(plan, root, geometry, controls, checkpoint, dest):
         photos=pictures,
         groups=checkpoint.get("groups", {}),
         notes=plan.get("review_note", ""),
+        disclosed=checkpoint.get("disclosed", []),
         issues=[dict(code=d["code"], where=d["where"], action=d["action"]) for d in checkpoint["issues"]],
     )
     body = (Path(__file__).resolve().parents[1] / "assets" / "line-review.html").read_text(

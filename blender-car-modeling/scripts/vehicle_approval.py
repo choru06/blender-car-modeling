@@ -8,8 +8,33 @@ from vehicle_plan import CATALOG, fingerprint
 GATED = {"loft", "align", "place", "bodyfit", "cut"}
 
 
+def verify_estimate(path, report):
+    """The user may accept disclosed unknowns. Defects and later edits still stop the build."""
+    check(
+        report.get("schema") == 1
+        and report.get("basis") == "estimated"
+        and report.get("approval_state") == "AWAITING_ESTIMATE"
+        and not any(i["severity"] == "FAIL" for i in report["issues"]),
+        "The estimated line review still has defects to fix",
+    )
+    check(set(CATALOG) <= report["groups"].keys() and report.get("bindings"), "Missing line groups")
+    body = {k: v for k, v in report.items() if k not in ("review_id", "review_sha256", "question")}
+    check(fingerprint(body)[:16] == report.get("review_id"), "Line report changed")
+    check(fingerprint(report["disclosed"])[:16] == report["disclosed_id"], "Disclosure changed")
+    check(report["review_sha256"] == file_id(path.parent / "review.html"), "The presented review changed")
+    check(report["line_scene"] in report["inputs"], "Line source missing")
+    for name, digest in report["inputs"].items():
+        check(
+            file_id(name) == digest,
+            "New line, photo check or plan revision. Recheck and request fresh confirmation.",
+        )
+    return report
+
+
 def verify_checkpoint(path):
     report = read(path)
+    if report.get("scope") == "Estimated vehicle guide checkpoint":
+        return verify_estimate(path, report)
     check(
         report.get("scope") == "Vehicle guide checkpoint" and report.get("schema") == 1,
         "Select a lines/report.json",
@@ -42,28 +67,55 @@ def verify_checkpoint(path):
 
 
 def decision(note, report):
+    estimated = report.get("basis") == "estimated"
     check(
         note.get("origin") == "user_chat"
-        and note.get("decision") == "approve"
+        and note.get("decision") == ("approve_estimates" if estimated else "approve")
         and note.get("review_id") == report["review_id"],
         "Need the user's explicit decision on this exact review",
     )
+    if estimated:
+        check(
+            note.get("disclosed_id") == report["disclosed_id"],
+            "Show the listed estimates to the user first, then record the disclosed_id they answered",
+        )
     text = note.get("actual_reply", "").strip()
     check(text and len(text) < 4000, "An exact affirmative user reply is required")
     revision = re.escape(report["review_id"])
-    words = re.sub(r"[\s.,!。]+", "", text).casefold()
+    words = re.sub(r"[\s.,!~。]+", "", text).casefold()
     # Require a whole affirmative phrase. A substring of a negation, quote, earlier
     # decision, question, amendment or the label of a button cannot grant consent.
-    approval = r"(?:승인(?:해|한다|합니다)?|컨펌(?:해)?|확정(?:해)?)"
-    proceed = r"(?:(?:이대로|그대로|이걸로|이상태로|이버전으로)?(?:차체)?(?:면작업|면생성|모델링|다음단계로|다음단계|다음으로|섭디)?(?:진행(?:해줘|해|하자|해주세요)?|넘어가(?:줘)?|시작(?:해줘|해)?|가자))"
-    short = r"(?:네|예|응|그래|좋아|오케이|ㅇㅇ)"
+    polite = r"(?:해줘요?|해주세요|해주라|해라|해요?|한다|합니다|합시다|할게요?|하자|함)"
+    approval = r"(?:(?:승인|컨펌|확정)" + polite + r"?)"
+    ahead = r"(?:이대로|그대로|이걸로|이상태로|이버전으로|이어서|계속|다음)"
+    target = r"(?:차체)?(?:면작업|면생성|면|모델링|다음단계로|다음단계|다음으로|섭디)?(?:을|를|도)?"
+    go = (
+        r"(?:진행(?:시켜(?:줘|주세요)?|" + polite + r")?|넘어가(?:줘|자)?|시작(?:" + polite + r")?|가자"
+        r"|ㄱ+|고고+)"
+    )
+    proceed = r"(?:" + ahead + r"?" + target + go + r")"
+    # "Make it" alone may repeat the original request, so it needs a word that answers the review.
+    build = r"(?:만들어(?:줘요?|봐|주세요|보자)|해(?:줘요?|봐|보자|주세요))"
+    short = r"(?:네|예|넵|응|웅|어|그래|좋아|좋다|오케이|오키|ㅇㅇ|ㅇㅋ|ok|okay)"
+    accept = (
+        r"(?:추정|미확정)(?:부분|부위|구간|항목)?(?:은|는|도|을|를)?"
+        r"(?:다|모두|전부)?(?:포함|허용|인정|감안)(?:해서|하고|하여|한채로|한상태로)?"
+    )
     patterns = [
         r"(?:yes|goahead|proceed|approved?|confirmed|yesproceed|looksgoodproceed|ok|okay)",
         short,
         short + r"?(?:3d선|선|라인|가이드)?" + approval + r"(?:" + proceed + r")?",
         short + r"?" + proceed,
+        r"해(?:봐|보자)",
+        short + r"(?:" + ahead + r"|(?:차체)?면)?(?:을|를|도)?" + build,
+        r"(?:" + ahead + r"(?:차체)?면?|(?:차체)?면)(?:을|를|도)?" + build,
         r"3d선검토" + revision + r"승인(?:이버전으로차체면작업을진행해줘)?",
     ]
+    if estimated:
+        patterns += [
+            short + r"?" + accept + r"(?:" + approval + r"|" + proceed + r"|(?:(?:차체)?면(?:을|를|도)?)?" + build + r"|" + polite + r")",
+            r"3d선검토" + revision + r"추정포함승인(?:이버전으로차체면작업을진행해줘)?",
+        ]
     check(
         any(re.fullmatch(p, words, re.I) for p in patterns),
         "The reply does not unambiguously confirm this revision. Never manufacture approval.",
@@ -85,6 +137,7 @@ def confirm(src, dst):
             decision=str(src.resolve()),
             decision_sha256=file_id(src),
             line_scene=report["line_scene"],
+            basis=report.get("basis", "measured"),
         )
         write(dst / "approval.json", record)
     except (ValueError, OSError, KeyError, TypeError) as exc:
@@ -98,6 +151,7 @@ def confirm(src, dst):
         )
     out = dict(
         status=result(issues),
+        basis=None if issues else record["basis"],
         scope="Line decision only. Cutting needs separate shape checks.",
         issues=issues,
         ready_for_panel_trial=not issues,
@@ -135,11 +189,16 @@ def authority(src, operation, blend=None, controls=None):
     check(report["review_id"] == receipt["review_id"], "Wrong review version")
     check(report["line_scene"] == receipt["line_scene"], "Wrong approved guide file")
     if operation == "loft":
-        check(blend and controls, "Use the approved guide scene and --controls to build a vehicle patch")
+        estimated = report.get("basis") == "estimated"
         check(
-            file_id(controls) == report["inputs"][report["manifest"]],
-            "The control manifest is not approved",
+            blend and (controls or estimated),
+            "Use the approved guide scene and --controls to build a vehicle patch",
         )
+        if not estimated:
+            check(
+                file_id(controls) == report["inputs"][report["manifest"]],
+                "The control manifest is not approved",
+            )
         mapped = {g.get("curve") for g in spec["guides"]}
         check(
             mapped and mapped <= set(report["bindings"]),
@@ -201,17 +260,21 @@ def native_guard(src, out, operation, controls=None):
     # existing master has changed. Approval does not transfer to a different vehicle.
     from qa_native import verify
 
+    estimated = report.get("basis") == "estimated"
     try:
         if file_id(bpy.data.filepath) != report["inputs"][report["line_scene"]]:
             check(
                 scene.get("approved_line_revision") == report["review_id"],
                 "The derivative has no approved line lineage",
             )
-        verify_dict = read(report["manifest"])
-        check(verify(verify_dict)["status"] == "PASS", "Registered guide or camera changed in this scene")
+        if not estimated:
+            verify_dict = read(report["manifest"])
+            check(
+                verify(verify_dict)["status"] == "PASS", "Registered guide or camera changed in this scene"
+            )
         from line_export import snapshot
 
-        measured = snapshot(Path(report["manifest"]))
+        measured = snapshot(None if estimated else Path(report["manifest"]))
         traced = {k: pts for k, pts in measured["curves"].items() if k in report["bindings"]}
         check(
             fingerprint(traced) == report["curve_revision"],
@@ -239,4 +302,6 @@ def native_guard(src, out, operation, controls=None):
         )
         return False
     scene["approved_line_revision"] = report["review_id"]
+    # Travels with every derivative file, so an estimated body is never handed over as measured.
+    scene["guide_basis"] = report.get("basis", "measured")
     return True

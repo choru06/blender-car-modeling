@@ -34,6 +34,8 @@ Use a new output directory each time except for iterate, which manages numbered 
 | ortho intake/ortho.json out | Register axes and scales, test independent dimensions and generate drawing windows, stations and a spatial preview. Use --previous with an earlier ortho output folder. |
 | corners profiles.json out | [Corner profiles](corner-review.md) with independent measurements, or confirmed gap scanning using --registration pose/audit.json. |
 | spotcheck held.json out --blend Draft.blend | Reopen the actual curves and rank residuals per view and side. Use --previous old/report.json for frozen comparisons. |
+| clicks case.json out | Enlarge every click from a case or spotcheck set, suspects first. Also runs inside iterate. |
+| estimate estimate.json out | [Whole-vehicle checkpoint with disclosed estimates](estimate.md). Blocks on defects, otherwise writes ask-user.txt. Use --previous old/overview.json to compare revisions. |
 | rimhint seed.json out | Measure actual cap and rim candidates, perturb inputs and diagnose systematic discrepancies. Use --previous prior/report.json to reuse unchanged per-view fits. |
 | draft lineplan.json out --request paths.json | Build an unapproved spatial first pass or inspect an existing line-only file. Use --previous prior/overview.json to compare revisions. |
 | seamfit case.json out --registration pose/audit.json --request paths.json --hints | Compare provisional 3D adjustments against independently held photos. |
@@ -61,7 +63,9 @@ Use a new output directory each time except for iterate, which manages numbered 
 | organize groups.json out --blend source.blend --trial | Group an explicit set of local, unanimated objects in a new file. |
 | occupant person.json out --blend cabin.blend --hints | Mock-up reach, space and sight checks. |
 
-The last stdout line is JSON. Read result.json and the linked report.json, audit.json or Guides.quality.json. Exit 0 is PASS or INFO, 2 indicates REVIEW or FAIL, 1 indicates a technical error. Invalid CLI arguments can also exit 2 before a result exists. Require an explicit status. An absent trial file is expected for a blocked job. Calling the low-level .py files directly bypasses wrapper exit handling. Never upload a review folder automatically because it includes embedded copies of input photographs.
+The last stdout line is JSON. Read result.json and the linked report.json, audit.json or Guides.quality.json. Exit 0 is PASS, INFO or ESTIMATE (a saved surface with listed assumptions), 2 indicates REVIEW or FAIL, 1 indicates a technical error. Invalid CLI arguments can also exit 2 before a result exists. Require an explicit status. An absent trial file is expected for a blocked job. Calling the low-level .py files directly bypasses wrapper exit handling. Never upload a review folder automatically because it includes embedded copies of input photographs.
+
+Each working folder holds one vehicle. The wrapper keeps .car-budget.json next to the output folders and counts failed camera solves and drafts. A photos run past the limit returns DRAFT_FIRST or SOLVE_LIMIT without starting the solver.
 
 ## Reusable inputs
 

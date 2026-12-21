@@ -342,6 +342,13 @@ def run(src, request, dest, blend, proof, previous, background, blender, *, prep
         )
     if inspect and geo["curves"]:
         inspect(plan, geo, data)
+    for rec in plan["sources"].values():
+        if rec.get("image"):
+            rec["image"] = str((src.parent / rec["image"]).resolve())
+    write(
+        dest / "draft-plan.json",
+        dict(car=plan.get("car"), sources=plan["sources"], projection=geo["projection"]),
+    )
     render(plan, src.parent, geo, {}, data, dest / "review.html")
     write(dest / "report.json", data)
     return data
