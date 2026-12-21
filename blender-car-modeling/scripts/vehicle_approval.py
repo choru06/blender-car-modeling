@@ -5,7 +5,7 @@ import re
 from quality import check, read, write, flag, file_id, result
 from vehicle_plan import CATALOG, fingerprint
 
-GATED = {"loft", "align", "place", "bodyfit", "cut"}
+GATED = {"loft", "shell", "align", "place", "bodyfit", "cut"}
 
 
 def verify_estimate(path, report):

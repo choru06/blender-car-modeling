@@ -1,0 +1,28 @@
+{
+  "line_approval": "approved/approval.json",
+  "object": "Body",
+  "mirror": true,
+  "patches": [
+    {
+      "id": "Roof",
+      "sides": [
+        { "curve": "Center", "span": ["@RingCowl.direct", "@RingPost.direct"] },
+        { "curve": "RingPost.direct", "span": ["@Center", "@RoofRail.direct"] },
+        { "curve": "RoofRail.direct", "span": ["@RingPost.direct", "@RingCowl.direct"] },
+        { "curve": "RingCowl.direct", "span": ["@RoofRail.direct", "@Center"] }
+      ]
+    },
+    {
+      "id": "FrontWheel",
+      "arch": "ArchFront.direct",
+      "front": "RingFrontA.direct",
+      "rear": "RingFrontB.direct",
+      "top": "Shoulder.direct",
+      "sill": "Sill.direct"
+    }
+  ],
+  "fit": ["Section*.direct"],
+  "check": ["Hood*.direct", "Door*.direct"],
+  "creases": [],
+  "quad_mm": [190, 140, 100, 75]
+}

@@ -58,7 +58,11 @@ def build_path(r, matrices, issues):
                         "REVIEW",
                     )
         check(len(p) >= 2, "At least two sparse 3D marks needed")
-        c = fit(p * 0.001, 0.004, closed, maxcv=r.get("max_cv", 10))[0] * 1000
+        # Clicked photo marks are noisy. Measured XYZ marks deserve a closer curve, because the
+        # body repeats every millimetre of a wavy guide in its reflections.
+        tol = float(r.get("tol_mm", 1.5 if "marks_mm" in r else 4.0))
+        check(0.1 <= tol <= 20, "Use tol_mm from 0.1 to 20")
+        c = fit(p * 0.001, tol * 0.001, closed, maxcv=r.get("max_cv", 10))[0] * 1000
     check(
         (4 if closed else 2) <= len(c) <= 128 and np.max(abs(c)) < 20000, "Incorrect curve scale or count"
     )

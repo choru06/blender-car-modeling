@@ -7,7 +7,6 @@ It never reports PASS and never turns an estimate into a measurement.
 
 from collections import defaultdict
 from fnmatch import fnmatchcase
-from pathlib import Path
 import numpy as np
 from quality import array, check, file_id, flag, project, read, write
 from spatial_checks import audit_joins, audit_shape, physical_side
@@ -77,6 +76,11 @@ KOREAN = {
     "CORNER_MISMATCH": "모서리 모양이 다른 곳",
     "CORNER_UNRESOLVED": "각과 라운드를 구분하지 못한 곳",
     "REPEATED_EXPOSURE": "같은 촬영본이라 근거에서 뺀 사진",
+    "CLICK_FLAT": "경계가 없는 곳을 찍은 점",
+    "CLICK_SUSPECT": "잘못 찍었을 가능성이 있는 점",
+    "CLICK_UNCONFIRMED": "비교할 점이 부족해 확인이 필요한 점",
+    "CURVE_SUSPECT": "사진 여러 점과 어긋난 선",
+    "TRACK_DISAGREES": "사진끼리 맞지 않는 기준점",
     "EDITED_AFTER_DRAFT": "초안 이후 직접 고친 파일",
     "LINE_RULE_UNUSED": "쓰이지 않은 분류 규칙",
 }

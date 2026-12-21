@@ -8,7 +8,7 @@ Ordinary photographs seldom prove every return, crown and hidden end. Use this r
 python -B $T iterate intake/project.json runs
 python -B $T estimate estimate.json ask
 python -B $T confirm decision.json approved
-python -B $T loft roof.json roof --blend runs/r00003/Draft.blend --trial
+python -B $T shell body.json body --blend runs/r00003/Draft.blend --trial
 ~~~
 
 1. Finish the whole vehicle with [iterate](first-pass.md). Its Draft.blend already carries family, role and side, so nothing is mapped twice. Set holdout in the project to photos that were never fitted. The held report must describe the exact same Blender file.
@@ -21,7 +21,7 @@ python -B $T loft roof.json roof --blend runs/r00003/Draft.blend --trial
 {"origin":"user_chat","decision":"approve_estimates","review_id":"...","disclosed_id":"...","report":"ask/report.json","actual_reply":"..."}
 ~~~
 
-6. Set line_approval to approved/approval.json in each loft, place, align, bodyfit or cut request. Loft needs no --controls here. Unmeasured shape between guides appears under assumptions with status ESTIMATE. Folds, twist, intersections and guide drift still reject the patch.
+6. Build the body with [shell](shell.md). Set line_approval to approved/approval.json in each shell, loft, place, align, bodyfit or cut request. Loft needs no --controls here. Unmeasured shape between guides appears under assumptions with status ESTIMATE. Folds, twist, intersections and guide drift still reject the patch.
 7. Edited curves, new photo checks or a changed plan require another estimate and another reply. State that the body contains estimates in every handoff. The scene property guide_basis keeps this visible.
 
 ## Fields

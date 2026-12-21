@@ -160,8 +160,8 @@ def job(a, folder):
         _, out = validate(src, folder, "auto" if tool == "preflight" else tool)
         if tool == "preflight" or out["status"] == "FAIL":
             return out
-    if a.trial and tool not in ("place", "align", "loft", "cut", "organize", "bodyfit"):
-        raise ValueError("--trial applies to place, align, loft, cut, bodyfit or organize")
+    if a.trial and tool not in ("place", "align", "loft", "shell", "cut", "organize", "bodyfit"):
+        raise ValueError("--trial applies to place, align, loft, shell, cut, bodyfit or organize")
     if a.hints and tool not in (
         "place",
         "panel",
@@ -174,31 +174,31 @@ def job(a, folder):
         raise ValueError(
             "--hints applies to place, panel, recheck, sections, occupant, bodyfit or seamfit"
         )
+    def background(script, values, scene):
+        exe = shutil.which(a.blender)
+        if not exe:
+            raise ValueError("Missing Blender")
+        execute(
+            [
+                exe,
+                "-b",
+                "--factory-startup",
+                "--disable-autoexec",
+                *([scene.resolve(strict=True)] if scene else []),
+                "--python-exit-code",
+                "1",
+                "-P",
+                HERE / script,
+                "--",
+                *values,
+            ],
+            folder / (script + ".log"),
+        )
+
     if tool in ("draft", "firstpass", "spotcheck", "iterate", "ortho", "estimate"):
         if tool == "draft" and not a.request:
             raise ValueError(
                 "Supply --request with the whole draft, or bindings for the current line file"
-            )
-
-        def background(script, values, scene):
-            exe = shutil.which(a.blender)
-            if not exe:
-                raise ValueError("Missing Blender")
-            execute(
-                [
-                    exe,
-                    "-b",
-                    "--factory-startup",
-                    "--disable-autoexec",
-                    *([scene.resolve(strict=True)] if scene else []),
-                    "--python-exit-code",
-                    "1",
-                    "-P",
-                    HERE / script,
-                    "--",
-                    *values,
-                ],
-                folder / (script + ".log"),
             )
 
         if tool == "estimate":
@@ -264,13 +264,19 @@ def job(a, folder):
         from vehicle_approval import confirm
 
         return confirm(src, folder)
-    if tool in ("loft", "align", "place", "cut", "bodyfit"):
+    if tool in ("loft", "shell", "align", "place", "cut", "bodyfit"):
         from vehicle_approval import blocked
 
         stopped = blocked(src, tool, a.blend, a.controls)
         if stopped:
             put(outcome, stopped)
             return stopped
+    if tool == "shell":
+        if not a.blend:
+            raise ValueError("shell needs --blend with the approved line file")
+        from shell import run
+
+        return run(src, folder, a.blend, background, a.trial)
     if tool == "seamfit":
         from seamfit import run
 
@@ -405,6 +411,7 @@ def main():
             "draft",
             "lines",
             "estimate",
+            "shell",
             "confirm",
             "photos",
             "drawings",

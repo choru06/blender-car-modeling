@@ -1,0 +1,206 @@
+"""Known analytic body, guides only, then one continuous skin. Compared with the true surface."""
+
+from pathlib import Path
+import copy, json, subprocess, sys
+import cv2 as cv
+import numpy as np
+from scipy.spatial import cKDTree
+
+root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root / "blender-car-modeling/scripts"))
+from quality import project, projection
+from vehicle_plan import template
+
+work = Path(sys.argv[1]).resolve()
+work.mkdir(parents=True)
+T = np.linspace(0, 1, 13)
+
+
+def ramp(x, a, b):
+    t = np.clip((x - a) / (b - a), 0, 1)
+    return t * t * (3 - 2 * t)
+
+
+def body(u, s):
+    """u runs nose to tail, s from the roof centre to the sill. One half at negative Y, in mm."""
+    u, s = np.broadcast_arrays(np.asarray(u, float), np.asarray(s, float))
+    top = 720 + 230 * ramp(u, 0, 0.3) + 500 * ramp(u, 0.27, 0.5) - 330 * ramp(u, 0.68, 0.95) - 120 * ramp(u, 0.9, 1)
+    half = 760 + 140 * np.sin(np.pi * np.clip(u, 0, 1)) ** 0.6
+    a = s * np.pi / 2
+    waist = 1 - 0.1 * ramp(u, 0.3, 0.5) * (1 - ramp(u, 0.7, 0.95)) * np.sin(2 * a) ** 2
+    y = half * np.sin(a) ** 0.85 * waist
+    z = 270 + (top - 270) * np.cos(a) ** 0.75
+    x = -2100 + 4200 * u + (140 * (1 - ramp(u, 0, 0.22)) - 140 * ramp(u, 0.8, 1)) * np.sin(a) ** 2
+    return np.stack([x, -y, z], -1)
+
+
+def put(name, data):
+    (work / name).write_text(json.dumps(data, ensure_ascii=False), encoding="utf8")
+    return work / name
+
+
+def car(action, spec, out, *extra, code=None):
+    p = subprocess.run(
+        [sys.executable, "-B", str(root / "blender-car-modeling/scripts/car.py"), action, str(spec)]
+        + [str(work / out), *map(str, extra)],
+        capture_output=True, text=True, encoding="utf8",
+    )  # fmt: skip
+    r = json.loads((work / out / "result.json").read_text(encoding="utf8"))
+    assert code is None or p.returncode == code, (action, out, p.returncode, r, p.stderr[-600:])
+    return r
+
+
+def need(ok, *why):
+    assert ok, why
+
+
+columns = dict(Nose=0, FrontA=0.09, FrontB=0.27, Cowl=0.4, Post=0.62, RearA=0.72, RearB=0.9, Tail=1)
+paths, truth_lines = [], {}
+
+
+def line(name, family, role, pts, side="paired", cv_max=28):
+    truth_lines[name] = pts
+    paths.append(dict(id=name, family=family, type=role, marks_mm=pts.tolist(), side=side,
+                      mirror=side == "paired", max_cv=cv_max, source="Analytic body"))  # fmt: skip
+
+
+wide = np.linspace(0, 1, 25)
+line("Center", "longitudinal", "section", body(wide, 0) * [1, 0, 1], "center")
+for name, s, family, role in (
+    ("Rail", 0.42, "roof", "trim"),
+    ("Shoulder", 0.68, "side_glass", "glass"),
+    ("Sill", 1, "rocker", "trim"),
+):
+    line(name, family, role, body(wide, s))
+for name, u in columns.items():
+    line("Ring" + name, "cross_sections", "section", body(u, np.linspace(0, 1, 19)))
+for name, u, family in (("ArchF", 0.18, "front_arch"), ("ArchR", 0.81, "rear_arch")):
+    th = np.linspace(0, np.pi, 19)
+    line(name, family, "opening", body(u - 0.075 * np.cos(th), 1 - 0.24 * np.sin(th)))
+for i, u in enumerate((0.045, 0.18, 0.335, 0.51, 0.81, 0.95)):
+    line(f"Rib{i}", "between_guides", "section", body(u, np.linspace(0, 0.7, 15)))
+# Never used to shape the body. These boundaries lie on the true surface.
+line("HoodSide", "hood", "shut", body(np.linspace(0.05, 0.3, 9), 0.55))
+line("Lamp", "headlamp", "assembly", body(np.linspace(0.02, 0.07, 7), np.linspace(0.5, 0.75, 7)))
+line("BumperF", "front_bumper", "shut", body(np.linspace(0.06, 0.08, 7), np.linspace(0.75, 0.95, 7)))
+line("DoorCut", "doors", "shut", body(np.linspace(0.56, 0.5, 13), np.linspace(0.45, 0.97, 13)))
+line("TailLamp", "tail_lamp", "assembly", body(np.linspace(0.93, 0.98, 7), np.linspace(0.6, 0.75, 7)))
+line("BumperR", "rear_bumper", "shut", body(np.linspace(0.93, 0.92, 7), np.linspace(0.75, 0.96, 7)))
+line("DeckSide", "deck", "shut", body(np.linspace(0.8, 0.97, 9), 0.4))
+line("ScreenSide", "windscreen", "glass", body(np.linspace(0.31, 0.45, 9), np.linspace(0.5, 0.36, 9)))
+line("RearGlassSide", "rear_glass", "glass", body(np.linspace(0.68, 0.79, 9), np.linspace(0.34, 0.42, 9)))
+held_out = ["HoodSide", "Lamp", "DoorCut", "TailLamp", "DeckSide", "ScreenSide", "RearGlassSide"]
+
+U, V = np.meshgrid(np.linspace(0, 1, 2400), np.linspace(0, 1, 1100))
+true = body(U, V).reshape(-1, 3)
+tree = cKDTree(true)
+size = dict(length=4200, width=float(2 * -true[:, 1].min()), height=float(true[:, 2].max()), source="Analytic body")
+
+
+def camera(eye):
+    eye = np.array(eye, float)
+    back = (eye - [0, 0, 0.7]) / np.linalg.norm(eye - [0, 0, 0.7])
+    right = np.cross([0, 0, 1], back)
+    right /= np.linalg.norm(right)
+    M = np.eye(4)
+    M[:3, :3], M[:3, 3] = np.column_stack([right, np.cross(back, right), back]), eye
+    return dict(width=1600, height=1000, f_px=1900.0, matrix_world=M.tolist())
+
+
+eyes = dict(A=(-6, -6, 1.8), B=(-6, 6, 1.8), H1=(-7, -4.5, 2.2), H2=(6.5, -5, 2.0))
+cams = {k: camera(v) for k, v in eyes.items()}
+for key in cams:
+    im = np.full((1000, 1600, 3), 170, np.uint8)
+    for pts in truth_lines.values():
+        uv = project(projection(cams[key]), pts / 1000)
+        cv.polylines(im, [np.round(uv).astype(np.int32)], False, (30, 30, 30), 3, cv.LINE_AA)
+    cv.imwrite(str(work / (key + ".png")), im)
+plan = template({k: dict(image=k + ".png", decision="use", size=[1600, 1000]) for k in ("A", "B")})
+put("lineplan.json", plan)
+put("paths.json", dict(cameras={k: cams[k] for k in ("A", "B")}, paths=paths))
+car("draft", work / "lineplan.json", "draft", "--request", work / "paths.json", code=2)
+blend = work / "draft/Draft.blend"
+photos = {}
+for key in ("H1", "H2"):
+    P = projection(cams[key])
+    photos[key] = dict(image=key + ".png", size=[1600, 1000], camera=cams[key], samples=[
+        dict(id=n, curve=n + ".direct", side="negative", basis="shut",
+             pixel=project(P, truth_lines[n][3] / 1000).tolist()) for n in held_out + ["Rail", "Shoulder"]])  # fmt: skip
+car("spotcheck", put("held.json", dict(photos=photos)), "check", "--blend", blend, code=2)
+car("estimate", put("estimate.json", dict(
+    vehicle="Analytic body", variant="benchmark", car=size, draft="draft", held="check/report.json",
+    absent={k: "Smooth test body" for k in ("grille", "front_duct", "front_lip", "front_fold", "side_duct",
+                                            "side_fold", "rear_opening", "rear_fold", "roof_fold")},
+)), "ask", code=2)  # fmt: skip
+rep = json.loads((work / "ask/report.json").read_text(encoding="utf8"))
+need(rep["approval_state"] == "AWAITING_ESTIMATE", [i for i in rep["issues"] if i["severity"] == "FAIL"])
+car("confirm", put("yes.json", dict(
+    origin="user_chat", decision="approve_estimates", review_id=rep["review_id"], report="ask/report.json",
+    disclosed_id=rep["disclosed_id"], actual_reply="응 추정 포함해서 진행해줘",
+)), "approved", code=0)  # fmt: skip
+
+patches = []
+names = list(columns)
+at = lambda n: n + ".direct"
+for a, b in zip(names[:-1], names[1:]):
+    ra, rb = at("Ring" + a), at("Ring" + b)
+    for row, top, low in (("Roof", "Center", at("Rail")), ("Side", at("Rail"), at("Shoulder")), ("Lower", at("Shoulder"), at("Sill"))):  # fmt: skip
+        if row == "Lower" and a in ("FrontA", "RearA"):
+            arch = at("ArchF" if a == "FrontA" else "ArchR")
+            patches.append(dict(id=row + a, arch=arch, front=ra, rear=rb, top=top, sill=low))
+            continue
+        patches.append(dict(id=row + a, sides=[
+            dict(curve=top, span=["@" + ra, "@" + rb]), dict(curve=rb, span=["@" + top, "@" + low]),
+            dict(curve=low, span=["@" + rb, "@" + ra]), dict(curve=ra, span=["@" + low, "@" + top])]))  # fmt: skip
+spec = dict(line_approval="approved/approval.json", object="Body", patches=patches, mirror=True,
+            fit=["Rib*.direct"], check=[n + ".direct" for n in held_out])  # fmt: skip
+r = car("shell", put("shell.json", spec), "body", "--blend", blend, "--trial", code=0)
+made = json.loads((work / "body/report.json").read_text(encoding="utf8"))
+need(r["status"] == "ESTIMATE" and r["basis"] == "estimated" and "Trial.blend" in r["artifacts"], r)
+last = made["attempts"][-1]
+need(last["topology"]["components"] == 1 and not last["topology"]["nonmanifold_edges"], last["topology"])
+probe = work / "probe.py"
+probe.write_text(
+    "import bpy,sys,numpy as np\n"
+    "o=bpy.data.objects['Body'];d=bpy.context.evaluated_depsgraph_get();m=o.evaluated_get(d).to_mesh()\n"
+    "a=np.empty(len(m.vertices)*3);m.vertices.foreach_get('co',a)\n"
+    "np.savez(sys.argv[-1],p=a.reshape(-1,3)*1000,n=len(o.data.polygons),sides=[len(f.vertices) for f in o.data.polygons],\n"
+    " meshes=[x.name for x in bpy.data.objects if x.type=='MESH'],mods=[x.type for x in o.modifiers])\n"
+)
+import os, shutil
+
+exe = os.environ.get("BLENDER_EXE") or shutil.which("blender")
+subprocess.run([exe, "-b", "--factory-startup", "--disable-autoexec", str(work / "body/Trial.blend"),
+                "--python-exit-code", "1", "-P", str(probe), "--", str(work / "body.npz")], check=True,
+               capture_output=True)  # fmt: skip
+with np.load(work / "body.npz") as f:
+    need(set(f["sides"].tolist()) == {4} and f["meshes"].tolist() == ["Body"] and f["mods"].tolist() == ["SUBSURF"])
+    p = f["p"] * [1, 1, 1]
+d, _ = tree.query(np.c_[p[:, 0], -np.abs(p[:, 1]), p[:, 2]])
+print("quads", last["quads"], "error mm median %.2f p95 %.2f max %.2f" % (np.median(d), np.percentile(d, 95), d.max()))
+need(np.median(d) < 2 and np.percentile(d, 95) < 7 and d.max() < 13, np.median(d), np.percentile(d, 95), d.max())
+
+# A declared fold is kept exactly, on both halves and in the evaluated surface.
+fold = dict(spec, creases=["Shoulder.direct"], quad_mm=[140])
+r = car("shell", put("fold.json", fold), "fold", "--blend", blend, "--trial", code=0)
+sharp = json.loads((work / "fold/report.json").read_text(encoding="utf8"))["attempts"][-1]
+need(sharp["creases"] == ["Shoulder.direct"] and sharp["limit_mm"] < 0.5, sharp["limit_mm"])
+
+# Independent sections must notice a body that was never told about the crown.
+blind = {k: v for k, v in spec.items() if k != "fit"}
+blind.update(check=["Rib*.direct"], check_mm=8)
+r = car("shell", put("blind.json", blind), "blind", "--blend", blend, "--trial", code=2)
+need("HELD_CURVE_MISS" in r["codes"] and "Trial.blend" not in r["artifacts"], r)
+# A missing patch still gives one open skin, but its neighbour with a wrong span is refused with a name.
+wrong = copy.deepcopy(spec)
+wrong["patches"][0]["sides"][1]["span"][1] = 0.9
+r = car("shell", put("gap.json", wrong), "gap", "--blend", blend, "--trial", code=1)
+need("mm apart" in r["reason"] and "RoofNose" in r["reason"], r)
+island = copy.deepcopy(spec)
+island["patches"] = [q for q in island["patches"] if not q["id"].endswith(("Cowl",))]
+r = car("shell", put("island.json", island), "island", "--blend", blend, "--trial", code=2)
+need("SEPARATE_SKINS" in r["codes"], r)
+r = car("shell", put("free.json", {k: v for k, v in spec.items() if k != "line_approval"}), "free",
+        "--blend", blend, "--trial", code=2)  # fmt: skip
+need("LINES_OR_APPROVAL_REQUIRED" in r["codes"], r)
+print("Body route passed")

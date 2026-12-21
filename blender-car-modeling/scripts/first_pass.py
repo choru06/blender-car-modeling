@@ -485,6 +485,13 @@ def run(src, request, dest, blend, proof, previous, background, blender, *, insp
             choices[k] = dict(method="supplementary", camera=c)
     P = fold({k: projection(c) for k, c in cameras.items()})
     points = {}
+    if len(cameras) >= 3:
+        from click_votes import tracks as compare_views
+
+        # Rough poses are loose, so only a gross disagreement is reported here.
+        width = float(np.median([c["width"] for c in cameras.values()]))
+        fitted = {n: r for n, r in tracks.items() if r["role"] in ("tie", "rail", "junction")}
+        compare_views(P, fitted, issues, limit=max(6.0, 0.006 * width))
     for name, r in tracks.items():
         if r["role"] not in ("tie", "rail", "junction"):
             continue

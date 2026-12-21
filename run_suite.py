@@ -115,6 +115,7 @@ call(
         tests / "test_ortho.py",
         tests / "test_rapid.py",
         tests / "test_route.py",
+        tests / "test_votes.py",
         tests / "test_cabin.py",
         tests / "test_drawings.py",
         "--tb=short",
@@ -644,4 +645,5 @@ for action in ("loft", "place", "cut", "align"):
         "Premature surface",
     )
 call("estimated_route", [*python, tests / "estimate_route.py", dst / "estimated"])
+call("body_route", [*python, tests / "body_route.py", dst / "body"])
 print("ALL STEPS PASSED", len(stats), flush=True)

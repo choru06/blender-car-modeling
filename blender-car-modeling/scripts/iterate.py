@@ -129,6 +129,10 @@ def priorities(issues, spot):
         "SPOT_TRAINING_VIEW",
         "MIRROR_CROSSING",
         "GUIDE_WRONG_SIDE",
+        "CLICK_SUSPECT",
+        "CLICK_UNCONFIRMED",
+        "CURVE_SUSPECT",
+        "TRACK_DISAGREES",
         "CLICK_FLAT",
         "FEATURE_UNSURVEYED",
         "JUNCTION_GAP",
@@ -232,7 +236,7 @@ def run(src, dest, previous, background, blender):
         for mark in focus:
             mark["view"] = "Held." + mark["view"]
         data["focus"] = focus[:3] + data["focus"] + focus[3:]
-        data["issues"].extend(i for i in spot["issues"] if i["code"].startswith("SPOT_"))
+        data["issues"].extend(i for i in spot["issues"] if i["code"].startswith(("SPOT_", "CLICK_", "CURVE_")))
         data["review_id"] = fingerprint(
             [data["review_id"], spot["spec_sha256"], [(k, v["frame"]) for k, v in spot["views"].items()]]
         )[:16]
@@ -272,6 +276,8 @@ def run(src, dest, previous, background, blender):
     if project.get("holdout"):
         if spot:
             counts["held"] = spot["brief"]["count"]
+            if spot["brief"].get("recheck_clicks"):
+                counts["recheck_clicks"] = spot["brief"]["recheck_clicks"]
             if spot["comparison"]:
                 counts["worse"] = spot["brief"]["worse"]
             if spot["brief"]["top"]:

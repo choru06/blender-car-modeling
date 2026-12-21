@@ -8,7 +8,7 @@ import numpy as np
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "blender-car-modeling/scripts"))
 from quality import project, projection
-from vehicle_plan import CATALOG, template
+from vehicle_plan import template
 
 work = Path(sys.argv[1]).resolve()
 work.mkdir(parents=True)

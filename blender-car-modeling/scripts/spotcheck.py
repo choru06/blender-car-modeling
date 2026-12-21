@@ -370,6 +370,9 @@ def measure(spec, src, dest, geo, previous=None):
         for group in local.values():
             worst = max(group, key=lambda k: rows[k]["error_px"])
             tiles[worst] = crop(im, rows[worst])
+    from click_votes import triage
+
+    blame = triage(rows, issues)
     if not rows:
         flag(
             issues, "SPOT_EMPTY", "samples", "Supply independent clicks, a camera and visible 3D guides."
@@ -404,6 +407,9 @@ def measure(spec, src, dest, geo, previous=None):
         top=[[k, rows[k]["curve"], round(rows[k]["error_px"], 2)] for k in ranking[:3]],
     )
     totals = stats([r["error_px"] for r in rows.values()])
+    suspects = sorted((k for k, v in blame.items() if v != "curve"), key=lambda k: -rows[k]["error_px"])
+    if suspects:
+        summary["recheck_clicks"] = suspects[:5]
     if rows:
         summary["rms_px"] = round(totals["rms_px"], 3)
     if progress:
@@ -424,6 +430,7 @@ def measure(spec, src, dest, geo, previous=None):
         joins=joins,
         comparison=progress,
         worst_per_group=ranking,
+        triage=blame,
         issues=issues,
         brief=summary,
         pooled_native_pixels=totals,
