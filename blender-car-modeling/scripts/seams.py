@@ -169,6 +169,9 @@ def run(spec, out, trial=None):
                  shape_review="pending", witness_mm=witness, witness_tolerance_mm=float(spec.get("witness_mm", 10)),
                  # Inspect every vertex of the body, not a sample.
                  flow=dict(budget=min(250000, len(panel.p) + 100)),
+                 # Other samplings of the same line, judged with the same limits.
+                 alternate_pitch_mm=[{c["id"]: round(min(25.0, max(1.0, c["pitch_mm"] * k)), 2) for c in cuts}
+                                     for k in (0.92, 1.09, 0.84)],
                  intersection_budget=max(160000, 4 * len(panel.faces)), cuts=cuts, line_approval=spec.get("line_approval")),
     )  # fmt: skip
     if not issues and trial:

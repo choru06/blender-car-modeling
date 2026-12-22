@@ -45,8 +45,8 @@ def compare(p, q):
     return max(tree.find(x)[2] for x in q) * 1000
 
 
-assert len(s.objects) == 5 and not any(o.name.endswith(".001") for o in s.objects)
-assert len(s.objects["Vehicle"].children) == 4
+assert len(s.objects) == 6 and not any(o.name.endswith(".001") for o in s.objects)
+assert len(s.objects["Vehicle"].children) == 5
 g = geometry()
 root_ob = s.objects["Vehicle"]
 root_ob.location = (0.6, -0.4, 0.9)
@@ -82,6 +82,9 @@ socket = output.inputs["Panels"]
 original = socket.links[0].from_socket
 bypass = next(n for n in cut.nodes if n.bl_idname == "GeometryNodeMergeByDistance")
 cut.links.new(bypass.outputs[0], socket)
+# The finished panel gets its shading from the master once more. Leave that out as well.
+final = s.objects["Panels"].modifiers["06 | Restore skin normals"]
+final.show_viewport = False
 bpy.context.view_layer.update()
 bad = run(spec, recheck=True)
 assert "CORNER_NORMAL_DRIFT" in {q["code"] for q in bad["issues"]}
@@ -95,6 +98,7 @@ write(
     ),
 )
 cut.links.new(original, socket)
+final.show_viewport = True
 bpy.context.view_layer.update()
 assert run(spec, recheck=True)["status"] == "PASS"
 s.objects["Rail"].location.y += 0.016
@@ -111,7 +115,7 @@ try:
     run(spec, root / "duplicate.blend")
 except ValueError as e:
     print("prevented duplicates:", e)
-assert len(s.objects) == 5 and not (root / "duplicate.blend").exists()
+assert len(s.objects) == 6 and not (root / "duplicate.blend").exists()
 write(
     root / "summary.json",
     dict(

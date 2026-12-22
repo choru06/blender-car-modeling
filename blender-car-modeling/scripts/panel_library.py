@@ -16,7 +16,10 @@ NAMES = [
     "Vehicle | Restore skin normals",
     "Vehicle | Cut by object",
 ]
-SOURCE = "Automotive panel tools 2.4"
+FAMILY = "Automotive panel tools "
+SOURCE = FAMILY + "2.5"
+LOOK = 0.03  # mm between looks for a facet edge, inside the weld so the station joins it
+WELD = 0.07  # mm; joins a station and the skin edge it lands beside
 SIZES = [
     (
         "Gap mm",
@@ -252,7 +255,9 @@ def conform():
     sample = G.node("GeometryNodeResampleCurve", -870, 480, "Resample in millimeters")
     sample.inputs["Mode"].default_value = "Length"
     G.wire(G.inp("Guide"), sample.inputs["Curve"])
-    G.wire(pitch, sample.inputs["Length"])
+    looks = G.calc("DIVIDE", G.inp("Pitch mm"), LOOK, -5, "Looks per station")
+    looks = G.calc("MAXIMUM", G.calc("ROUND", looks, None, -4), 1, -3)
+    G.wire(G.calc("DIVIDE", pitch, looks, -2), sample.inputs["Length"])
     pos = G.node("GeometryNodeInputPosition", -1040, -280).outputs[0]
     start = G.vec("ADD", pos, G.vec("SCALE", n, half, -790, -100), -580, -100)
     ray = G.node("GeometryNodeRaycast", -300, 50, "Find master surface")
@@ -260,22 +265,114 @@ def conform():
     G.wire(start, ray.inputs["Source Position"])
     G.wire(G.vec("SCALE", n, -1.0, -550, -365), ray.inputs["Ray Direction"])
     G.wire(reach, ray.inputs["Ray Length"])
+    # Past the sheet the guide keeps its own height. Carry the last contact outward,
+    # or the tool climbs before it reaches the edge.
+    touching = G.node("GeometryNodeDeleteGeometry", -560, 1900, "Looks on the skin")
+    touching.domain = "POINT"
+    G.wire(sample.outputs[0], touching.inputs["Geometry"])
+    G.wire(G.calc("SUBTRACT", 1.0, ray.outputs["Is Hit"], -1), touching.inputs["Selection"])
+    contacts = G.node("GeometryNodeCurveToPoints", -360, 1900, "Contacts")
+    contacts.mode = "EVALUATED"
+    G.wire(touching.outputs[0], contacts.inputs["Curve"])
+    closest = G.node("GeometryNodeSampleNearest", -160, 1900, "Closest contact")
+    closest.domain = "POINT"
+    G.wire(contacts.outputs["Points"], closest.inputs["Geometry"])
+
+    def carried(value, y, label):
+        n = G.node("GeometryNodeSampleIndex", 40, y, label)
+        n.data_type = "FLOAT_VECTOR"
+        n.domain = "POINT"
+        G.wire(contacts.outputs["Points"], n.inputs["Geometry"])
+        G.wire(value, n.inputs["Value"])
+        G.wire(closest.outputs["Index"], n.inputs["Index"])
+        return n.outputs["Value"]
+
+    drop_to = G.vec("SUBTRACT", ray.outputs["Hit Position"], pos, -160, 2150)
+    outside = G.node("GeometryNodeSetPosition", -160, 480, "Continue past the edge")
+    G.wire(sample.outputs[0], outside.inputs["Geometry"])
+    G.wire(G.calc("SUBTRACT", 1.0, ray.outputs["Is Hit"], -1), outside.inputs["Selection"])
+    G.wire(carried(drop_to, 1900, "Height"), outside.inputs["Offset"])
     settle = G.node("GeometryNodeSetPosition", 30, 480, "Land on skin")
-    G.wire(sample.outputs[0], settle.inputs["Geometry"])
+    G.wire(outside.outputs[0], settle.inputs["Geometry"])
     G.wire(ray.outputs["Is Hit"], settle.inputs["Selection"])
     G.wire(ray.outputs["Hit Position"], settle.inputs["Position"])
+    # A straight tool between two stations sinks below the skin where facets meet,
+    # and leaves a step a few microns high. Put a station on every facet edge it crosses.
+    index = G.node("GeometryNodeInputIndex", -560, 760).outputs[0]
+    before = G.node("GeometryNodeSampleIndex", -60, 800, "Facet just before")
+    before.data_type = "FLOAT_VECTOR"
+    before.domain = "POINT"
+    before.clamp = True
+    G.wire(sample.outputs[0], before.inputs["Geometry"])
+    G.wire(ray.outputs["Hit Normal"], before.inputs["Value"])
+    G.wire(G.calc("SUBTRACT", index, 1, -1), before.inputs["Index"])
+    turn = G.node("ShaderNodeVectorMath", 150, 800, "Facet turn")
+    turn.operation = "DISTANCE"
+    G.wire(before.outputs["Value"], turn.inputs[0])
+    G.wire(ray.outputs["Hit Normal"], turn.inputs[1])
+    crossed = G.calc("GREATER_THAN", turn.outputs["Value"], 0.0003, 1, "On a facet edge")
+    beat = G.calc("LESS_THAN", G.calc("MODULO", index, looks, 0), 0.5, 1, "Regular station")
+    # Two stations almost on top of each other fold the tool over itself in a bend.
+    # Facet edges keep their distance from one another, regular stations from them.
+    apart = G.calc("DIVIDE", pitch, 6.0, -4, "Least spacing")
+
+    def drop(geometry, field, y, label):
+        n = G.node("GeometryNodeDeleteGeometry", 340, y, label)
+        n.domain = "POINT"
+        G.wire(geometry, n.inputs["Geometry"])
+        G.wire(field, n.inputs["Selection"])
+        return n.outputs[0]
+
+    edges = drop(settle.outputs[0], G.calc("LESS_THAN", crossed, 0.5, 2), 960, "Facet edges")
+    prior = G.node("GeometryNodeSampleIndex", 340, 1180, "Edge before")
+    prior.data_type = "FLOAT_VECTOR"
+    prior.domain = "POINT"
+    prior.clamp = True
+    G.wire(edges, prior.inputs["Geometry"])
+    G.wire(pos, prior.inputs["Value"])
+    G.wire(G.calc("SUBTRACT", index, 1, 2), prior.inputs["Index"])
+    step = G.node("ShaderNodeVectorMath", 540, 1180, "Step")
+    step.operation = "DISTANCE"
+    G.wire(prior.outputs["Value"], step.inputs[0])
+    G.wire(pos, step.inputs[1])
+    crowd = G.calc("LESS_THAN", step.outputs["Value"], apart, 3)
+    crowd = G.calc("MULTIPLY", crowd, G.calc("GREATER_THAN", index, 0.5, 3), 4)
+    edges = drop(edges, crowd, 1400, "Spaced facet edges")
+    dots = G.node("GeometryNodeCurveToPoints", 540, 1400, "As points")
+    dots.mode = "EVALUATED"
+    G.wire(edges, dots.inputs["Curve"])
+    near = G.node("GeometryNodeProximity", 740, 1400, "Nearest facet edge")
+    near.target_element = "POINTS"
+    G.wire(dots.outputs["Points"], near.inputs[0])
+    gap = near.outputs["Distance"]
+    found = near.outputs["Is Valid"]
+    # A closed guide must not end right beside its first station.
+    size = G.node("GeometryNodeSplineLength", -60, 1500, "Samples")
+    loop = G.node("GeometryNodeInputSplineCyclic", -60, 1650, "Closed guide").outputs[0]
+    left = G.calc("SUBTRACT", size.outputs["Point Count"], index, 0)
+    tail = G.calc("LESS_THAN", left, G.calc("MULTIPLY", looks, 0.5, 0), 1)
+    tail = G.calc("MULTIPLY", tail, loop, 2)
+    clear = G.calc("GREATER_THAN", gap, apart, 3)
+    clear = G.calc("MAXIMUM", clear, G.calc("SUBTRACT", 1.0, found, 3), 4)
+    beat = G.calc("MULTIPLY", G.calc("MULTIPLY", beat, clear, 5), G.calc("SUBTRACT", 1.0, tail, 3), 6)
+    exact = G.calc("LESS_THAN", gap, 1e-9, 3)
+    exact = G.calc("MULTIPLY", G.calc("MULTIPLY", exact, found, 4), crossed, 5)
+    ends = G.node("GeometryNodeCurveEndpointSelection", -60, 1250, "Free ends")
+    ends = G.calc("MULTIPLY", ends.outputs[0], G.calc("SUBTRACT", 1.0, loop, 1), 2)
+    keep = G.calc("ADD", G.calc("ADD", exact, beat, 7), ends, 8)
+    thin = drop(settle.outputs[0], G.calc("LESS_THAN", keep, 0.5, 9), 660, "Stations that carry shape")
     # Sample the tangent only after the guide has conformed to the shell.
     tangent = G.node("GeometryNodeInputTangent", 120, -290).outputs[0]
     axis = G.node("GeometryNodeSwitch", 85, -55, "Surface normal or extension axis")
     axis.input_type = "VECTOR"
     G.wire(ray.outputs["Is Hit"], axis.inputs["Switch"])
-    G.wire(n, axis.inputs["False"])
+    G.wire(carried(ray.outputs["Hit Normal"], 2100, "Direction"), axis.inputs["False"])
     G.wire(ray.outputs["Hit Normal"], axis.inputs["True"])
     normal = G.vec("CROSS_PRODUCT", axis.outputs[0], tangent, 375, -100, "Transverse")
     normal = G.vec("NORMALIZE", normal, None, 580, -100)
     frame = G.node("GeometryNodeSetCurveNormal", 650, 450, "Stable frame")
     frame.inputs["Mode"].default_value = "Free"
-    G.wire(settle.outputs[0], frame.inputs["Curve"])
+    G.wire(thin, frame.inputs["Curve"])
     G.wire(normal, frame.inputs["Normal"])
     radius = G.node("GeometryNodeSetCurveRadius", 870, 440)
     G.wire(frame.outputs[0], radius.inputs["Curve"])
@@ -405,41 +502,25 @@ def slice_sheet(tool, normal_group):
     G.wire(G.inp("Sheet"), boolean.inputs[0])
     G.wire(cutter.outputs[0], boolean.inputs[1])
     weld = G.node("GeometryNodeMergeByDistance", 250, 375, "Boolean tolerances")
-    dist = G.calc("MULTIPLY", G.inp("Units per mm"), 0.004, 0, "4 micron cleanup")
+    # Never as large as one segment of the roll.
+    small = G.calc("MULTIPLY", G.calc("DIVIDE", G.inp("Bevel mm"), G.inp("Segments"), -2), 0.45, -1)
+    dist = G.calc("MINIMUM", small, WELD, 0, "Boolean cleanup")
+    dist = G.calc("MULTIPLY", G.inp("Units per mm"), dist, 1)
     G.wire(boolean.outputs[0], weld.inputs["Geometry"])
     G.wire(dist, weld.inputs["Distance"])
-    # A cut wall and the underside can be distinct, valid n-gons while Blender
-    # tessellates both through the same interior diagonal. Resolve only wall
-    # polygons with more than 4 corners. Keep the intact quad surface untouched.
-    normal = G.node("GeometryNodeInputNormal", -370, -330, "Face direction")
-    sampled = G.node("GeometryNodeSampleNearestSurface", -110, -260, "Local skin direction")
-    sampled.data_type = "FLOAT_VECTOR"
-    G.wire(G.inp("Skin"), sampled.inputs["Mesh"])
-    G.wire(normal.outputs["Normal"], sampled.inputs["Value"])
-    dot = G.node("ShaderNodeVectorMath", 110, -255, "Wall angle")
-    dot.operation = "DOT_PRODUCT"
-    G.wire(normal.outputs["Normal"], dot.inputs[0])
-    G.wire(sampled.outputs["Value"], dot.inputs[1])
-    magnitude = G.node("ShaderNodeMath", 320, -245)
-    magnitude.operation = "ABSOLUTE"
-    G.wire(dot.outputs["Value"], magnitude.inputs[0])
-    wall = G.node("ShaderNodeMath", 525, -215, "Steep side walls")
-    wall.operation = "LESS_THAN"
-    wall.inputs[1].default_value = 0.35
-    G.wire(magnitude.outputs[0], wall.inputs[0])
+    # The boolean leaves n-gons wherever the tool crosses a face, with several corners
+    # almost on one straight lip. Blender may span those corners with a needle whose
+    # direction is meaningless, or run two faces through one interior diagonal.
+    # Resolve every n-gon here. Intact quads stay untouched.
     neighbors = G.node("GeometryNodeInputMeshFaceNeighbors", 320, 10, "Face corners")
     ngon = G.node("ShaderNodeMath", 525, 10, "N-gons only")
     ngon.operation = "GREATER_THAN"
     ngon.inputs[1].default_value = 4.5
     G.wire(neighbors.outputs["Vertex Count"], ngon.inputs[0])
-    both = G.node("FunctionNodeBooleanMath", 735, 0, "Wall n-gons")
-    both.operation = "AND"
-    G.wire(ngon.outputs[0], both.inputs[0])
-    G.wire(wall.outputs[0], both.inputs[1])
-    walls = G.node("GeometryNodeTriangulate", 925, 385, "Stabilize wall diagonals")
+    walls = G.node("GeometryNodeTriangulate", 925, 385, "Stabilize cut faces")
     walls.inputs["N-gon Method"].default_value = "Beauty"
     G.wire(weld.outputs[0], walls.inputs["Mesh"])
-    G.wire(both.outputs[0], walls.inputs["Selection"])
+    G.wire(ngon.outputs[0], walls.inputs["Selection"])
     restore = G.sub(normal_group, 1190, 390, "Isolate side walls")
     G.wire(walls.outputs[0], restore.inputs["Panels"])
     G.done("Panels", restore.outputs[0])
@@ -473,6 +554,11 @@ def library():
     found = [bpy.data.node_groups.get(name) for name in NAMES]
     if all(n is not None and n.get("authoring") == SOURCE for n in found):
         return found
+    if all(n is not None and str(n.get("authoring", "")).startswith(FAMILY) for n in found):
+        # Panels cut by an earlier release keep their own nodes.
+        for n in found:
+            n.name = n.name + " | " + n["authoring"][len(FAMILY) :]
+        found = []
     check(
         not any(found),
         "Existing node library has conflicting names. Use a new master scene or compatible library.",

@@ -5,7 +5,7 @@ description: Reconstruct vehicles from photos, patent sheets or orthographic dra
 
 # Automotive surfacing and metrology
 
-Version 2.9. Tested with Blender 5.3.1. Includes [a live example](assets/PanelDemo.blend) and [six geometry node assets](assets/VehicleNodes.blend).
+Version 2.10. Tested with Blender 5.3.1. Includes [a live example](assets/PanelDemo.blend) and [six geometry node assets](assets/VehicleNodes.blend).
 
 ## Default when the user sends photos and asks for a car
 

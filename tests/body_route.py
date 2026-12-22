@@ -206,15 +206,14 @@ need(cut["shape_review"] == "pending" and cut["expected_islands"] == 3, cut)
 cut["line_approval"] = "approved/approval.json"
 r = car("cut", put("early.json", cut), "early", "--blend", work / "seams/Trial.blend", "--trial", code=2)
 need("MASTER_SHAPE_UNCONFIRMED" in r["codes"], r)
-cut.update(shape_review="approved", cuts=cut["cuts"][:1], expected_islands=2)
-r = car("cut", put("cut.json", cut), "cut", "--blend", work / "seams/Trial.blend", "--trial")
+need(len(cut["alternate_pitch_mm"]) == 3 and set(cut["alternate_pitch_mm"][0]) == {"DoorL", "DoorR"}, cut)
+cut.update(shape_review="approved")
+r = car("cut", put("cut.json", cut), "cut", "--blend", work / "seams/Trial.blend", "--trial", code=0)
 report = json.loads((work / "cut/report.json").read_text(encoding="utf8"))
-# The body itself must be clean enough to cut. A long door line can still leave a sliver, and
-# then nothing may be saved.
-need(not {"MASTER_PINCH", "CUT_OFF_SURFACE", "CUT_GUIDE_MISS", "FLOW_COVERAGE"} & set(r.get("codes", [])), r)
-need(report["cuts"]["DoorL"]["gap_error_mm"]["maximum"] < 0.05, report["cuts"])
-need(("Trial.blend" in r["artifacts"]) == (r["status"] == "PASS"), r)
-print("Door cut:", r["status"], r.get("codes"))
+# Two long closed lines on a full body, both sides at once, without a sliver.
+need(r["status"] == "PASS" and "Trial.blend" in r["artifacts"] and report["islands_after"] == 3, r)
+need(max(c["gap_error_mm"]["maximum"] for c in report["cuts"].values()) < 0.05, report["cuts"])
+print("Both doors cut:", [a["status"] for a in report["attempts"]])
 stray = dict(laid, lines=dict(Belt="Rib3.direct"))
 r = car("seams", put("stray.json", stray), "stray", "--blend", trial, "--trial", code=2)
 need("SEAM_OPEN_END" in r["codes"] and "Trial.blend" not in r["artifacts"], r)

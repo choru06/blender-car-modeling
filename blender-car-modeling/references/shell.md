@@ -63,4 +63,4 @@ On the analytic test body 678 quads stay within 1.1 mm median, 4.6 mm at the 95t
 {"line_approval":"approved/approval.json","master":"Body","lines":{"DoorL":["Door.Front.direct","Door.Sill.direct","Door.Rear.direct","Door.Top.direct"]},"witness":["Hood.Side.direct"]}
 ~~~
 
-It writes cut.json with shape_review pending. Confirm the body first, then follow [cutting](cutting.md). **Known limit:** on a full body a door line of several metres can graze a mesh edge and leave one or two slivers. cut then reports CORNER_NORMAL_DRIFT, WALL_NORMAL_BLEED or CUT_INTERSECTION and saves nothing. Try one opening at a time and another pitch_mm between 4 and 9 a few times. If it still fails, deliver the uncut body with the laid lines and say so. Never loosen the checks.
+It writes cut.json with shape_review pending. Confirm the body first, then follow [cutting](cutting.md). cut.json lists three spare sampling pitches. cut tries them in turn when a sliver is left, judges each with the same limits and records all attempts in the report. If all four fail, deliver the uncut body with the laid lines and say so. Never loosen the checks.

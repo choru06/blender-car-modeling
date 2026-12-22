@@ -5,6 +5,8 @@ import bpy
 import numpy as np
 from quality import check
 
+CLEAR = 0.2  # mm between a skin vertex and either wall of a cut
+
 
 def node(g, id, x, y, title=""):
     o = g.nodes.new(id)
@@ -228,6 +230,93 @@ def set_controls(ctrl, spec):
         )
 
 
+def clear_blade(skin, item, mm, ctrl, conform):
+    """Slide skin vertices off the two walls of one cut, along the skin.
+
+    A vertex a few microns from a wall turns into a sliver no cleanup can judge. Moving
+    it a fraction of a millimeter along the surface keeps the shape and removes the case.
+    """
+    key = item["id"]
+    g = graph(skin, "02 | Clear " + key, True)
+
+    def math_(op, a, b, title=""):
+        n = node(g, "ShaderNodeMath", 0, 0, title)
+        n.operation = op
+        for sock, v in zip(n.inputs, (a, b)):
+            if isinstance(v, bpy.types.NodeSocket):
+                feed(g, v, sock)
+            else:
+                sock.default_value = v
+        return n.outputs[0]
+
+    def vector(op, a, b):
+        n = node(g, "ShaderNodeVectorMath", 0, 0)
+        n.operation = op
+        feed(g, a, n.inputs[0])
+        feed(g, b, n.inputs["Scale" if op == "SCALE" else 1])
+        return n.outputs[0]
+
+    whole = node(g, "NodeGroupInput", 0, 0).outputs[0]
+    rail = node(g, "GeometryNodeGroup", 0, 0, "Blade path")
+    rail.node_tree = conform
+    feed(g, whole, rail.inputs["Skin"])
+    feed(g, info(g, bpy.context.scene.objects[item["rail"]], 0, 0), rail.inputs["Guide"])
+    rail.inputs["Axis"].default_value = item["out"]
+    rail.inputs["Units per mm"].default_value = 1 / mm
+    link(rail.inputs["Pitch mm"], "default_value", ctrl, "Pitch " + key)
+    link(rail.inputs["Depth mm"], "default_value", ctrl, "Depth " + key)
+    line = node(g, "GeometryNodeCurveToMesh", 0, 0)
+    feed(g, rail.outputs[0], line.inputs["Curve"])
+    near = node(g, "GeometryNodeProximity", 0, 0, "Distance to blade")
+    near.target_element = "EDGES"
+    feed(g, line.outputs[0], near.inputs[0])
+    half = node(g, "ShaderNodeValue", 0, 0, "Half gap")
+    link(half.outputs[0], "default_value", ctrl, "Gap " + key, 0.5 / mm)
+    roll = node(g, "ShaderNodeValue", 0, 0, "Roll")
+    link(roll.outputs[0], "default_value", ctrl, "Bevel", 1 / mm)
+    distance = near.outputs["Distance"]
+    inner = math_("SUBTRACT", half.outputs[0], CLEAR / mm, "Inside the gap")
+    outer = math_("ADD", math_("ADD", half.outputs[0], roll.outputs[0]), CLEAR / mm, "On the panel")
+    away = math_("GREATER_THAN", distance, math_("MULTIPLY", math_("ADD", inner, outer), 0.5))
+    goal = math_("ADD", inner, math_("MULTIPLY", away, math_("SUBTRACT", outer, inner)))
+    chosen = math_(
+        "MULTIPLY", math_("GREATER_THAN", distance, inner), math_("LESS_THAN", distance, outer)
+    )
+    here = node(g, "GeometryNodeInputPosition", 0, 0).outputs[0]
+    foot = near.outputs["Position"]
+    slid = vector(
+        "ADD", foot, vector("SCALE", vector("SUBTRACT", here, foot), math_("DIVIDE", goal, distance))
+    )
+    land = node(g, "GeometryNodeProximity", 0, 0, "Stay on the skin")
+    land.target_element = "FACES"
+    feed(g, whole, land.inputs[0])
+    feed(g, slid, land.inputs["Sample Position"])
+    move = node(g, "GeometryNodeSetPosition", 0, 0, "Clear the walls")
+    feed(g, whole, move.inputs["Geometry"])
+    feed(g, chosen, move.inputs["Selection"])
+    feed(g, land.outputs["Position"], move.inputs["Position"])
+    output(g, move.outputs[0], 0)
+    arrange(g)
+
+
+def arrange(g):
+    """Columns by dependency depth."""
+    depth = {}
+
+    def layer(n):
+        if n.name not in depth:
+            sources = [layer(k.from_node) for s in n.inputs for k in s.links]
+            depth[n.name] = 1 + max(sources, default=-1)
+        return depth[n.name]
+
+    columns = {}
+    for n in g.nodes:
+        columns.setdefault(layer(n), []).append(n)
+    for i, column in columns.items():
+        for j, n in enumerate(column):
+            n.location = (i * 220, -j * 230)
+
+
 def embedded(ob, master, item, mm, ctrl, group):
     rail = prepare_rail(item)
     key = item["id"]
@@ -277,8 +366,15 @@ def setup(spec, master, mm):
     ctrl.empty_display_type = "PLAIN_AXES"
     ctrl.empty_display_size = 85 / mm
     obj = blank(col, spec["output"])
+    use_profile = spec.get("method", "profile") == "profile"
+    # The blade path and the sheet must read the very same facets.
+    skin = blank(col, spec["output"] + " cut skin") if use_profile else master
+    if use_profile:
+        g = graph(skin, "01 | Master skin")
+        output(g, info(g, master, -250, 100), 70)
+        skin.hide_render = True
     g = graph(obj, "01 | Continuous outer skin")
-    output(g, info(g, master, -250, 100), 70)
+    output(g, info(g, skin, -250, 100), 70)
     s = obj.modifiers.new("02 | Sheet gauge", "SOLIDIFY")
     s.offset = -1.0
     s.use_even_offset = True
@@ -296,16 +392,19 @@ def setup(spec, master, mm):
         ),
         1 / mm,
     )
-    use_profile = spec.get("method", "profile") == "profile"
     if use_profile:
         from panel_library import library
 
-        tool = library()[-1]
+        shelf = library()
+        tool = shelf[-1]
         set_controls(ctrl, spec)
+        for item in spec["cuts"]:
+            prepare_rail(item)
+            clear_blade(skin, item, mm, ctrl, shelf[1])
     cutters = []
     for item in spec["cuts"]:
         if use_profile:
-            embedded(obj, master, item, mm, ctrl, tool)
+            embedded(obj, skin, item, mm, ctrl, tool)
             continue
         cut = curtain(col, ctrl, item, mm)
         cutters.append(cut)
@@ -353,18 +452,20 @@ def setup(spec, master, mm):
                 "Bevel profile",
             ),
         )
-        from panel_library import library
+    from panel_library import library
 
-        g = graph(obj, "06 | Restore skin normals", True)
-        n = node(g, "GeometryNodeGroup", 0, 270, "Master shading")
-        n.node_tree = library()[4]
-        feed(g, node(g, "NodeGroupInput", -400, 460).outputs[0], n.inputs["Panels"])
-        feed(g, info(g, master, -400, 100), n.inputs["Skin"])
-        output(g, n.outputs[0], 350)
+    g = graph(obj, "06 | Restore skin normals", True)
+    n = node(g, "GeometryNodeGroup", 0, 270, "Master shading")
+    n.node_tree = library()[4]
+    feed(g, node(g, "NodeGroupInput", -400, 460).outputs[0], n.inputs["Panels"])
+    feed(g, info(g, master, -400, 100), n.inputs["Skin"])
+    output(g, n.outputs[0], 350)
     bpy.context.view_layer.update()
     rig.assign([ctrl], "controls")
     rig.assign([obj], "panels")
     rig.assign([master], "master", hide=True)
+    if use_profile:
+        rig.assign([skin], "cutters", hide=True)
     if cutters:
         rig.assign(cutters, "cutters")
     guides = [scene.objects[i["rail"]] for i in spec["cuts"]]

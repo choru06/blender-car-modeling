@@ -17,9 +17,9 @@ Use Blender 5.3.1. Run library to generate a reusable .blend or use the bundled 
 | Asset | Function |
 | --- | --- |
 | Vehicle &#124; Lip profile | Generates the full-width wall section with adjustable rolled outer lips. |
-| Vehicle &#124; Conform rail | Samples in physical units, projects onto the master and uses the local normal to orient the tool. |
+| Vehicle &#124; Conform rail | Samples in physical units, projects onto the master and uses the local normal to orient the tool. Adds a station on each facet edge the guide crosses, never closer than a sixth of the pitch. |
 | Vehicle &#124; Parting tool | Produces the closed cutter and a projected center path. |
-| Vehicle &#124; Slice sheet | Applies the exact difference, micron-scale vertex cleanup and stabilizes the diagonals of steep wall n-gons on the derived output. |
+| Vehicle &#124; Slice sheet | Applies the exact difference, joins vertices closer than 0.07 mm (less on a small roll) and splits every n-gon the tool left. Intact quads stay as they were. |
 | Vehicle &#124; Restore skin normals | Transfers intact face-corner normals to the outside skin and separates side-wall shading. |
 | Vehicle &#124; Cut by object | One modifier with object inputs. The script connects controls and names each operation. |
 
@@ -29,9 +29,11 @@ The script removes display thickness from the guide in the trial only. The maste
 
 For strongly curved guides use finer spacing, and for straight cuts avoid oversampling collinear edges. Optional alternate_pitch_mm is a list like [{"door":4},{"door":6}]. It only changes sampling, never acceptance thresholds. Supplied pitch is never changed unless alternatives were specified. If a trial fails, do not disable overlap protection. Inspect lip profile, crossing cuts, minimum edge length and the master under different views. The optional method "native" uses external cutter objects and a weighted native Bevel. It is sensitive to tiny Boolean edges and gets the same final inspection.
 
+The profile method first prepares a hidden "<output> cut skin": the master, with any vertex that lies within 0.2 mm of a gap wall slid along the surface until it is clear. Sheet and tool both read that skin, and the master itself is never edited. It stays live, so a moved guide clears its own path again. Do not delete it.
+
 ## Keep the reflected image stable at edges
 
-Check both polygon_edges and edges (tessellation). A valid mesh can still produce overlapping display triangles if a cut-wall n-gon and the inside surface choose the same internal diagonal. The wall stage uses the local skin normal to restrict Beauty triangulation to steep return faces with five or more corners. It leaves the master cage intact. CUT_TRIANGULATION, CUT_NONMANIFOLD and CUT_INTERSECTION are distinct failures. Do not ignore any of them. Recheck all seams on a multi-cut output after editing any of its controls.
+Check both polygon_edges and edges (tessellation). A valid mesh can still produce overlapping display triangles if a cut-wall n-gon and the inside surface choose the same internal diagonal. Several corners almost on one straight lip can also span a needle triangle whose direction means nothing. The last stage of the cut therefore runs Beauty triangulation on every face with five or more corners. It leaves the master cage intact. CUT_TRIANGULATION, CUT_NONMANIFOLD and CUT_INTERSECTION are distinct failures. Do not ignore any of them. Recheck all seams on a multi-cut output after editing any of its controls.
 
 Before copying normals use flow_checks with [shading.json](shading.json) or the automatic master_flow stage of cut. Check both saved editing and final tessellation densities. A local least-squares quadratic predicts each point independently of its own location as a sample. The sampled neighborhood is selected by connected edge rings, so a nearby door on the other side of the gap is excluded. The perimeter, its first inner row and the field are reported separately. The default review budgets are 0.30 mm signed sag, 1 degree normal deviation and two neighborhoods of 3 and 5 rings. Set flow on the cut spec to define part-specific limits before testing.
 

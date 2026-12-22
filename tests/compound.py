@@ -70,7 +70,7 @@ if data["status"] == "PASS":
     wall = next(
         n
         for n in bpy.data.node_groups["Vehicle | Slice sheet"].nodes
-        if n.label == "Stabilize wall diagonals"
+        if n.label == "Stabilize cut faces"
     )
     wall.mute = True
     bpy.context.view_layer.update()
