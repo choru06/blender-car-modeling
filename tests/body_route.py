@@ -94,6 +94,21 @@ box = lambda t: np.sign(t) * np.abs(t) ** 0.35
 door = body(0.52 + 0.085 * box(np.cos(loop)), 0.72 + 0.19 * box(np.sin(loop)))
 paths.append(dict(id="DoorLoop", family="doors", type="shut", marks_mm=door.tolist(), side="paired", mirror=True,
                   closed=True, max_cv=60, source="Analytic body"))  # fmt: skip
+# A whole set of shut lines that share gaps: two doors per side on one pillar, hood, deck, bumper corners.
+bow = np.linspace(-np.pi / 2, np.pi / 2, 21)
+soft = lambda t, k: np.sign(t) * np.abs(t) ** k
+for name, family, pts in (
+    ("HoodCut", "hood", body(0.175 + 0.115 * soft(np.sin(bow), 0.4), 0.5 * soft(np.cos(bow), 0.4))),
+    ("DeckCut", "deck", body(0.885 + 0.075 * soft(np.sin(bow), 0.4), 0.4 * soft(np.cos(bow), 0.4))),
+    ("Pillar", "doors", body(np.linspace(0.535, 0.525, 13), np.linspace(0.525, 0.905, 13))),
+    ("Corner", "front_bumper", body(np.linspace(0.133, 0.002, 13), np.linspace(0.8, 0.76, 13))),
+):
+    if name in ("HoodCut", "DeckCut"):
+        pts[[0, -1], 1] = 0
+    line(name, family, "shut", pts)
+outline = body(0.53 + 0.165 * soft(np.cos(loop), 0.3), 0.72 + 0.19 * soft(np.sin(loop), 1))
+paths.append(dict(id="Doors", family="doors", type="shut", marks_mm=outline.tolist(), side="paired", mirror=True,
+                  closed=True, max_cv=60, source="Analytic body"))  # fmt: skip
 held_out = ["HoodSide", "Lamp", "DoorCut", "TailLamp", "DeckSide", "ScreenSide", "RearGlassSide"]
 
 U, V = np.meshgrid(np.linspace(0, 1, 2400), np.linspace(0, 1, 1100))
@@ -206,7 +221,7 @@ need(cut["shape_review"] == "pending" and cut["expected_islands"] == 3, cut)
 cut["line_approval"] = "approved/approval.json"
 r = car("cut", put("early.json", cut), "early", "--blend", work / "seams/Trial.blend", "--trial", code=2)
 need("MASTER_SHAPE_UNCONFIRMED" in r["codes"], r)
-need(len(cut["alternate_pitch_mm"]) == 3 and set(cut["alternate_pitch_mm"][0]) == {"DoorL", "DoorR"}, cut)
+need(len(cut["alternate_pitch_mm"]) == 5 and set(cut["alternate_pitch_mm"][0]) == {"DoorL", "DoorR"}, cut)
 cut.update(shape_review="approved")
 r = car("cut", put("cut.json", cut), "cut", "--blend", work / "seams/Trial.blend", "--trial", code=0)
 report = json.loads((work / "cut/report.json").read_text(encoding="utf8"))
@@ -214,6 +229,26 @@ report = json.loads((work / "cut/report.json").read_text(encoding="utf8"))
 need(r["status"] == "PASS" and "Trial.blend" in r["artifacts"] and report["islands_after"] == 3, r)
 need(max(c["gap_error_mm"]["maximum"] for c in report["cuts"].values()) < 0.05, report["cuts"])
 print("Both doors cut:", [a["status"] for a in report["attempts"]])
+# Panels that share a gap. The pillar line ends on the door outline, hood and deck wrap over the body.
+both = lambda n: {n + "L": n + ".direct", n + "R": n + ".opposite"}
+whole = dict(laid, lines=dict(**both("Doors"), **both("Pillar"), **both("Corner"),
+                              Hood=["HoodCut.direct", "HoodCut.opposite"], Deck=["DeckCut.direct", "DeckCut.opposite"]))  # fmt: skip
+car("seams", put("whole.json", whole), "whole", "--blend", trial, "--trial", code=0)
+cut = json.loads((work / "whole/cut.json").read_text(encoding="utf8"))
+need(cut["expected_islands"] == 9, cut["expected_islands"])
+need({c["id"]: c["joins"] for c in cut["cuts"]}["PillarL"] == ["DoorsL", "DoorsL"], cut["cuts"])
+cut.update(shape_review="approved")
+r = car("cut", put("panels.json", cut), "panels", "--blend", work / "whole/Trial.blend", "--trial", code=0)
+report = json.loads((work / "panels/report.json").read_text(encoding="utf8"))
+need(r["status"] == "PASS" and report["islands_after"] == 9, r)
+need(max(c["gap_error_mm"]["maximum"] for c in report["cuts"].values()) < 0.05, report["cuts"])
+need(report["cuts"]["PillarL"]["joint_samples"] > 1, report["cuts"]["PillarL"])
+print("Nine panels cut:", [a["status"] for a in report["attempts"]])
+# The same pillar 23 mm short of the outline must be named, not guessed.
+short = copy.deepcopy(whole)
+short["join_mm"] = 0.5
+r = car("seams", put("short.json", short), "short", "--blend", trial, "--trial", code=2)
+need("SEAM_OPEN_END" in r["codes"] and "Trial.blend" not in r["artifacts"], r)
 stray = dict(laid, lines=dict(Belt="Rib3.direct"))
 r = car("seams", put("stray.json", stray), "stray", "--blend", trial, "--trial", code=2)
 need("SEAM_OPEN_END" in r["codes"] and "Trial.blend" not in r["artifacts"], r)

@@ -5,7 +5,7 @@ import bpy
 import numpy as np
 from quality import check
 
-CLEAR = 0.2  # mm between a skin vertex and either wall of a cut
+CLEAR = 0.1  # mm between a skin vertex and either edge line of a cut
 
 
 def node(g, id, x, y, title=""):
@@ -261,10 +261,15 @@ def clear_blade(skin, item, mm, ctrl, conform):
     rail.node_tree = conform
     feed(g, whole, rail.inputs["Skin"])
     feed(g, info(g, bpy.context.scene.objects[item["rail"]], 0, 0), rail.inputs["Guide"])
-    rail.inputs["Axis"].default_value = item["out"]
+    follow = item["out"] == "skin"
+    rail.inputs["Follow skin"].default_value = follow
+    if not follow:
+        rail.inputs["Axis"].default_value = item["out"]
     rail.inputs["Units per mm"].default_value = 1 / mm
     link(rail.inputs["Pitch mm"], "default_value", ctrl, "Pitch " + key)
     link(rail.inputs["Depth mm"], "default_value", ctrl, "Depth " + key)
+    link(rail.inputs["Gap mm"], "default_value", ctrl, "Gap " + key)
+    link(rail.inputs["Bevel mm"], "default_value", ctrl, "Bevel")
     line = node(g, "GeometryNodeCurveToMesh", 0, 0)
     feed(g, rail.outputs[0], line.inputs["Curve"])
     near = node(g, "GeometryNodeProximity", 0, 0, "Distance to blade")
@@ -275,13 +280,24 @@ def clear_blade(skin, item, mm, ctrl, conform):
     roll = node(g, "ShaderNodeValue", 0, 0, "Roll")
     link(roll.outputs[0], "default_value", ctrl, "Bevel", 1 / mm)
     distance = near.outputs["Distance"]
-    inner = math_("SUBTRACT", half.outputs[0], CLEAR / mm, "Inside the gap")
-    outer = math_("ADD", math_("ADD", half.outputs[0], roll.outputs[0]), CLEAR / mm, "On the panel")
-    away = math_("GREATER_THAN", distance, math_("MULTIPLY", math_("ADD", inner, outer), 0.5))
-    goal = math_("ADD", inner, math_("MULTIPLY", away, math_("SUBTRACT", outer, inner)))
-    chosen = math_(
-        "MULTIPLY", math_("GREATER_THAN", distance, inner), math_("LESS_THAN", distance, outer)
+    # Two lines matter: the wall itself, and where its roll meets the skin.
+    top = math_("ADD", half.outputs[0], roll.outputs[0], "Roll meets skin")
+    far = math_("GREATER_THAN", distance, math_("MULTIPLY", math_("ADD", half.outputs[0], top), 0.5))
+    line_at = math_("ADD", half.outputs[0], math_("MULTIPLY", far, roll.outputs[0]))
+    off = math_("SUBTRACT", distance, line_at)
+    chosen = math_("LESS_THAN", math_("ABSOLUTE", off, 0), CLEAR / mm, "Too close")
+    # Step to the nearer side. With a tiny roll there is no room between the lines, so step out.
+    tight = math_("LESS_THAN", roll.outputs[0], 2 * CLEAR / mm)
+    outside = math_("MULTIPLY_ADD", far, 2)
+    outside.node.inputs[2].default_value = -1
+    nearer = math_("MULTIPLY_ADD", math_("GREATER_THAN", off, 0), 2)
+    nearer.node.inputs[2].default_value = -1
+    way = math_(
+        "ADD",
+        math_("MULTIPLY", tight, outside),
+        math_("MULTIPLY", math_("SUBTRACT", 1, tight), nearer),
     )
+    goal = math_("ADD", line_at, math_("MULTIPLY", way, CLEAR / mm))
     here = node(g, "GeometryNodeInputPosition", 0, 0).outputs[0]
     foot = near.outputs["Position"]
     slid = vector(
@@ -291,8 +307,16 @@ def clear_blade(skin, item, mm, ctrl, conform):
     land.target_element = "FACES"
     feed(g, whole, land.inputs[0])
     feed(g, slid, land.inputs["Sample Position"])
+    # A slightly twisted quad has two readings. Fix the master's own diagonal around the cut,
+    # so the parts left and right of it keep exactly the skin they had.
+    area = node(g, "GeometryNodeInputMeshFaceArea", 0, 0).outputs[0]
+    beside = math_("LESS_THAN", distance, math_("MULTIPLY", math_("SQRT", area, 0), 2.0), "Beside the cut")
+    split = node(g, "GeometryNodeTriangulate", 0, 0, "Keep the diagonal")
+    split.inputs["Quad Method"].default_value = "Fixed"
+    feed(g, whole, split.inputs["Mesh"])
+    feed(g, beside, split.inputs["Selection"])
     move = node(g, "GeometryNodeSetPosition", 0, 0, "Clear the walls")
-    feed(g, whole, move.inputs["Geometry"])
+    feed(g, split.outputs["Mesh"], move.inputs["Geometry"])
     feed(g, chosen, move.inputs["Selection"])
     feed(g, land.outputs["Position"], move.inputs["Position"])
     output(g, move.outputs[0], 0)
@@ -330,7 +354,9 @@ def embedded(ob, master, item, mm, ctrl, group):
     props = mod.properties.inputs
     props[fields["Master"]]["value"] = master
     props[fields["Rail"]]["value"] = rail
-    props[fields["Axis"]]["value"][:] = list(item["out"])
+    props[fields["Follow skin"]]["value"] = item["out"] == "skin"
+    if item["out"] != "skin":
+        props[fields["Axis"]]["value"][:] = list(item["out"])
     props[fields["Units per mm"]]["value"] = float(1.0 / mm)
     for name, prop in [
         ("Gap mm", "Gap " + key),
@@ -460,6 +486,10 @@ def setup(spec, master, mm):
     feed(g, node(g, "NodeGroupInput", -400, 460).outputs[0], n.inputs["Panels"])
     feed(g, info(g, master, -400, 100), n.inputs["Skin"])
     output(g, n.outputs[0], 350)
+    # Build and file the stack asleep. Every scene update would otherwise cut the whole body again.
+    asleep = [m for o in (obj, skin) if o is not master for m in o.modifiers]
+    for m in asleep:
+        m.show_viewport = False
     bpy.context.view_layer.update()
     rig.assign([ctrl], "controls")
     rig.assign([obj], "panels")
@@ -480,5 +510,7 @@ def setup(spec, master, mm):
     bpy.ops.object.select_all(action="DESELECT")
     obj.select_set(True)
     bpy.context.view_layer.objects.active = obj
+    for m in asleep:
+        m.show_viewport = True
     bpy.context.view_layer.update()
     return obj, ctrl

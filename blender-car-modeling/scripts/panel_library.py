@@ -17,8 +17,8 @@ NAMES = [
     "Vehicle | Cut by object",
 ]
 FAMILY = "Automotive panel tools "
-SOURCE = FAMILY + "2.5"
-LOOK = 0.03  # mm between looks for a facet edge, inside the weld so the station joins it
+SOURCE = FAMILY + "2.6"
+LOOK = 0.05  # mm between looks for a facet edge, inside the weld so the station joins it
 WELD = 0.07  # mm; joins a station and the skin edge it lands beside
 SIZES = [
     (
@@ -59,6 +59,14 @@ PATH = [
         "Outward in the tool object coordinates",
     ),
     ("Pitch mm", "FLOAT", 3.0, 0.25, 40.0, "Guide sampling interval in millimeters"),
+    (
+        "Follow skin",
+        "BOOL",
+        False,
+        None,
+        None,
+        "Use the local outward direction of the skin instead of Axis, for a guide that wraps around",
+    ),
 ]
 KINDS = {
     "FLOAT": "NodeSocketFloat",
@@ -186,7 +194,7 @@ def lip_profile():
     G.output.location = (2310, 500)
     op = G.calc
     seg = G.inp("Segments")
-    half_count = op("ADD", seg, 3, -11, "Samples on one side")
+    half_count = op("ADD", seg, 4, -11, "Samples on one side")
     total = op("MULTIPLY", half_count, 2, -10, "Total samples")
     line = G.node("GeometryNodeMeshLine", -1740, 600, "Parametric section")
     G.wire(total, line.inputs["Count"])
@@ -211,11 +219,16 @@ def lip_profile():
     radius = G.inp("Bevel mm")
     wall = op("MULTIPLY", G.inp("Gap mm"), 0.5, 2, "Half gap")
     abs_x = op("ADD", wall, op("MULTIPLY", x, radius, 3), 4)
+    # Past the top of the roll the tool leans on outward instead of standing up. Skin that lies
+    # a few microns higher between two stations then meets the same slope, not a vertical step.
+    over = op("GREATER_THAN", local, op("ADD", seg, 1.5, 0), 2)
+    flare = op("MULTIPLY", op("MULTIPLY", radius, 0.25, 2), over, 3, "Lean outward")
+    abs_x = op("ADD", abs_x, flare, 5)
     xx = op("MULTIPLY", abs_x, sign, 5)
-    z = op("MULTIPLY", y, radius, 4)
+    z = op("ADD", op("MULTIPLY", y, radius, 4), op("MULTIPLY", flare, 0.2, 4), 5)
     depth = op("MULTIPLY", G.inp("Depth mm"), 0.5, 1)
     bottom = op("LESS_THAN", local, 0.5, 1)
-    top = op("GREATER_THAN", local, op("ADD", seg, 1.5, 0), 2)
+    top = op("GREATER_THAN", local, op("ADD", seg, 2.5, 0), 2)
     cap = op("SUBTRACT", top, bottom, 3)
     zz = op(
         "ADD",
@@ -242,13 +255,24 @@ def lip_profile():
 def conform():
     G = Graph(
         NAMES[1],
-        [("Skin", "GEO"), ("Guide", "GEO"), *PATH, *SIZES[-2:]],
+        [("Skin", "GEO"), ("Guide", "GEO"), *PATH, *SIZES[:2], *SIZES[-2:]],
         [("Path", "GEO")],
         "Project a 3D guide along a local outward axis onto the evaluated master sheet. Preserve overrun at open ends.",
     )
     G.input.location = (-1710, 460)
     G.output.location = (1260, 330)
-    n = G.vec("NORMALIZE", G.inp("Axis"), None, -1400, -260, "Outward")
+    fixed = G.vec("NORMALIZE", G.inp("Axis"), None, -1400, -260, "Outward")
+    local = G.node("GeometryNodeSampleNearestSurface", -1400, -560, "Outward here")
+    local.data_type = "FLOAT_VECTOR"
+    G.wire(G.inp("Skin"), local.inputs["Mesh"])
+    face = G.node("GeometryNodeInputNormal", -1600, -560).outputs["Normal"]
+    G.wire(face, local.inputs["Value"])
+    n = G.node("GeometryNodeSwitch", -1200, -400, "Fixed or local axis")
+    n.input_type = "VECTOR"
+    G.wire(G.inp("Follow skin"), n.inputs["Switch"])
+    G.wire(fixed, n.inputs["False"])
+    G.wire(local.outputs["Value"], n.inputs["True"])
+    n = G.vec("NORMALIZE", n.outputs[0], None, -1000, -400)
     pitch = G.calc("MULTIPLY", G.inp("Pitch mm"), G.inp("Units per mm"), -6)
     reach = G.calc("MULTIPLY", G.inp("Depth mm"), G.inp("Units per mm"), -6)
     half = G.calc("MULTIPLY", reach, 0.5, -5)
@@ -370,6 +394,42 @@ def conform():
     G.wire(ray.outputs["Hit Normal"], axis.inputs["True"])
     normal = G.vec("CROSS_PRODUCT", axis.outputs[0], tangent, 375, -100, "Transverse")
     normal = G.vec("NORMALIZE", normal, None, 580, -100)
+    # Beside a facet edge that runs along the cut, one normal fits only one bank. Rest the
+    # tool on both lips instead, so the two rolls get the same height.
+    wide = G.calc("ADD", G.calc("MULTIPLY", G.inp("Gap mm"), 0.5, 5), G.inp("Bevel mm"), 6)
+    wide = G.calc("MULTIPLY", wide, G.inp("Units per mm"), 7, "Lip to center")
+
+    def bank(sign, y):
+        reach_out = G.vec("SCALE", normal, G.calc("MULTIPLY", wide, sign, 8), 780, y)
+        lifted = G.vec("ADD", G.vec("ADD", pos, reach_out, 980, y), G.vec("SCALE", n, half, 980, y - 200), 1180, y)
+        probe = G.node("GeometryNodeRaycast", 1380, y, "Lip")
+        G.wire(G.inp("Skin"), probe.inputs["Target Geometry"])
+        G.wire(lifted, probe.inputs["Source Position"])
+        G.wire(G.vec("SCALE", n, -1.0, 1180, y - 200), probe.inputs["Ray Direction"])
+        G.wire(reach, probe.inputs["Ray Length"])
+        return probe
+
+    one, two = bank(1.0, -500), bank(-1.0, -1000)
+    seated = G.calc("MULTIPLY", one.outputs["Is Hit"], two.outputs["Is Hit"], 9, "Both lips on the sheet")
+    chord = G.vec("SUBTRACT", one.outputs["Hit Position"], two.outputs["Hit Position"], 1600, -500)
+    middle = G.vec("ADD", one.outputs["Hit Position"], two.outputs["Hit Position"], 1600, -700)
+    middle = G.vec("SCALE", middle, 0.5, 1800, -700)
+    across = G.node("GeometryNodeSwitch", 1800, -400, "Rest on both lips")
+    across.input_type = "VECTOR"
+    G.wire(seated, across.inputs["Switch"])
+    G.wire(normal, across.inputs["False"])
+    G.wire(G.vec("NORMALIZE", chord, None, 1800, -550), across.inputs["True"])
+    # Both fields belong to the path before it moves.
+    store = G.node("GeometryNodeCaptureAttribute", 2000, -200, "Remember the banks")
+    store.domain = "POINT"
+    store.capture_items.new("VECTOR", "Across")
+    G.wire(thin, store.inputs["Geometry"])
+    G.wire(across.outputs[0], store.inputs["Across"])
+    seat = G.node("GeometryNodeSetPosition", 2200, 200, "Seat the tool")
+    G.wire(store.outputs["Geometry"], seat.inputs["Geometry"])
+    G.wire(seated, seat.inputs["Selection"])
+    G.wire(middle, seat.inputs["Position"])
+    thin, normal = seat.outputs[0], store.outputs["Across"]
     frame = G.node("GeometryNodeSetCurveNormal", 650, 450, "Stable frame")
     frame.inputs["Mode"].default_value = "Free"
     G.wire(thin, frame.inputs["Curve"])
@@ -486,6 +546,108 @@ def restore_normals():
     return G.asset()
 
 
+def straighten(G, mesh, x):
+    """Pull every corner with just two edges onto its nearer neighbor and join them."""
+
+    def at(value, index, domain, kind, y):
+        n = G.node("GeometryNodeFieldAtIndex", x, y)
+        n.data_type = kind
+        n.domain = domain
+        G.wire(value, n.inputs["Value"])
+        G.wire(index, n.inputs["Index"])
+        return n.outputs[0]
+
+    ends = G.node("GeometryNodeInputMeshEdgeVertices", x, -1200)
+    length = G.vec("DISTANCE", ends.outputs["Position 1"], ends.outputs["Position 2"], x, -1350)
+    length = length.node.outputs["Value"]
+    pick = G.node("GeometryNodeEdgesOfVertex", x, -1500, "Shorter arm")
+    G.wire(length, pick.inputs["Weights"])
+    edge = pick.outputs["Edge Index"]
+    index = G.node("GeometryNodeInputIndex", x, -1650).outputs[0]
+    first = at(ends.outputs["Vertex Index 1"], edge, "EDGE", "INT", -1800)
+    second = at(ends.outputs["Vertex Index 2"], edge, "EDGE", "INT", -1950)
+    other = G.calc("SUBTRACT", G.calc("ADD", first, second, 7), index, 8, "Other end")
+    count = G.node("GeometryNodeInputMeshVertexNeighbors", x, -2100).outputs["Vertex Count"]
+    idle = G.calc("LESS_THAN", count, 2.5, 7)
+    # Of two idle corners side by side only one moves, or they would trade places.
+    busy = G.calc("GREATER_THAN", at(count, other, "POINT", "INT", -2250), 2.5, 9)
+    turn = G.calc("MAXIMUM", busy, G.calc("LESS_THAN", index, other, 9), 10)
+    here = G.node("GeometryNodeInputPosition", x, -2400).outputs[0]
+    pull = G.node("GeometryNodeSetPosition", x, 375, "Drop idle corners")
+    G.wire(mesh, pull.inputs["Geometry"])
+    G.wire(G.calc("MULTIPLY", idle, turn, 11), pull.inputs["Selection"])
+    G.wire(at(here, other, "POINT", "FLOAT_VECTOR", -2550), pull.inputs["Position"])
+    join = G.node("GeometryNodeMergeByDistance", x + 200, 375, "Join them")
+    G.wire(pull.outputs[0], join.inputs["Geometry"])
+    G.wire(G.calc("MULTIPLY", G.inp("Units per mm"), 0.0005, 6), join.inputs["Distance"])
+    return join.outputs[0]
+
+
+def fan(G, mesh, chosen):
+    """Split faces around their own middle. Triangulation refuses to flip an exact straight line
+    of corners; a fan gives every one of them its own full triangle."""
+    middle = G.node("GeometryNodeCaptureAttribute", 1100, 800, "Middle of the face")
+    middle.domain = "FACE"
+    middle.capture_items.new("VECTOR", "Middle")
+    G.wire(mesh, middle.inputs["Geometry"])
+    G.wire(G.node("GeometryNodeInputPosition", 900, 800).outputs[0], middle.inputs["Middle"])
+    lift = G.node("GeometryNodeExtrudeMesh", 1300, 800, "Stabilize cut faces")
+    lift.mode = "FACES"
+    G.wire(middle.outputs["Geometry"], lift.inputs["Mesh"])
+    G.wire(chosen, lift.inputs["Selection"])
+    lift.inputs["Offset Scale"].default_value = 0.0
+    lift.inputs["Individual"].default_value = True
+    pull = G.node("GeometryNodeSetPosition", 1500, 800, "To the middle")
+    G.wire(lift.outputs["Mesh"], pull.inputs["Geometry"])
+    G.wire(lift.outputs["Top"], pull.inputs["Selection"])
+    G.wire(middle.outputs["Middle"], pull.inputs["Position"])
+    join = G.node("GeometryNodeMergeByDistance", 1700, 800, "Close the fan")
+    G.wire(pull.outputs[0], join.inputs["Geometry"])
+    G.wire(lift.outputs["Top"], join.inputs["Selection"])
+    G.wire(G.calc("MULTIPLY", G.inp("Units per mm"), 0.0005, 8), join.inputs["Distance"])
+    return join.outputs[0]
+
+
+def hollow(G):
+    """Faces with a corner that bends inward by more than half a micron."""
+    index = G.node("GeometryNodeInputIndex", 300, -900).outputs[0]
+    spot = G.node("GeometryNodeInputPosition", 300, -1000).outputs[0]
+    place = []
+    for step in (-1, 1):
+        beside = G.node("GeometryNodeOffsetCornerInFace", 500, -900 - 150 * step)
+        G.wire(index, beside.inputs["Corner Index"])
+        beside.inputs["Offset"].default_value = step
+        there = G.node("GeometryNodeFieldAtIndex", 700, -900 - 150 * step)
+        there.data_type = "FLOAT_VECTOR"
+        there.domain = "CORNER"
+        G.wire(spot, there.inputs["Value"])
+        G.wire(beside.outputs[0], there.inputs["Index"])
+        place.append(there.outputs[0])
+    normal = G.node("GeometryNodeFieldOnDomain", 700, -1300, "Face direction")
+    normal.data_type = "FLOAT_VECTOR"
+    normal.domain = "FACE"
+    G.wire(G.node("GeometryNodeInputNormal", 500, -1300).outputs["Normal"], normal.inputs["Value"])
+    turn = G.vec(
+        "CROSS_PRODUCT",
+        G.vec("SUBTRACT", spot, place[0], 900, -800),
+        G.vec("SUBTRACT", place[1], spot, 900, -1000),
+        1100,
+        -900,
+    )
+    span = G.vec("DISTANCE", place[1], place[0], 900, -1200).node.outputs["Value"]
+    side = G.vec("DOT_PRODUCT", turn, normal.outputs[0], 1300, -900).node.outputs["Value"]
+    depth = G.calc("DIVIDE", side, G.calc("MULTIPLY", span, G.inp("Units per mm"), 6), 7, "Bend in mm")
+    corner = G.node("GeometryNodeFieldOnDomain", 1500, -900, "Bends inward")
+    corner.data_type = "FLOAT"
+    corner.domain = "CORNER"
+    G.wire(G.calc("LESS_THAN", depth, -0.0005, 8), corner.inputs["Value"])
+    face = G.node("GeometryNodeFieldOnDomain", 1700, -900)
+    face.data_type = "FLOAT"
+    face.domain = "FACE"
+    G.wire(corner.outputs[0], face.inputs["Value"])
+    return G.calc("GREATER_THAN", face.outputs[0], 0.0001, 8, "Hollow")
+
+
 def slice_sheet(tool, normal_group):
     G = Graph(
         NAMES[3],
@@ -508,21 +670,38 @@ def slice_sheet(tool, normal_group):
     dist = G.calc("MULTIPLY", G.inp("Units per mm"), dist, 1)
     G.wire(boolean.outputs[0], weld.inputs["Geometry"])
     G.wire(dist, weld.inputs["Distance"])
+    # Corners that carry no shape: two edges, one straight line. They are what needles are made of,
+    # and two faces that share both edges may be split along one and the same diagonal.
+    welded = weld.outputs[0]
+    for turn in range(2):
+        welded = straighten(G, welded, 470 + 900 * turn)
     # The boolean leaves n-gons wherever the tool crosses a face, with several corners
     # almost on one straight lip. Blender may span those corners with a needle whose
     # direction is meaningless, or run two faces through one interior diagonal.
-    # Resolve every n-gon here. Intact quads stay untouched.
+    # Resolve every n-gon here with a fan. Intact quads stay untouched.
     neighbors = G.node("GeometryNodeInputMeshFaceNeighbors", 320, 10, "Face corners")
     ngon = G.node("ShaderNodeMath", 525, 10, "N-gons only")
     ngon.operation = "GREATER_THAN"
     ngon.inputs[1].default_value = 4.5
     G.wire(neighbors.outputs["Vertex Count"], ngon.inputs[0])
-    walls = G.node("GeometryNodeTriangulate", 925, 385, "Stabilize cut faces")
-    walls.inputs["N-gon Method"].default_value = "Beauty"
-    G.wire(weld.outputs[0], walls.inputs["Mesh"])
-    G.wire(ngon.outputs[0], walls.inputs["Selection"])
+    # A quad along the tool can hide the same needle: three corners in one line.
+    touched = G.node("GeometryNodeFieldOnDomain", 110, -560, "Cut by the tool")
+    touched.data_type = "FLOAT"
+    touched.domain = "EDGE"
+    G.wire(boolean.outputs["Intersecting Edges"], touched.inputs["Value"])
+    quad = G.calc("GREATER_THAN", neighbors.outputs["Vertex Count"], 3.5, 3)
+    quad = G.calc("MULTIPLY", quad, G.calc("GREATER_THAN", touched.outputs[0], 0.0001, 3), 4)
+    chosen = G.calc("MAXIMUM", quad, ngon.outputs[0], 6, "Faces to split")
+    # The middle of a face that bends inward may lie outside it. Those keep plain triangles.
+    dent = hollow(G)
+    plain = G.node("GeometryNodeTriangulate", 925, 385, "Split hollow faces")
+    plain.inputs["N-gon Method"].default_value = "Beauty"
+    plain.inputs["Quad Method"].default_value = "Beauty"
+    G.wire(welded, plain.inputs["Mesh"])
+    G.wire(G.calc("MULTIPLY", chosen, dent, 9), plain.inputs["Selection"])
+    walls = fan(G, plain.outputs[0], chosen)
     restore = G.sub(normal_group, 1190, 390, "Isolate side walls")
-    G.wire(walls.outputs[0], restore.inputs["Panels"])
+    G.wire(walls, restore.inputs["Panels"])
     G.done("Panels", restore.outputs[0])
     G.done("Cutter", cutter.outputs[0])
     G.done("Path", cutter.outputs[1])

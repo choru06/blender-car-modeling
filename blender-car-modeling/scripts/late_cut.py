@@ -13,7 +13,7 @@ from mathutils import Vector
 from quality import check, read, write, result, flag, valid_name, summary
 from panel_audit import Panel, unit, topology
 from qa_native import coords
-from curve_math import bezier_samples, by_length
+from curve_math import bezier_samples, by_length, closest
 from cut_nodes import setup
 
 
@@ -58,6 +58,23 @@ def sample_curve(item, mm):
     )
     check(1 <= item.get("pitch_mm", 4) <= 25, "Select a cutter pitch in [1,25] mm")
     return by_length(path, int(item.get("samples", 81))), cycle
+
+
+def outward(panel, item, points):
+    """Cutting direction at every sample: one fixed axis, or the skin's own."""
+    if item["out"] == "skin":
+        return np.array([unit(np.array(panel.tree.find_nearest(Vector(q))[1])) for q in points])
+    return np.repeat(unit(np.array(item["out"], float))[None], len(points), 0)
+
+
+def joint_zone(item, width, bevel, others, mm):
+    """Samples of this cut that lie inside the opening of another one."""
+    path, _ = sample_curve(item, mm)
+    inside = np.zeros(len(path), bool)
+    for other, gap in others:
+        line = sample_curve(dict(other, samples=401), mm)[0]
+        inside |= closest(line, path)[0] < (gap + width) / 2 + 2.5 * bevel + 3
+    return inside
 
 
 def plan_pitch(spec, mm):
@@ -173,7 +190,8 @@ def preflight(spec):
         key = valid_name(item["id"])
         pts, cycle = sample_curve(item, mm)
         check(11 <= len(pts) <= 401, "Use 11..401 stations")
-        direction = unit(np.array(item["out"], float))
+        check(item["out"] != "skin" or spec.get("method", "profile") == "profile", "Only the profile method follows the skin")
+        direction = outward(panel, item, pts)
         reach = item.get("depth_mm", 55) / 2
         if reach < spec["thickness_mm"] * 1.2:
             flag(
@@ -184,9 +202,9 @@ def preflight(spec):
             )
         hit = []
         for i, q in enumerate(pts):
-            v = panel.ray(q, direction, reach)
+            v = panel.ray(q, direction[i], reach)
             if v is not None:
-                hit.append((i, v[0], np.linalg.norm(v[0] - q), v[1] @ direction))
+                hit.append((i, v[0], np.linalg.norm(v[0] - q), v[1] @ direction[i]))
         report["rails"][key] = dict(covered=len(hit), total=len(pts), closed=cycle)
         if len(hit) < len(pts) * 0.60:
             flag(
@@ -205,11 +223,18 @@ def preflight(spec):
                 key,
                 "The cutter loses the master between stations.",
             )
-        if (
-            not cycle
-            and (hit[0][0] == 0 or hit[-1][0] == len(pts) - 1)
-            and not item.get("partial", False)
-        ):
+        # An end may stop in the middle of another opening, and nowhere else inside the sheet.
+        rest = [
+            sample_curve(dict(o, samples=401), mm)[0]
+            for o in spec["cuts"]
+            if o["id"] in item.get("joins", [])
+        ]
+        loose = [
+            end
+            for end, h in ((0, hit[0][0] == 0), (-1, hit[-1][0] == len(pts) - 1))
+            if h and not any(closest(line, pts[end][None])[0].min() < 1.0 for line in rest)
+        ]
+        if not cycle and loose and not item.get("partial", False):
             flag(
                 issues,
                 "SHORT_CUT",
@@ -242,22 +267,33 @@ def preflight(spec):
     return report, panel
 
 
-def inspect_gap(before, after, item, mm, width, thickness, bevel, issues):
+def inspect_gap(before, after, item, mm, width, thickness, bevel, issues, others=()):
     path, closed = sample_curve(item, mm)
-    d = unit(np.array(item["out"], float))
+    axis = outward(before, item, path)
+    shared = joint_zone(item, width, bevel, others, mm)
     reach = item.get("depth_mm", 55) / 2
     rows = []
     miss = []
+    joints = 0
     for i, q in enumerate(path):
         tangent = unit(path[min(i + 1, len(path) - 1)] - path[max(0, i - 1)])
-        hit = before.ray(q, d, reach)
+        hit = before.ray(q, axis[i], reach)
         if hit is None:
             continue
         p, n = hit
+        if shared[i]:
+            # Two openings meet here. There are no two parallel walls to measure, but it must be open.
+            joints += 1
+            if after.ray(p, n, thickness * 1.4) is not None:
+                miss.append(i)
+            continue
         u = unit(np.cross(n, tangent))
         center = p - n * (thickness * 0.5)
         hits = []
         lips = []
+        # Right at an open rim the sheet ends before the lip can be measured. It must still be open.
+        span = width / 2 + max(2.0, 2.5 * bevel)
+        rim = any(before.ray(p + sign * u * span, n, reach) is None for sign in (-1, 1))
         for sign in [-1, 1]:
             edge, normal, _, dist = after.tree.ray_cast(Vector(center), Vector(sign * u), 3 * width)
             if edge is None or abs(normal @ Vector(u)) < 0.55:
@@ -276,7 +312,11 @@ def inspect_gap(before, after, item, mm, width, thickness, bevel, issues):
                 else:
                     lo = mid
             lips.append(hi - dist)
-        if len(hits) != 2 or after.ray(p, n, thickness * 1.4) is not None:
+        blocked = after.ray(p, n, thickness * 1.4) is not None
+        if rim and not blocked:
+            joints += 1
+            continue
+        if len(hits) != 2 or blocked:
             miss.append(i)
             continue
         rows.append(
@@ -288,7 +328,7 @@ def inspect_gap(before, after, item, mm, width, thickness, bevel, issues):
                 edge_roll_mm=lips,
             )
         )
-    if not rows or len(rows) < len(path) * 0.5 or miss:
+    if not rows or len(rows) + joints < len(path) * 0.5 or miss:
         flag(
             issues,
             "CUT_WALL_MISSING",
@@ -329,6 +369,7 @@ def inspect_gap(before, after, item, mm, width, thickness, bevel, issues):
         )
     return dict(
         samples=rows,
+        joint_samples=joints,
         gap_error_mm=summary(error),
         center_mm=summary(off),
         lip_extent_mm=summary(extent),
@@ -464,7 +505,17 @@ def review(spec, report, before):
                 actual=width_setting,
                 desired=width,
             )
-        report["cuts"][k] = inspect_gap(before, after, item, mm, width, thick, bevel, issues)
+        report["cuts"][k] = inspect_gap(
+            before,
+            after,
+            item,
+            mm,
+            width,
+            thick,
+            bevel,
+            issues,
+            [(o, ctr["Gap " + o["id"]]) for o in spec["cuts"] if o["id"] != k],
+        )
     # Audit the retained shell away from the new lips, including fragmented triangle interiors.
     samples = before.p[before.faces].mean(1)
     ix = np.linspace(0, len(samples) - 1, min(len(samples), 12000), dtype=int)
@@ -577,6 +628,22 @@ def run(spec, trial=None, recheck=False):
     return checked_run(spec, trial, recheck)
 
 
+def culprits(spec, issues, mm):
+    """Cuts named by an issue, or nearest to it. A clean cut keeps its sampling."""
+    ids = [c["id"] for c in spec["cuts"]]
+    lines = {c["id"]: sample_curve(dict(c, samples=401), mm)[0] for c in spec["cuts"]}
+    found = set()
+    for issue in issues:
+        if issue.get("where") in ids:
+            found.add(issue["where"])
+        elif issue.get("xyz_m") is not None:
+            q = np.asarray(issue["xyz_m"], float)[None] * 1000
+            found.add(min(ids, key=lambda k: closest(lines[k], q)[0][0]))
+        else:
+            return set(ids)
+    return found or set(ids)
+
+
 def checked_run(spec, trial, recheck):
     scene = bpy.context.scene
     plan_pitch(spec, scene.unit_settings.scale_length * 1000)
@@ -596,12 +663,14 @@ def checked_run(spec, trial, recheck):
     check(len(options) <= 8, "Limit pitch trials to eight fallback settings")
     for option in [None, *options]:
         if option is not None:
+            blamed = culprits(spec, report["issues"], scene.unit_settings.scale_length * 1000)
             for k, v in option.items():
                 check(
                     "Pitch " + k in ctrl and 1 <= v <= 25,
                     "Invalid alternative sampling pitch",
                 )
-                ctrl["Pitch " + k] = float(v)
+                if k in blamed:
+                    ctrl["Pitch " + k] = float(v)
             ctrl.update_tag()
             bpy.context.view_layer.update()
         report = review(spec, copy.deepcopy(initial), panel)

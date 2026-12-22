@@ -8,7 +8,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bpy
 import numpy as np
 from mathutils import Vector
-from curve_math import bezier_samples, closest, fit
+from mathutils.kdtree import KDTree
+from curve_math import bezier_samples, by_length, closest, fit
 from panel_audit import Panel
 from qa_native import coords
 from quality import check, flag, read, result, summary, valid_name, write
@@ -68,6 +69,70 @@ def rim(panel):
     return panel.p[np.unique(u[n == 1])]
 
 
+def along(path, q):
+    """Unit direction of a path beside a point."""
+    k = int(np.linalg.norm(path - q, axis=1).argmin())
+    d = path[min(k + 2, len(path) - 1)] - path[max(k - 2, 0)]
+    return d / np.linalg.norm(d)
+
+
+def meet(panel, line, rail, join):
+    """End a line exactly on another one: trim an overshoot, or carry on straight ahead."""
+    s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(line, axis=0), axis=1))]
+    fine = np.linspace(max(0, s[-1] - 3 * join), s[-1], 200)
+    tail = np.stack([np.interp(fine, s, x) for x in line.T], 1)
+    d, foot, _ = closest(rail, tail)
+    k = int(d.argmin())
+    if d[k] < 1.0:
+        end, stop = foot[k], fine[k]
+    else:
+        way = along(line, line[-1])
+        reach = line[-1] + way * np.linspace(0, 2 * join, 200)[:, None]
+        d, foot, _ = closest(rail, reach)
+        end, stop = foot[int(d.argmin())], s[-1]
+    end = np.array(panel.tree.find_nearest(Vector(end))[0])
+    # Leave room for the last span, so the end does not kink.
+    kept = line[s < stop - 6]
+    line = np.vstack([kept, end])
+    angle = np.degrees(np.arccos(np.clip(abs(along(line, end) @ along(rail, end)), 0, 1)))
+    return line, float(angle)
+
+
+def islands(panel, paths, least_mm2=500):
+    """Areas of the separate panels, counted on the uncut skin before anything is cut."""
+    if not paths:
+        return [1.0]
+    f = np.asarray(panel.faces)
+    p = np.asarray(panel.p, float)[f]
+    centre = p.mean(1)
+    radius = np.linalg.norm(p - centre[:, None], axis=2).max(1)
+    dense = np.vstack([by_length(q, max(2, int(np.linalg.norm(np.diff(q, axis=0), axis=1).sum()))) for q in paths])
+    tree = KDTree(len(dense))
+    for i, q in enumerate(dense):
+        tree.insert(q, i)
+    tree.balance()
+    blocked = np.array([tree.find(c)[2] < r + 0.5 for c, r in zip(centre, radius)])
+    edge = np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), 1)
+    owner = np.tile(np.arange(len(f)), 3)
+    k = np.lexsort((edge[:, 1], edge[:, 0]))
+    same = (edge[k][1:] == edge[k][:-1]).all(1)
+    root = list(range(len(f)))
+
+    def find(i):
+        while root[i] != i:
+            root[i] = root[root[i]]
+            i = root[i]
+        return i
+
+    for a, b in zip(owner[k][1:][same].tolist(), owner[k][:-1][same].tolist()):
+        if not blocked[a] and not blocked[b]:
+            root[find(a)] = find(b)
+    label = np.array([find(i) for i in range(len(f))])
+    area = 0.5 * np.linalg.norm(np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), axis=1)
+    size = np.bincount(label[~blocked], area[~blocked])
+    return sorted((float(x) for x in size if x > least_mm2), reverse=True)
+
+
 def run(spec, out, trial=None):
     scene = bpy.context.scene
     mm = scene.unit_settings.scale_length * 1000
@@ -90,61 +155,104 @@ def run(spec, out, trial=None):
     rig = Vehicle(spec.get("root", "Vehicle"))
     mat = bpy.data.materials.new("Cut guide")
     mat.diffuse_color = (0.9, 0.25, 0.1, 1)
-    made = []
+    gap_mm, bevel_mm = float(spec.get("gap_mm", 4)), float(spec.get("bevel_mm", 0.6))
+    join = float(spec.get("join_mm", 15))
+    laid = {}
     for key, names in spec["lines"].items():
         valid_name(key)
         path, closed = chain(names if isinstance(names, list) else [names], mm, snap)
         path = spread(path, 12.0)
         foot, normal, lift = lay(panel, path)
-        row = dict(curves=names, closed=closed, lift_mm=summary(lift))
-        rows[key] = row
+        rows[key] = dict(curves=names, closed=closed, lift_mm=summary(lift), joins=[])
         if lift.max() > reach:
             i = int(lift.argmax())
             flag(issues, "SEAM_OFF_BODY", key,
                  "This line leaves the body. Correct the line or the body there. Do not raise lift_mm to hide it.",
                  mm=float(lift.max()), xyz_mm=path[i])  # fmt: skip
             continue
-        if not closed:
-            # A free end must pass the open edge, or the panel stays attached by a sliver.
-            for end, inner in ((0, 6), (-1, -7)):
-                gap = np.linalg.norm(edge - foot[end], axis=1).min()
-                way = foot[end] - foot[inner]
-                way /= np.linalg.norm(way)
-                if gap <= float(spec.get("extend_mm", 25)):
-                    tip = foot[end] + way * (gap + 12)
-                    foot = np.vstack([tip, foot]) if end == 0 else np.vstack([foot, tip])
-                    normal = np.vstack([normal[:1], normal]) if end == 0 else np.vstack([normal, normal[-1:]])
-                else:
-                    flag(issues, "SEAM_OPEN_END", f"{key}:{'start' if end == 0 else 'end'}",
-                         "This end stops inside the body. Join it to another line or close the loop.",
-                         edge_mm=float(gap))  # fmt: skip
-        out_axis = normal.sum(0) / np.linalg.norm(normal.sum(0))
+        laid[key] = dict(foot=np.vstack([foot[:-1], foot[:1]]) if closed else foot, closed=closed, ends={})
+    # First see which end belongs to which line, then draw the hosts before their guests.
+    for key, a in laid.items():
+        for end in () if a["closed"] else (0, -1):
+            tip = a["foot"][end]
+            rival = {k: closest(b["foot"], tip[None])[0][0] for k, b in laid.items() if k != key}
+            host = min(rival, key=rival.get, default=None)
+            rim_mm = float(np.linalg.norm(edge - tip, axis=1).min())
+            if host and rival[host] <= join and rival[host] < rim_mm:
+                a["ends"][end] = host
+            elif rim_mm <= float(spec.get("extend_mm", 25)):
+                a["ends"][end] = None
+            else:
+                near = f" Nearest line: {host}, {rival[host]:.0f} mm away." if host else ""
+                flag(issues, "SEAM_OPEN_END", f"{key}:{'start' if end == 0 else 'end'}",
+                     "This end stops inside the body. Join it to another line or close the loop." + near,
+                     edge_mm=rim_mm)  # fmt: skip
+    order = sorted(laid, key=lambda k: any(laid[k]["ends"].values()))
+    made, spots = {}, []
+    for key in order:
+        a, row = laid[key], rows[key]
+        foot, closed = a["foot"], a["closed"]
+        for end, host in a["ends"].items():
+            line = foot if end == -1 else foot[::-1]
+            if host is None:
+                # A free end must pass the open edge, or the panel stays attached by a sliver.
+                way = line[-1] - line[-7]
+                rim_mm = np.linalg.norm(edge - line[-1], axis=1).min()
+                line = np.vstack([line, line[-1] + way / np.linalg.norm(way) * (rim_mm + 12)])
+            else:
+                rail = made.get(host, laid[host]["foot"])
+                line, angle = meet(panel, line, rail, join)
+                spots.append((key, host, line[-1]))
+                row["joins"].append(host)
+                # The tool ends square to its own line and must stay inside the other opening.
+                slip = (gap_mm / 2 + bevel_mm) / np.tan(np.radians(angle))
+                if slip > 0.85 * gap_mm / 2:
+                    flag(issues, "SEAM_JOINT_ANGLE", key,
+                         f"It meets {host} at {angle:.0f} degrees. Turn the last stretch closer to a right angle.",
+                         "REVIEW", degrees=float(angle), xyz_mm=line[-1])  # fmt: skip
+            foot = line if end == -1 else line[::-1]
+        normal = lay(panel, foot)[1]
+        out_axis = normal.sum(0) / max(np.linalg.norm(normal.sum(0)), 1e-9)
         row["min_normal_cos"] = float((normal @ out_axis).min())
-        if row["min_normal_cos"] < 0.8:
-            flag(issues, "SEAM_WRAPS", key,
-                 "One cutting direction cannot follow this line around the body. Split it into two lines.",
-                 "REVIEW", cosine=row["min_normal_cos"])  # fmt: skip
         pts = foot[:-1] if closed else foot
         c, _ = fit(pts / mm, 0.0004, closed, maxcv=min(120, len(pts)))
         ob = bezier("Cut " + key, c, closed, mat, scene.collection)
         ob.data.bevel_depth = 0
         ob["role"] = "parting"
         ob["shape_basis"] = scene.get("guide_basis", "measured")
-        made.append(ob)
         bpy.context.view_layer.update()
         again = bezier_samples(*coords(ob)[0], closed, 24) * mm
-        d = lay(panel, again if closed else again[24:-24])[2]
+        made[key] = again
+        free = [h is None for h in (a["ends"].get(0, ""), a["ends"].get(-1, ""))]
+        d = lay(panel, again[24 * free[0] : len(again) - 24 * free[1]])[2]
         row["on_skin_mm"] = float(d.max())
         if d.max() > 1.5:
             flag(issues, "SEAM_RIPPLE", key, "The laid line cuts across a tight corner. Add marks there.", mm=float(d.max()))
-        cuts.append(dict(id=key, rail=ob.name, gap_mm=float(spec.get("gap_mm", 4)), out=out_axis.tolist(),
-                         pitch_mm=float(spec.get("pitch_mm", 6))))  # fmt: skip
-    for i, a in enumerate(made):
-        for b in made[i + 1 :]:
-            pa, pb = (bezier_samples(*coords(o)[0], coords(o)[1], 16) * mm for o in (a, b))
-            d = closest(pa, pb)[0].min()
-            if d < float(spec.get("gap_mm", 4)) * 2.5:
-                flag(issues, "SEAMS_TOUCH", a.name, f"Too close to {b.name} for two separate gaps.", "REVIEW", mm=float(d))
+        # One direction serves a flat opening. A line that wraps around the body follows its skin.
+        cuts.append(dict(id=key, rail=ob.name, gap_mm=gap_mm,
+                         out=out_axis.tolist() if row["min_normal_cos"] >= 0.85 else "skin",
+                         pitch_mm=float(spec.get("pitch_mm", 6)),
+                         samples=int(np.clip(np.linalg.norm(np.diff(again, axis=0), axis=1).sum() / 25, 81, 401)),
+                         joins=row["joins"]))  # fmt: skip
+    keys = list(made)
+    for i, a in enumerate(keys):
+        for b in keys[i + 1 :]:
+            pa, pb = (by_length(made[k], 400) for k in (a, b))
+            d, _, _ = closest(pb, pa)
+            joint = [q for x, y, q in spots if {x, y} == {a, b}]
+            if any(len(laid[k]["ends"]) < 2 and not laid[k]["closed"] for k in (a, b)):
+                continue  # already reported as an open end
+            if not joint and d.min() < 1.0:
+                # Two lines that cross completely.
+                k = int(d.argmin())
+                slope = np.degrees(np.arccos(np.clip(abs(along(pa, pa[k]) @ along(pb, pa[k])), 0, 1)))
+                joint = [pa[k]] if slope > 50 else []
+            clear = np.array([all(np.linalg.norm(q - s) > 30 for s in joint) for q in pa])
+            if (d[clear] < gap_mm * 2.5).any():
+                k = int(np.where(clear, d, np.inf).argmin())
+                flag(issues, "SEAMS_TOUCH", a, f"Runs too close beside {b} for two separate gaps.", "REVIEW",
+                     mm=float(d[k]), xyz_mm=pa[k])  # fmt: skip
+    pieces = islands(panel, list(made.values()))
     witness = []
     names = list(dict.fromkeys(spec.get("witness", [])))
     for n in list(names):
@@ -160,23 +268,24 @@ def run(spec, out, trial=None):
         basis=scene.get("guide_basis", "measured"),
         issues=issues,
         lines=rows,
+        panels_cm2=[round(a / 100) for a in pieces],
         trial=None,
         ready_for_panel_trial=False,
         brief={k: round(r["lift_mm"]["maximum"], 1) for k, r in rows.items()},
         cut=dict(master=master.name, output=spec.get("output", "Panels"), root=spec.get("root", "Vehicle"),
-                 thickness_mm=2.0, bevel_mm=0.6, expected_islands=1 + sum(r["closed"] for r in rows.values()),
+                 thickness_mm=2.0, bevel_mm=bevel_mm, expected_islands=len(pieces),
                  # The agent confirms the body in both views before changing this word.
                  shape_review="pending", witness_mm=witness, witness_tolerance_mm=float(spec.get("witness_mm", 10)),
                  # Inspect every vertex of the body, not a sample.
                  flow=dict(budget=min(250000, len(panel.p) + 100)),
                  # Other samplings of the same line, judged with the same limits.
                  alternate_pitch_mm=[{c["id"]: round(min(25.0, max(1.0, c["pitch_mm"] * k)), 2) for c in cuts}
-                                     for k in (0.92, 1.09, 0.84)],
+                                     for k in (0.92, 1.09, 0.84, 1.17, 0.77)],
                  intersection_budget=max(160000, 4 * len(panel.faces)), cuts=cuts, line_approval=spec.get("line_approval")),
     )  # fmt: skip
     if not issues and trial:
         check(trial.suffix == ".blend" and not trial.exists(), "Fresh .blend required")
-        rig.assign(made, "guides")
+        rig.assign([scene.objects["Cut " + k] for k in made], "guides")
         bpy.ops.wm.save_as_mainfile(filepath=str(trial.resolve()), copy=True)
         data["trial"] = trial.name
         write(out.with_name("cut.json"), data["cut"])

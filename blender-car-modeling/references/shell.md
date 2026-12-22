@@ -57,10 +57,18 @@ On the analytic test body 678 quads stay within 1.1 mm median, 4.6 mm at the 95t
 
 ## 4. Parting lines last
 
-`seams` lays the approved gaps onto the skin. It names lines more than 12 mm off, ends that stop inside the body and lines that wrap too far for one cutting direction. Several curves may form one opening.
+`seams` lays the approved gaps onto the skin. Give all openings of the car at once, so shared gaps are drawn once. Several curves may form one opening, and a line that wraps over the body, like a hood, needs no splitting.
 
 ~~~json
-{"line_approval":"approved/approval.json","master":"Body","lines":{"DoorL":["Door.Front.direct","Door.Sill.direct","Door.Rear.direct","Door.Top.direct"]},"witness":["Hood.Side.direct"]}
+{"line_approval":"approved/approval.json","master":"Body","lines":{"DoorL":["Door.Front.direct","Door.Sill.direct","Door.Rear.direct","Door.Top.direct"],"PillarL":"Door.Pillar.direct","Hood":["Hood.Edge.direct","Hood.Edge.opposite"]},"witness":["Hood.Side.direct"]}
 ~~~
 
-It writes cut.json with shape_review pending. Confirm the body first, then follow [cutting](cutting.md). cut.json lists three spare sampling pitches. cut tries them in turn when a sliver is left, judges each with the same limits and records all attempts in the report. If all four fail, deliver the uncut body with the laid lines and say so. Never loosen the checks.
+| An open end | What happens |
+| --- | --- |
+| Within join_mm (15) of another line | It ends exactly in the middle of that gap. Front and rear door share one pillar line this way. |
+| Within extend_mm (25) of the sheet's edge | It runs past the edge. |
+| Anywhere else | SEAM_OPEN_END names the nearest line and the distance. Correct the draft; do not raise the limits. |
+
+SEAM_JOINT_ANGLE: a line that meets another at a flat angle would nick the far panel. Turn its last stretch closer to a right angle. SEAMS_TOUCH: two lines run side by side with no room for two gaps. panels_cm2 lists the area of every panel counted on the uncut skin. Compare that list with the parts you expect before cutting.
+
+It writes cut.json with shape_review pending. Confirm the body first, then follow [cutting](cutting.md). cut.json lists five spare sampling pitches. When a sliver is left, cut changes only the line it lies on, judges the result with the same limits and records all attempts in the report. If all of them fail, deliver the uncut body with the laid lines and say so. Never loosen the checks.

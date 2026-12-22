@@ -67,19 +67,20 @@ if data["status"] == "PASS":
     assert summary["master_signature"] == data["master_signature"]
     assert summary["shading_deg"]["tangent"]["maximum"] < 0.10
     assert all(q["gap_error_mm"]["maximum"] < 0.1 for q in summary["cuts"].values())
-    wall = next(
-        n
-        for n in bpy.data.node_groups["Vehicle | Slice sheet"].nodes
-        if n.label == "Stabilize cut faces"
-    )
-    wall.mute = True
+    # Without any of the cleanup steps the raw tool marks must be caught by the audit.
+    steps = {"Stabilize cut faces", "To the middle", "Split hollow faces", "Drop idle corners"}
+    cleanup = [n for n in bpy.data.node_groups["Vehicle | Slice sheet"].nodes if n.label in steps]
+    assert len(cleanup) == 5
+    for n in cleanup:
+        n.mute = True
     bpy.context.view_layer.update()
     before = run(spec, recheck=True)
     write(root / "unstable.json", before)
     assert "CUT_TRIANGULATION" in {f["code"] for f in before["issues"]}
     assert sum(before["polygon_edges"].values()) == 0
     assert before["edges"]["nonmanifold"] > 0
-    wall.mute = False
+    for n in cleanup:
+        n.mute = False
     bpy.context.view_layer.update()
     assert run(spec, recheck=True)["status"] == "PASS"
 else:
