@@ -162,8 +162,8 @@ def job(a, folder):
         _, out = validate(src, folder, "auto" if tool == "preflight" else tool)
         if tool == "preflight" or out["status"] == "FAIL":
             return out
-    if a.trial and tool not in ("place", "align", "loft", "shell", "seams", "cut", "dress", "organize", "bodyfit"):
-        raise ValueError("--trial applies to place, align, loft, shell, cut, bodyfit or organize")
+    if a.trial and tool not in ("place", "align", "loft", "shell", "cage", "seams", "cut", "dress", "organize", "bodyfit"):
+        raise ValueError("--trial applies to place, align, loft, shell, cage, cut, bodyfit or organize")
     if a.hints and tool not in (
         "place",
         "panel",
@@ -266,7 +266,7 @@ def job(a, folder):
         from vehicle_approval import confirm
 
         return confirm(src, folder)
-    if tool in ("loft", "shell", "seams", "align", "place", "cut", "dress", "bodyfit"):
+    if tool in ("loft", "shell", "cage", "seams", "align", "place", "cut", "dress", "bodyfit"):
         from vehicle_approval import blocked
 
         stopped = blocked(src, tool, a.blend, a.controls)
@@ -283,6 +283,16 @@ def job(a, folder):
         if not a.blend:
             raise ValueError("shell needs --blend with the approved line file")
         from shell import run
+
+        return run(src, folder, a.blend, background, a.trial)
+    if tool == "design":
+        from design import run
+
+        return run(src, folder, a.blend, background)
+    if tool == "cage":
+        if not a.blend:
+            raise ValueError("cage needs --blend with the approved line file")
+        from cage import run
 
         return run(src, folder, a.blend, background, a.trial)
     if tool == "seamfit":
@@ -426,6 +436,8 @@ def main():
             "estimate",
             "network",
             "shell",
+            "cage",
+            "design",
             "confirm",
             "photos",
             "drawings",

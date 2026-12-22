@@ -268,10 +268,10 @@ def edges(patches, tol):
 STARVE = 4.0
 
 
-def allocate(patches, rows, size):
+def allocate(patches, rows, size, ideal=None, fixed=None):
     """Smallest change from the ideal spacing that gives every patch equal opposite sides."""
     n = len(rows)
-    ideal = np.array([max(1.0, r["length"] / size) for r in rows])
+    ideal = np.array([max(1.0, r["length"] / size) for r in rows]) if ideal is None else ideal
     # x = [count, deviation]. Relative deviation keeps short edges from being starved.
     A, lo, hi = [], [], []
     for patch in patches:
@@ -284,6 +284,14 @@ def allocate(patches, rows, size):
             A.append(row)
             lo.append(0)
             hi.append(0)
+            count = (fixed or {}).get((patch["id"], i))
+            if count:
+                row = np.zeros(2 * n)
+                for p in patch["sides"][i]:
+                    row[p["edge"]] += 1
+                A.append(row)
+                lo.append(count)
+                hi.append(count)
     for k in range(n):
         for sign in (1, -1):
             row = np.zeros(2 * n)
@@ -299,7 +307,7 @@ def allocate(patches, rows, size):
         bounds=Bounds(np.r_[np.ones(n), np.zeros(n)], np.r_[np.full(n, 400), np.full(n, np.inf)]),
         options=dict(time_limit=20),
     )
-    check(found.x is not None, "Opposite patch sides cannot be matched. Split a triangular patch into quads.")
+    check(found.x is not None, "Opposite patch sides cannot be matched. Split a triangular patch into quads or change rows.")
     return np.rint(found.x[:n]).astype(int)
 
 

@@ -1,6 +1,6 @@
 # One continuous body from approved curves
 
-`shell` turns the approved guide network into a single uncut quad skin with live subdivision. Neighbouring patches share vertices, so there is no seam to join later. Use loft only for a separate part such as a spoiler or a mirror cap.
+`shell` turns the approved guide network into a single uncut quad skin with live subdivision. Neighbouring patches share vertices, so there is no seam to join later. For a real car with ridges, ledges and lamps use [cage](cage.md). This tool computes the calmest skin, which cuts across such features. Use loft only for a separate part such as a spoiler or a mirror cap.
 
 ~~~powershell
 python -B $T network rows.json layout --blend runs/r00003/Draft.blend

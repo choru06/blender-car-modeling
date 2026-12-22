@@ -38,6 +38,8 @@ Use a new output directory each time except for iterate, which manages numbered 
 | estimate estimate.json out | [Whole-vehicle checkpoint with disclosed estimates](estimate.md). Blocks on defects, otherwise writes ask-user.txt. Use --previous old/overview.json to compare revisions. |
 | network rows.json out --blend Draft.blend | [Dry run of the patch layout](shell.md) from a few named rows. Finds missing spans, proposes shell.json. No surface. |
 | seams seams.json out --blend Body.blend --trial | Lay approved parting lines on the finished body and prepare cut.json. Cuts nothing. |
+| design design.json out [--blend Draft.blend] | [Read the car](design.md): proportions, volumes, purpose of each line, form of each panel. Finds lines that miss each other in depth. |
+| cage cage.json out --blend Approved.blend --trial | [Polygon cage](cage.md) from the approved lines, first with all lines sharp, then with the real folds. Pictures of the cage and of every small blemish. |
 | shell body.json out --blend Approved.blend --trial | [One continuous uncut body](shell.md) from the approved curves, with mirror, arches, interior sections and held curves. |
 | rimhint seed.json out | Measure actual cap and rim candidates, perturb inputs and diagnose systematic discrepancies. Use --previous prior/report.json to reuse unchanged per-view fits. |
 | draft lineplan.json out --request paths.json | Build an unapproved spatial first pass or inspect an existing line-only file. Use --previous prior/overview.json to compare revisions. |

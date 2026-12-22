@@ -215,6 +215,49 @@ d, _ = tree.query(np.c_[p[:, 0], -np.abs(p[:, 1]), p[:, 2]])
 print("quads", last["quads"], "error mm median %.2f p95 %.2f max %.2f" % (np.median(d), np.percentile(d, 95), d.max()))
 need(np.median(d) < 2 and np.percentile(d, 95) < 7 and d.max() < 13, np.median(d), np.percentile(d, 95), d.max())
 
+# A polygon cage from the same lines. Every named line is an edge and nothing is solved for.
+put("design.json", dict(
+    vehicle="Analytic body", body="two box", theme="One smooth shell with a single soft shoulder line",
+    volumes=dict(tub="carries everything", crown="grows out of the tub", wheels="round openings"),
+    lines={"Shoulder": dict(kind="shoulder", rank=1, why="widest point", starts="nose", ends="tail"),
+           "*": dict(kind="gap", rank=3, why="joints")},
+    forms={"*": dict(form="free", why="bench"), "LowerCowl": dict(form="convex", why="tub")},
+    measure=dict(front_hub=[-1344, 330], rear_hub=[1302, 330], wheel_mm=680,
+                 lines=dict(belt="Shoulder", roof_rail="Rail", sill="Sill")),
+    seen=dict(wheelbase_in_wheels=3.9),
+))  # fmt: skip
+r = car("design", work / "design.json", "reading", "--blend", blend)
+need(r["status"] == "PASS" and abs(r["brief"]["proportions"]["wheelbase_in_wheels"] - 3.89) < 0.02, r)
+panels = {}
+for a, b in zip(names[:-1], names[1:]):
+    ra, rb = "Ring" + a, "Ring" + b
+    for row, top, low in (("Roof", "Center", "Rail"), ("Side", "Rail", "Shoulder"), ("Lower", "Shoulder", "Sill")):
+        ta, tb, la, lb = (f"{c}*{q}" for c in (top, low) for q in (ra, rb))
+        if row == "Lower" and a in ("FrontA", "RearA"):
+            w = "ArchF" if a == "FrontA" else "ArchR"
+            panels[row + a + "F"] = [f"Sill: {la} > {w}@start", f"{w}: {w}@start > {w}@0.3", f"{w}@0.3 > {ta}", f"{ra}: {ta} > {la}"]
+            panels[row + a + "T"] = [f"{w}: {w}@0.3 > {w}@0.7", f"{w}@0.7 > {tb}", f"{top}: {tb} > {ta}", f"{ta} > {w}@0.3"]
+            panels[row + a + "R"] = [f"{w}: {w}@0.7 > {w}@end", f"Sill: {w}@end > {lb}", f"{rb}: {lb} > {tb}", f"{tb} > {w}@0.7"]
+        else:
+            panels[row + a] = [f"{top}: {ta} > {tb}", f"{rb}: {tb} > {lb}", f"{low}: {lb} > {la}", f"{ra}: {la} > {ta}"]
+mesh = dict(line_approval="approved/approval.json", design="design.json", object="Body", panels=panels)
+r = car("cage", put("sharp.json", mesh), "sharp", "--blend", blend, "--trial", code=2)
+need(r["status"] == "REVIEW" and r["brief"]["half_quads"] < 260 and r["brief"]["lines_as_edges"] == 14, r)
+need({"Cage.blend", "cage.jpg"} <= {f.name for f in (work / "sharp").iterdir()}, "The working cage must be saved")
+need(not (work / "sharp/Trial.blend").exists(), "Sharp lines are a working state")
+codes = {i["code"] for i in json.loads((work / "sharp/report.json").read_text(encoding="utf8"))["assumptions"]}
+need({"LINE_NOT_EDGE", "LINES_STILL_SHARP"} <= codes, codes)
+r = car("cage", put("polygon.json", dict(mesh, stage="surface", creases=["Shoulder"], fold_radius_mm=9, check=held_out)),
+        "polygon", "--blend", blend, "--trial", code=0)  # fmt: skip
+need(r["status"] == "ESTIMATE" and "Trial.blend" in r["artifacts"], r)
+made = json.loads((work / "polygon/report.json").read_text(encoding="utf8"))
+need(max(v["maximum"] for v in made["measured"]["held"].values()) < 6, made["measured"]["held"])
+need(made["how_made"]["panels_named_by_hand"] == len(panels), made["how_made"])
+unread = {k: v for k, v in mesh.items() if k != "design"}
+need(car("cage", put("unread.json", unread), "unread", "--blend", blend)["status"] in ("ERROR", "FAIL"), "The car must be read first")
+car("seams", put("cageseams.json", dict(line_approval="approved/approval.json", master="Body", lines=dict(Door="DoorLoop.direct"))),
+    "cageseams", "--blend", work / "polygon/Trial.blend", "--trial", code=0)  # fmt: skip
+
 # Rows alone give the same body. Nobody has to list patches.
 auto = dict(line_approval="approved/approval.json", object="Body", check=[n + ".direct" for n in held_out],
             grid=dict(rows=["Center", at("Rail"), at("Shoulder"), at("Sill")], arches=["Arch*.direct"]),

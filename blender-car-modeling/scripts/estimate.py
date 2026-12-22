@@ -76,6 +76,7 @@ KOREAN = {
     "CORNER_MISMATCH": "모서리 모양이 다른 곳",
     "CORNER_UNRESOLVED": "각과 라운드를 구분하지 못한 곳",
     "REPEATED_EXPOSURE": "같은 촬영본이라 근거에서 뺀 사진",
+    "NOSE_OR_TAIL_SHORT": "제원보다 짧게 나온 앞뒤 끝",
     "CLICK_FLAT": "경계가 없는 곳을 찍은 점",
     "CLICK_SUSPECT": "잘못 찍었을 가능성이 있는 점",
     "CLICK_UNCONFIRMED": "비교할 점이 부족해 확인이 필요한 점",
@@ -194,6 +195,15 @@ def envelope(spec, curves, bindings, issues):
     for i, axis in enumerate(("length", "width", "height")):
         delta = float(actual[i] - size[i])
         rows[axis] = dict(guides_mm=float(actual[i]), published_mm=float(size[i]), delta_mm=delta)
+        if axis == "length" and -short[i] <= delta < -max(20, size[i] * 0.007):
+            flag(
+                issues,
+                "NOSE_OR_TAIL_SHORT",
+                axis,
+                "Compare the centre profile of both bumpers with the outline in a side photo. Horizontal lines there have weak depth.",
+                "REVIEW",
+                mm=rows[axis],
+            )
         if delta > over[i] or delta < -short[i]:
             flag(
                 issues,
