@@ -607,9 +607,17 @@ def review(spec, report, before):
     for k, p in enumerate(samples3):
         refs.insert(Vector(p), k)
     refs.balance()
+    fold = spec.get("flange")
+    if fold:
+        from flange import arch_points, inspect_fold, strip_mm
+
+        lines = arch_points(fold, mm)
+        report["arch_fold"], arch = inspect_fold(before, after, fold, lines, refs, ob.name, issues)
+        # The bend replaces the skin beside the opening. It has its own check above.
+        aside = strip_mm(ctr["Flange radius"]) + bevel
     for i in ix:
         q = samples[i]
-        if refs.find(Vector(q))[2] < pad:
+        if refs.find(Vector(q))[2] < pad or fold and arch.find(Vector(q))[2] < aside:
             continue
         hit, n, _, dist = after.tree.find_nearest(Vector(q))
         ref = before.tree.find_nearest(Vector(q))

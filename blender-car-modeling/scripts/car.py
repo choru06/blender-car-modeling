@@ -27,6 +27,7 @@ TOOLS = {
     "loft": ("loft.py", False),
     "align": ("align_edges.py", True),
     "cut": ("late_cut.py", True),
+    "dress": ("dress.py", True),
     "cutcheck": ("late_cut.py", True),
     "sections": ("sections.py", True),
     "seams": ("seams.py", True),
@@ -161,7 +162,7 @@ def job(a, folder):
         _, out = validate(src, folder, "auto" if tool == "preflight" else tool)
         if tool == "preflight" or out["status"] == "FAIL":
             return out
-    if a.trial and tool not in ("place", "align", "loft", "shell", "seams", "cut", "organize", "bodyfit"):
+    if a.trial and tool not in ("place", "align", "loft", "shell", "seams", "cut", "dress", "organize", "bodyfit"):
         raise ValueError("--trial applies to place, align, loft, shell, cut, bodyfit or organize")
     if a.hints and tool not in (
         "place",
@@ -265,7 +266,7 @@ def job(a, folder):
         from vehicle_approval import confirm
 
         return confirm(src, folder)
-    if tool in ("loft", "shell", "seams", "align", "place", "cut", "bodyfit"):
+    if tool in ("loft", "shell", "seams", "align", "place", "cut", "dress", "bodyfit"):
         from vehicle_approval import blocked
 
         stopped = blocked(src, tool, a.blend, a.controls)

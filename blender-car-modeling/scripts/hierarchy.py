@@ -14,6 +14,7 @@ GROUPS = {
     "master": "01 Master",
     "guides": "02 Guides",
     "panels": "03 Panels",
+    "parts": "06 Fitted parts",
     "wheels": "04 Wheel proxies",
     "interior": "05 Cabin",
     "cutters": "80 Cut tools",

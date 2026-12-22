@@ -466,6 +466,20 @@ def setup(spec, master, mm):
             prepare_rail(item)
             clear_blade(skin, item, mm, ctrl, shelf[1])
         hem_rim(obj, ctrl, mm)
+    stops = None
+    if use_profile and spec.get("flange"):
+        from flange import fold_in
+
+        f = spec["flange"]
+        knob(ctrl, "Flange width", float(f["width_mm"]), 4.0, 60.0, "Depth of the inward fold at the arches")
+        knob(ctrl, "Flange radius", float(f["radius_mm"]), 1.0, 20.0, "Bend between skin and flange")
+        if f.get("stops_mm"):
+            stops = bpy.data.objects.new("Flange stops", bpy.data.meshes.new("Flange stops"))
+            stops.data.from_pydata([[x / mm for x in q] for q in f["stops_mm"]], [], [])
+            stops.hide_render = True
+            col.objects.link(stops)
+        fold_in(obj, dict(rails=f["rails"], stops=stops, clear_mm=float(f.get("clear_mm", 0))), mm, ctrl,
+                "02 | Sheet gauge")  # fmt: skip
     cutters = []
     for item in [*spec["cuts"], *(spec.get("corners", []) if use_profile else [])]:
         if use_profile:
@@ -536,7 +550,7 @@ def setup(spec, master, mm):
     rig.assign([obj], "panels")
     rig.assign([master], "master", hide=True)
     if use_profile:
-        rig.assign([skin], "cutters", hide=True)
+        rig.assign([skin, *([stops] if stops else [])], "cutters", hide=True)
     if cutters:
         rig.assign(cutters, "cutters")
     guides = [scene.objects[i["rail"]] for i in [*spec["cuts"], *spec.get("corners", [])]]

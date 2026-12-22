@@ -13,7 +13,7 @@ from panel_audit import Panel
 from qa_native import coords
 from quality import check, flag, read, result, summary, valid_name, write
 from rails import bezier
-from sheet import CORNER_MM, EDGE_MM, HEM_MM, SHEET_MM, radius_field
+from sheet import CORNER_MM, EDGE_MM, FLANGE_BEND_MM, FLANGE_MM, HEM_MM, SHEET_MM, radius_field
 import rounding
 import making
 
@@ -410,6 +410,38 @@ def run(spec, out, trial=None):
                            arcs=[dict(radius_mm=a["radius"], centre_mm=a["centre"].tolist(),
                                       probe_mm=a["middle"][[len(a["middle"]) * n // 4 for n in (1, 2, 3)]].tolist())
                                  for a in t]))  # fmt: skip
+    # The metal of a wheel opening turns inward. The fold stops short of every rounded corner.
+    arches = [o.name for o in scene.objects if o.type == "CURVE" and str(o.get("family", "")).endswith("_arch")
+              and np.linalg.norm(lay(panel, load(o.name, mm)[0][::12])[2], ord=np.inf) < reach]  # fmt: skip
+    if "arches" in spec:
+        arches = list(spec["arches"])
+        for n in arches:
+            load(n, mm)
+    fold_mm = float(spec.get("flange_mm", FLANGE_MM))
+    flange = None
+    if arches and fold_mm > 0:
+        check(fold_mm >= 2 * FLANGE_BEND_MM, "Use flange_mm 0 for none, or at least twice the bend radius")
+        near = [j for j in joints if min(closest(load(n, mm)[0], [np.array(j["xyz_mm"])])[0][0] for n in arches) < 60]
+        flange = dict(rails=sorted(arches), width_mm=fold_mm, radius_mm=float(spec.get("flange_radius_mm", FLANGE_BEND_MM)),
+                      stops_mm=[j["xyz_mm"] for j in near],
+                      clear_mm=max([j["reach_mm"] for j in near], default=0.0) + 10.0)  # fmt: skip
+        if "flange_mm" not in spec:
+            assumed.append(f"Wheel openings are folded inward by {FLANGE_MM:g} mm. Set flange_mm if a photo shows more or less.")
+    parts = making.fittings(panel, made, {k: laid[k]["closed"] for k in made}, family, spec.get("parts")) if made else []
+    # Glass and roof joints are not empty gaps on a real car. A rubber or painted strip closes them.
+    strips = []
+    glazed = {r["line"] for r in parts if r["kind"] in ("screen", "pane")}
+    for k in made:
+        kind = "seal" if k in glazed else "moulding" if family[k] == "roof" and k in spec["lines"] else None
+        if not kind:
+            continue
+        ends = laid[k]["ends"]
+        short = [0.0, 0.0]
+        for i, e in enumerate((0, -1)):
+            if not laid[k]["closed"]:
+                host = ends.get(e)
+                short[i] = gaps[host] / 2 + 1.0 if host else 16.0
+        strips.append(dict(line=k, kind=kind, rail="Cut " + k, gap_mm=gaps[k], closed=laid[k]["closed"], short_mm=short))
     witness = []
     names = list(dict.fromkeys(spec.get("witness", [])))
     for n in list(names):
@@ -433,7 +465,8 @@ def run(spec, out, trial=None):
         ready_for_panel_trial=False,
         brief={k: round(r["lift_mm"]["maximum"], 1) for k, r in rows.items()},
         cut=dict(master=master.name, output=spec.get("output", "Panels"), root=spec.get("root", "Vehicle"),
-                 thickness_mm=thickness, bevel_mm=bevel_mm, corners=rounds, joints=joints, offcut_mm2=round(drop, 1), expected_islands=len(pieces),
+                 thickness_mm=thickness, bevel_mm=bevel_mm, corners=rounds, joints=joints, flange=flange, offcut_mm2=round(drop, 1), expected_islands=len(pieces),
+                 parts=parts, strips=strips,
                  # The agent confirms the body in both views before changing this word.
                  shape_review="pending", witness_mm=witness, witness_tolerance_mm=float(spec.get("witness_mm", 10)),
                  # Inspect every vertex of the body, not a sample.

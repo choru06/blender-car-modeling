@@ -14,6 +14,16 @@ EDGE_MM = 1.0  # outside radius of that hem, sheet thickness plus 0.2 to 1.0 mm
 CORNER_MM = 8.0  # corner of a door or lid in side view, assumed when not measured
 STEP_DEG = 35.0  # one step of a round edge stays well below this; anything above is a hard edge
 
+FLANGE_MM = 15.0  # inward fold at a wheel arch, assumed
+FLANGE_BEND_MM = 3.0
+# Fitted parts, assumed unless a source is named in references/making.md.
+SCREEN_MM = 5.0  # laminated windscreen
+PANE_MM = 4.0  # side window
+SCREEN_DEEP_MM = 1.5  # glass surface below the sheet beside it
+PANE_DEEP_MM = 4.0  # a window that slides behind its frame lies deeper than a bonded one
+FRIT_MM = 25.0  # black ceramic border that hides the glue
+LENS_MM = 3.0
+BOWL_MM = 60.0  # depth of the lamp housing behind the lens
 FLAT_MM = 10000.0  # an outer panel is rarely flatter than this in both directions
 PRESS_DEG = 87.0  # a wall this steep barely leaves the die; beyond 90 it cannot
 # Usual openings in mm. Sources are listed in references/making.md. A measured gap always wins.
@@ -29,6 +39,7 @@ GAPS = {
     "windscreen": 4.0,
     "rear_glass": 4.0,
     "side_glass": 4.0,
+    "roof": 10.0,  # ditch between roof and body side, closed by a moulding
     "other": 4.0,
 }
 

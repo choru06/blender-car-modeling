@@ -3,6 +3,7 @@
 import numpy as np
 from mathutils.kdtree import KDTree
 from curve_math import by_length
+from quality import check
 from sheet import FLAT_MM, GAPS, PRESS_DEG
 
 
@@ -45,6 +46,73 @@ def split(panel, paths):
     label = np.array([find(i) for i in range(len(f))])
     label[blocked] = -1
     return label
+
+
+KINDS = {
+    "windscreen": "screen",
+    "rear_glass": "screen",
+    "side_glass": "pane",
+    "headlamp": "lamp",
+    "tail_lamp": "lamp",
+}
+
+
+def fittings(panel, paths, closed, family, extra=None, least_mm2=500):
+    """Which cut pieces are glass or a lamp. Everything else stays sheet metal.
+
+    A piece counts when it lies inside a closed glass or lamp line. Each entry has a point of the
+    skin well inside the piece, so the live scene can find it again whatever its face numbers are.
+    """
+    f = np.asarray(panel.faces)
+    p = np.asarray(panel.p, float)[f]
+    raw = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
+    area = np.linalg.norm(raw, axis=1) / 2
+    centre = p.mean(1)
+    label = split(panel, list(paths.values()))
+    wanted = {}  # piece -> (kind, line)
+    for key, path in paths.items():
+        kind = KINDS.get(family.get(key))
+        if not kind or not closed[key]:
+            continue
+        alone = split(panel, [path])
+        ids = np.unique(alone[alone >= 0])
+        rest = max(ids, key=lambda k: area[alone == k].sum())
+        for k in np.unique(label[(alone >= 0) & (alone != rest) & (label >= 0)]):
+            wanted[int(k)] = (kind, key)
+    for kind, spots in (extra or {}).items():
+        check(kind in ("metal", *KINDS.values()), "parts takes screen, pane, lamp or metal")
+        for q in spots:
+            k = int(label[np.linalg.norm(centre - np.asarray(q, float), axis=1).argmin()])
+            check(k >= 0, f"parts.{kind}: this point lies on a gap. Move it to the middle of the part.")
+            wanted[k] = (kind, wanted.get(k, (None, None))[1])
+    if not wanted:
+        return []
+    lines = np.vstack([by_length(q, 400) for q in paths.values()])
+    tree = KDTree(len(lines))
+    for i, q in enumerate(lines):
+        tree.insert(q, i)
+    tree.balance()
+    rows = []
+    for k, (kind, key) in wanted.items():
+        m = np.where(label == k)[0]
+        if kind == "metal" or area[m].sum() <= least_mm2:
+            continue
+        room = np.array([tree.find(c)[2] for c in centre[m]])
+        best = m[int(room.argmax())]
+        axis, steep = press_direction(raw[m] / np.maximum(2 * area[m], 1e-12)[:, None], area[m])
+        rows.append(
+            dict(
+                kind=kind,
+                line=key,
+                seed_mm=centre[best].tolist(),
+                reach_mm=float(np.linalg.norm(p[best] - centre[best], axis=1).max()),
+                room_mm=float(room.max()),
+                area_cm2=round(float(area[m].sum()) / 100),
+                axis=(-axis).tolist(),
+                steepest_deg=round(steep, 1),
+            )
+        )
+    return sorted(rows, key=lambda r: (r["kind"], r["line"] or "", r["seed_mm"]))
 
 
 def press_direction(normals, area):
