@@ -30,7 +30,7 @@ Run `network` while drawing, before asking for approval. It builds no surface. I
 
 ## 2. Build
 
-Copy the proposed [shell.json](shell.json). Move some curves from fit to check, for example door and hood gaps. A curve cannot do both. Without check curves the shape between the rows is unknown. List verified folds in creases.
+Copy the proposed [shell.json](shell.json). Move some curves from fit to check, for example door and hood gaps. A curve cannot do both. Without check curves the shape between the rows is unknown. List verified folds in creases. They get a radius; the cage keeps one clean line.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
@@ -38,6 +38,7 @@ Copy the proposed [shell.json](shell.json). Move some curves from fit to check, 
 | settle_mm, settle_deg | 2, 3 | A cage is accepted only when the next finer one agrees this closely. |
 | snap_mm | 5 | Allowed gap between curve ends at a corner. Repair larger gaps in the draft. |
 | relax_mm | 2.5 | How far an inner guide may move to calm the surface. Openings and creases stay exact. |
+| fold_radius_mm | 8 | Radius of the lines in creases. Raised where a press could not form it. |
 | guide_mm | 4 | Largest distance from a used curve to the subdivided skin. |
 | check_mm | 30 | Largest distance to a check curve. Tighten it when the sections are reliable. |
 | base_p95_mm | 12 | Distance between the bare cage and the subdivided skin. |
@@ -69,6 +70,6 @@ On the analytic test body 678 quads stay within 1.1 mm median, 4.6 mm at the 95t
 | Within extend_mm (25) of the sheet's edge | It runs past the edge. |
 | Anywhere else | SEAM_OPEN_END names the nearest line and the distance. Correct the draft; do not raise the limits. |
 
-SEAM_JOINT_ANGLE: a line that meets another at a flat angle would nick the far panel. Turn its last stretch closer to a right angle. SEAMS_TOUCH: two lines run side by side with no room for two gaps. panels_cm2 lists the area of every panel counted on the uncut skin. Compare that list with the parts you expect before cutting.
+Corners are rounded for you: turns inside one opening, joints between openings and ends at an open edge of the sheet. Set corner_mm from a photo. CORNER_ROOM means the radius does not fit there. The sharp tip behind a round corner falls off as waste, like in the shop; PART_LIKE_OFFCUT means a real part is just as small. Lines may meet at a slant. SEAM_JOINT_ANGLE appears only below 30 degrees. SEAMS_TOUCH: two lines run side by side with no room for two gaps. Compare panels in the report with the parts you expect. See [how a car is made](making.md) for gaps, radii and the press check.
 
 It writes cut.json with shape_review pending. Confirm the body first, then follow [cutting](cutting.md). cut.json lists five spare sampling pitches. When a sliver is left, cut changes only the line it lies on, judges the result with the same limits and records all attempts in the report. If all of them fail, deliver the uncut body with the laid lines and say so. Never loosen the checks.

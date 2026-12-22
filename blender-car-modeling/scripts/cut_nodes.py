@@ -202,7 +202,9 @@ def set_controls(ctrl, spec):
     knob(ctrl, "Bevel", float(spec["bevel_mm"]), 0.01, 20.0, "Outer lip width, in mm")
     knob(ctrl, "Segments", int(spec.get("segments", 4)), 1, 16, "Segments per outer lip")
     knob(ctrl, "Profile", float(spec.get("profile", 0.5)), 0.15, 0.85, "Profile fullness")
-    for item in spec["cuts"]:
+    # Folded sheet is round on both sides of the edge.
+    knob(ctrl, "Inner", float(spec.get("inner_mm", spec["bevel_mm"])), 0.01, 20.0, "Inner lip width, in mm")
+    for item in [*spec["cuts"], *spec.get("corners", [])]:
         k = item["id"]
         knob(
             ctrl,
@@ -341,6 +343,40 @@ def arrange(g):
             n.location = (i * 220, -j * 230)
 
 
+def drop_offcuts(obj, area):
+    """Let loose tips fall away: every separate piece with less skin than the given area."""
+    g = graph(obj, "05 | Drop offcuts", True)
+    source = node(g, "NodeGroupInput", -600, 100).outputs[0]
+    island = node(g, "GeometryNodeInputMeshIsland", -600, -100)
+    total = node(g, "GeometryNodeAccumulateField", -380, -100, "Skin of this piece")
+    total.data_type = "FLOAT"
+    total.domain = "FACE"
+    feed(g, node(g, "GeometryNodeInputMeshFaceArea", -600, -250).outputs[0], total.inputs["Value"])
+    feed(g, island.outputs["Island Index"], total.inputs["Group ID"])
+    small = node(g, "ShaderNodeMath", -160, -100, "Waste")
+    small.operation = "LESS_THAN"
+    small.inputs[1].default_value = area
+    feed(g, total.outputs["Total"], small.inputs[0])
+    drop = node(g, "GeometryNodeDeleteGeometry", 60, 100)
+    drop.domain = "FACE"
+    feed(g, source, drop.inputs["Geometry"])
+    feed(g, small.outputs[0], drop.inputs["Selection"])
+    output(g, drop.outputs[0], 280)
+
+
+def hem_rim(obj, ctrl, mm):
+    """Round the open edge of the sheet: wheel arches, sills and every other free border."""
+    rim = obj.modifiers.new("02 | Hemmed rim", "BEVEL")
+    rim.limit_method = "ANGLE"
+    rim.angle_limit = math.radians(60)  # only the two borders of the sheet are this sharp
+    rim.offset_type = "OFFSET"
+    rim.use_clamp_overlap = True
+    rim.harden_normals = False
+    rim.miter_outer = "MITER_ARC"
+    link(rim, "width", ctrl, "Inner", 1 / mm)
+    link(rim, "segments", ctrl, "Segments")
+
+
 def embedded(ob, master, item, mm, ctrl, group):
     rail = prepare_rail(item)
     key = item["id"]
@@ -363,6 +399,8 @@ def embedded(ob, master, item, mm, ctrl, group):
         ("Depth mm", "Depth " + key),
         ("Pitch mm", "Pitch " + key),
         ("Bevel mm", "Bevel"),
+        ("Inner mm", "Inner"),
+        ("Thickness mm", "Thickness"),
         ("Profile", "Profile"),
         ("Segments", "Segments"),
     ]:
@@ -424,11 +462,12 @@ def setup(spec, master, mm):
         shelf = library()
         tool = shelf[-1]
         set_controls(ctrl, spec)
-        for item in spec["cuts"]:
+        for item in [*spec["cuts"], *spec.get("corners", [])]:
             prepare_rail(item)
             clear_blade(skin, item, mm, ctrl, shelf[1])
+        hem_rim(obj, ctrl, mm)
     cutters = []
-    for item in spec["cuts"]:
+    for item in [*spec["cuts"], *(spec.get("corners", []) if use_profile else [])]:
         if use_profile:
             embedded(obj, skin, item, mm, ctrl, tool)
             continue
@@ -478,6 +517,8 @@ def setup(spec, master, mm):
                 "Bevel profile",
             ),
         )
+    if spec.get("offcut_mm2"):
+        drop_offcuts(obj, float(spec["offcut_mm2"]) / mm**2)
     from panel_library import library
 
     g = graph(obj, "06 | Restore skin normals", True)
@@ -498,7 +539,7 @@ def setup(spec, master, mm):
         rig.assign([skin], "cutters", hide=True)
     if cutters:
         rig.assign(cutters, "cutters")
-    guides = [scene.objects[i["rail"]] for i in spec["cuts"]]
+    guides = [scene.objects[i["rail"]] for i in [*spec["cuts"], *spec.get("corners", [])]]
     if not all(o in rig.root.children_recursive for o in guides):
         rig.assign(guides, "guides", hide=True)
     for guide in guides:

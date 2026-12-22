@@ -58,6 +58,25 @@ def audit(master, options, issues):
     for a, b in master.e:
         graph[int(a)].add(int(b))
         graph[int(b)].add(int(a))
+    # A declared fold is a real bend with a radius of its own. The skin on its two sides is judged
+    # separately, as at an open edge, so the bend neither hides a dent nor looks like one.
+    folded = set()
+    if options.get("folds_mm"):
+        from mathutils.kdtree import KDTree
+
+        line = np.asarray(options["folds_mm"], float)
+        tree = KDTree(len(line))
+        for i, q in enumerate(line):
+            tree.insert(q, i)
+        tree.balance()
+        width = float(options.get("fold_band_mm", 5.0))
+        folded = {i for i in graph if tree.find(master.p[i])[2] < width}
+        edge_of_fold = {b for a in folded for b in graph[a]} - folded
+        for a in folded:
+            for b in graph.pop(a):
+                if b in graph:
+                    graph[b].discard(a)
+        rim = (rim | edge_of_fold) - folded
     band = rim | {v for k in rim for v in graph[k]}
     zones = {
         "rim": sorted(rim),
@@ -82,7 +101,7 @@ def audit(master, options, issues):
     ids = ts.ravel()
     order = np.argsort(ids)
     starts = np.searchsorted(ids[order], np.arange(len(master.p) + 1))
-    data = dict(limits=limits, rings=radii, vertices=count, zones={})
+    data = dict(limits=limits, rings=radii, vertices=count, fold_vertices=len(folded), zones={})
     for zone, vertices in zones.items():
         if not vertices:
             continue

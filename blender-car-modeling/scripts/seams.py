@@ -8,12 +8,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bpy
 import numpy as np
 from mathutils import Vector
-from mathutils.kdtree import KDTree
 from curve_math import bezier_samples, by_length, closest, fit
 from panel_audit import Panel
 from qa_native import coords
 from quality import check, flag, read, result, summary, valid_name, write
 from rails import bezier
+from sheet import CORNER_MM, EDGE_MM, HEM_MM, SHEET_MM, radius_field
+import rounding
+import making
 
 
 def load(name, mm):
@@ -66,7 +68,49 @@ def rim(panel):
     f = np.asarray(panel.faces)
     e = np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), 1)
     u, n = np.unique(e, axis=0, return_counts=True)
-    return panel.p[np.unique(u[n == 1])]
+    return panel.p[np.unique(u[n == 1])], u[n == 1]
+
+
+def ring_at(panel, border, spot):
+    """The closed border loop of the sheet that passes a point."""
+    link = {}
+    for a, b in border.tolist():
+        link.setdefault(a, []).append(b)
+        link.setdefault(b, []).append(a)
+    ids = np.array(list(link))
+    start = int(ids[np.linalg.norm(panel.p[ids] - spot, axis=1).argmin()])
+    loop, last, now = [start], None, start
+    while True:
+        step = next((k for k in link[now] if k != last), None)
+        if step is None or step == start:
+            break
+        loop.append(step)
+        last, now = now, step
+    return np.asarray(panel.p[loop + [start]], float)
+
+
+def fold_lines(master, mm):
+    """Points along the pressed fold lines of the body, and how far their round reaches."""
+    rounds = [m for m in master.modifiers if m.type == "BEVEL" and m.limit_method == "WEIGHT"]
+    if not rounds or "fold_reach_mm" not in master:
+        return [], 0.0
+    for m in rounds:
+        m.show_viewport = False
+    bpy.context.view_layer.update()
+    ev = master.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    me = ev.to_mesh()
+    tag = np.empty(len(me.edges), "f")
+    me.attributes["bevel_weight_edge"].data.foreach_get("value", tag)
+    world = np.array(ev.matrix_world)
+    out = []
+    for i in np.where(tag > 1e-4)[0]:
+        a, b = (world[:3, :3] @ np.array(me.vertices[v].co) + world[:3, 3] for v in me.edges[i].vertices)
+        out += [(a + (b - a) * t) * mm for t in (0, 0.25, 0.5, 0.75, 1)]
+    ev.to_mesh_clear()
+    for m in rounds:
+        m.show_viewport = True
+    bpy.context.view_layer.update()
+    return np.round(out, 2).tolist(), float(master["fold_reach_mm"])
 
 
 def along(path, q):
@@ -76,8 +120,12 @@ def along(path, q):
     return d / np.linalg.norm(d)
 
 
-def meet(panel, line, rail, join):
-    """End a line exactly on another one: trim an overshoot, or carry on straight ahead."""
+def meet(panel, line, rail, join, width, room):
+    """End a line on another one: trim an overshoot, or carry on straight ahead.
+
+    The tool ends square to its own line. Where two lines meet at a slant it stops early, so that it
+    cannot nick the far panel. The rounded corners open what is left.
+    """
     s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(line, axis=0), axis=1))]
     fine = np.linspace(max(0, s[-1] - 3 * join), s[-1], 200)
     tail = np.stack([np.interp(fine, s, x) for x in line.T], 1)
@@ -94,43 +142,13 @@ def meet(panel, line, rail, join):
     # Leave room for the last span, so the end does not kink.
     kept = line[s < stop - 6]
     line = np.vstack([kept, end])
-    angle = np.degrees(np.arccos(np.clip(abs(along(line, end) @ along(rail, end)), 0, 1)))
-    return line, float(angle)
-
-
-def islands(panel, paths, least_mm2=500):
-    """Areas of the separate panels, counted on the uncut skin before anything is cut."""
-    if not paths:
-        return [1.0]
-    f = np.asarray(panel.faces)
-    p = np.asarray(panel.p, float)[f]
-    centre = p.mean(1)
-    radius = np.linalg.norm(p - centre[:, None], axis=2).max(1)
-    dense = np.vstack([by_length(q, max(2, int(np.linalg.norm(np.diff(q, axis=0), axis=1).sum()))) for q in paths])
-    tree = KDTree(len(dense))
-    for i, q in enumerate(dense):
-        tree.insert(q, i)
-    tree.balance()
-    blocked = np.array([tree.find(c)[2] < r + 0.5 for c, r in zip(centre, radius)])
-    edge = np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), 1)
-    owner = np.tile(np.arange(len(f)), 3)
-    k = np.lexsort((edge[:, 1], edge[:, 0]))
-    same = (edge[k][1:] == edge[k][:-1]).all(1)
-    root = list(range(len(f)))
-
-    def find(i):
-        while root[i] != i:
-            root[i] = root[root[i]]
-            i = root[i]
-        return i
-
-    for a, b in zip(owner[k][1:][same].tolist(), owner[k][:-1][same].tolist()):
-        if not blocked[a] and not blocked[b]:
-            root[find(a)] = find(b)
-    label = np.array([find(i) for i in range(len(f))])
-    area = 0.5 * np.linalg.norm(np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), axis=1)
-    size = np.bincount(label[~blocked], area[~blocked])
-    return sorted((float(x) for x in size if x > least_mm2), reverse=True)
+    angle = float(np.degrees(np.arccos(np.clip(abs(along(line, end) @ along(rail, end)), 0, 1))))
+    a = np.radians(max(angle, 5))
+    rest = max(0.0, (width * np.cos(a) - 0.4 * room) / np.sin(a))
+    if rest > 0:
+        d = line[-1] - line[-2]
+        line = np.vstack([line[:-1], end - d / np.linalg.norm(d) * min(rest, 0.8 * np.linalg.norm(d))])
+    return line, end, angle, float(rest)
 
 
 def run(spec, out, trial=None):
@@ -146,8 +164,9 @@ def run(spec, out, trial=None):
         if m.type == "SUBSURF":
             m.levels = m.render_levels = level
     bpy.context.view_layer.update()
+    folds, fold_reach = fold_lines(master, mm)
     panel = Panel(master, bpy.context.evaluated_depsgraph_get(), mm)
-    edge = rim(panel)
+    edge, border = rim(panel)
     snap, reach = float(spec.get("snap_mm", 5)), float(spec.get("lift_mm", 12))
     issues, rows, cuts = [], {}, []
     from hierarchy import Vehicle
@@ -155,15 +174,54 @@ def run(spec, out, trial=None):
     rig = Vehicle(spec.get("root", "Vehicle"))
     mat = bpy.data.materials.new("Cut guide")
     mat.diffuse_color = (0.9, 0.25, 0.1, 1)
-    gap_mm, bevel_mm = float(spec.get("gap_mm", 4)), float(spec.get("bevel_mm", 0.6))
+    asked = spec.get("gap_mm")
+    bevel_mm = float(spec.get("bevel_mm", EDGE_MM))
+    thickness = float(spec.get("thickness_mm", HEM_MM))
+    assumed = []
+    check(2.1 * bevel_mm <= thickness, "The inner and outer edge radius do not fit in this thickness_mm")
+    want = spec.get("corner_mm", CORNER_MM)
+    if "corner_mm" not in spec:
+        assumed.append(f"Panel corners use a radius of {CORNER_MM:g} mm. Read it from a photo and set corner_mm.")
+    if bevel_mm < SHEET_MM + 0.2:
+        assumed.append(f"An edge radius of {bevel_mm:g} mm is sharper than folded {SHEET_MM:g} mm steel. Real hems start near {SHEET_MM + 0.2:g} mm.")
+
+    def corner_radius(key):
+        value = want.get(key, want.get("default", CORNER_MM)) if isinstance(want, dict) else want
+        return radius_field(value, "corner_mm", max(1.0, 1.4 * bevel_mm))
+
+    def up(q):
+        return np.array(panel.tree.find_nearest(Vector(q))[1])
     join = float(spec.get("join_mm", 15))
+    family = {}
+    for key, names in spec["lines"].items():
+        first = scene.objects.get(names[0] if isinstance(names, list) else names)
+        family[key] = str(first.get("family", "")) if first else ""
+    gaps = {}
+
+    def set_gap(key, host=None):
+        if isinstance(asked, dict) and key in asked:
+            gaps[key] = float(asked[key])
+        elif asked is not None and not isinstance(asked, dict):
+            gaps[key] = float(asked)
+        else:
+            gaps[key] = making.gap_for(family[key], family.get(host, ""))
+        check(0.3 <= gaps[key] <= 40, f"{key}: use a gap between 0.3 and 40 mm")
+
+    for key in family:
+        set_gap(key)
+    if not isinstance(asked, (int, float)):
+        assumed.append("Openings without a measured gap_mm use values that are usual in production.")
     laid = {}
     for key, names in spec["lines"].items():
         valid_name(key)
         path, closed = chain(names if isinstance(names, list) else [names], mm, snap)
-        path = spread(path, 12.0)
+        path, turns, missed = rounding.blunt(path, closed, corner_radius(key) + gaps[key] / 2, up, panel.tree)
+        for q in missed:
+            flag(issues, "CORNER_ROOM", key, "There is no room for this corner radius. Use a smaller corner_mm.",
+                 "REVIEW", xyz_mm=q, radius_mm=corner_radius(key))  # fmt: skip
+        path = rounding.follow(path)
         foot, normal, lift = lay(panel, path)
-        rows[key] = dict(curves=names, closed=closed, lift_mm=summary(lift), joins=[])
+        rows[key] = dict(rounded_turns_deg=[round(t) for t in turns], curves=names, closed=closed, lift_mm=summary(lift), joins=[])
         if lift.max() > reach:
             i = int(lift.argmax())
             flag(issues, "SEAM_OFF_BODY", key,
@@ -188,6 +246,10 @@ def run(spec, out, trial=None):
                      "This end stops inside the body. Join it to another line or close the loop." + near,
                      edge_mm=rim_mm)  # fmt: skip
     order = sorted(laid, key=lambda k: any(laid[k]["ends"].values()))
+    for key in order:
+        hosts = [h for h in laid[key]["ends"].values() if h]
+        if hosts:
+            set_gap(key, hosts[0])
     made, spots = {}, []
     for key in order:
         a, row = laid[key], rows[key]
@@ -197,25 +259,33 @@ def run(spec, out, trial=None):
             if host is None:
                 # A free end must pass the open edge, or the panel stays attached by a sliver.
                 way = line[-1] - line[-7]
+                way /= np.linalg.norm(way)
                 rim_mm = np.linalg.norm(edge - line[-1], axis=1).min()
-                line = np.vstack([line, line[-1] + way / np.linalg.norm(way) * (rim_mm + 12)])
+                # The edge may run at a slant, so walk to where the sheet really ends.
+                ahead = line[-1] + way * np.arange(0, 4 * rim_mm + 5, 0.5)[:, None]
+                lies = rounding.outward_reach(panel.tree, ahead)
+                line = np.vstack([line, line[-1] + way * (lies + 14)])
             else:
                 rail = made.get(host, laid[host]["foot"])
-                line, angle = meet(panel, line, rail, join)
-                spots.append((key, host, line[-1]))
+                line, spot, angle, rest = meet(panel, line, rail, join, gaps[key] / 2 + 1.4 * bevel_mm, gaps[host])
+                spots.append((key, host, spot))
                 row["joins"].append(host)
-                # The tool ends square to its own line and must stay inside the other opening.
-                slip = (gap_mm / 2 + bevel_mm) / np.tan(np.radians(angle))
-                if slip > 0.85 * gap_mm / 2:
+                row["rest_mm"] = max(rest, row.get("rest_mm", 0))
+                row.setdefault("joint_deg", []).append(round(angle))
+                if angle < 30:
                     flag(issues, "SEAM_JOINT_ANGLE", key,
-                         f"It meets {host} at {angle:.0f} degrees. Turn the last stretch closer to a right angle.",
-                         "REVIEW", degrees=float(angle), xyz_mm=line[-1])  # fmt: skip
+                         f"It meets {host} at {angle:.0f} degrees and leaves a needle of sheet metal. "
+                         "Check which line ends where in the photo.",
+                         "REVIEW", degrees=angle, xyz_mm=spot)  # fmt: skip
             foot = line if end == -1 else line[::-1]
         normal = lay(panel, foot)[1]
         out_axis = normal.sum(0) / max(np.linalg.norm(normal.sum(0)), 1e-9)
         row["min_normal_cos"] = float((normal @ out_axis).min())
         pts = foot[:-1] if closed else foot
-        c, _ = fit(pts / mm, 0.0004, closed, maxcv=min(120, len(pts)))
+        if row["rounded_turns_deg"]:
+            c = rounding.through(pts / mm, closed)
+        else:
+            c, _ = fit(pts / mm, 0.0004, closed, maxcv=min(128, len(pts)))
         ob = bezier("Cut " + key, c, closed, mat, scene.collection)
         ob.data.bevel_depth = 0
         ob["role"] = "parting"
@@ -226,14 +296,18 @@ def run(spec, out, trial=None):
         free = [h is None for h in (a["ends"].get(0, ""), a["ends"].get(-1, ""))]
         d = lay(panel, again[24 * free[0] : len(again) - 24 * free[1]])[2]
         row["on_skin_mm"] = float(d.max())
+        row["fit_mm"] = float(closest(again, foot)[0].max())
+        if row["fit_mm"] > 1.0:
+            flag(issues, "SEAM_RIPPLE", key, "The laid line left the drawn one.", mm=row["fit_mm"])
         if d.max() > 1.5:
             flag(issues, "SEAM_RIPPLE", key, "The laid line cuts across a tight corner. Add marks there.", mm=float(d.max()))
         # One direction serves a flat opening. A line that wraps around the body follows its skin.
-        cuts.append(dict(id=key, rail=ob.name, gap_mm=gap_mm,
+        cuts.append(dict(id=key, rail=ob.name, gap_mm=gaps[key],
                          out=out_axis.tolist() if row["min_normal_cos"] >= 0.85 else "skin",
-                         pitch_mm=float(spec.get("pitch_mm", 6)),
+                         # Just deep enough for the sheet. A deep tool folds over itself in tight bends.
+                         depth_mm=max(20.0, 6 * thickness), pitch_mm=float(spec.get("pitch_mm", 6)),
                          samples=int(np.clip(np.linalg.norm(np.diff(again, axis=0), axis=1).sum() / 25, 81, 401)),
-                         joins=row["joins"]))  # fmt: skip
+                         joins=row["joins"], rest_mm=row.get("rest_mm", 0.0)))  # fmt: skip
     keys = list(made)
     for i, a in enumerate(keys):
         for b in keys[i + 1 :]:
@@ -246,13 +320,96 @@ def run(spec, out, trial=None):
                 # Two lines that cross completely.
                 k = int(d.argmin())
                 slope = np.degrees(np.arccos(np.clip(abs(along(pa, pa[k]) @ along(pb, pa[k])), 0, 1)))
-                joint = [pa[k]] if slope > 50 else []
+                joint = [pa[k]] if slope > 30 else []
+                spots += [(a, b, q) for q in joint]
             clear = np.array([all(np.linalg.norm(q - s) > 30 for s in joint) for q in pa])
-            if (d[clear] < gap_mm * 2.5).any():
+            if (d[clear] < 1.25 * (gaps[a] + gaps[b])).any():
                 k = int(np.where(clear, d, np.inf).argmin())
                 flag(issues, "SEAMS_TOUCH", a, f"Runs too close beside {b} for two separate gaps.", "REVIEW",
                      mm=float(d[k]), xyz_mm=pa[k])  # fmt: skip
-    pieces = islands(panel, list(made.values()))
+    panels = making.inspect(panel, made)
+    pieces = [r["area_cm2"] for r in panels]
+    for code, where, action, extra in making.judge(panels)[0]:
+        flag(issues, code, where, action, "REVIEW", **extra)
+    assumed += making.judge(panels)[1]
+    # No panel has a sharp corner. Round every joint, and every end at an open edge of the sheet.
+    joints, arcs, tips = [], [], [4.0 * thickness**2]
+
+    def join_up(key, spot, arms, wide, floor=0.05, open_from=99):
+        joint = dict(cut=key, xyz_mm=spot.tolist(), reach_mm=0.0)
+        for a, b, angle, which in rounding.pairs(arms, up(spot)):
+            goal = corner_radius(key)
+            gap_mm = min(wide[w] for w in which)
+            shift = tuple((wide[w] - gap_mm) / 2 - 0.15 * (w >= open_from) for w in which)
+            bend = max(np.arccos(np.clip(rounding.tangent(q)[2] @ rounding.tangent(q)[min(60, len(q) - 3)], -1, 1)) / 15
+                       for q in (a, b))  # fmt: skip
+            # The corner tool runs a hair inside the openings it links. Walls that coincide cannot be cut.
+            slack = min(0.15, floor + float(spec.get("pitch_mm", 6)) ** 2 * bend / 8)
+            made_arc = rounding.arc(a, b, spot, up(spot), goal + gap_mm / 2 - slack, panel.tree,
+                                   free=tuple(w >= open_from for w in which), shift=shift)  # fmt: skip
+            if made_arc is None:
+                flag(issues, "CORNER_ROOM", key, "There is no room for this corner radius. Use a smaller corner_mm.",
+                     "REVIEW", xyz_mm=spot, radius_mm=goal)  # fmt: skip
+                continue
+            tips.append(rounding.offcut(goal + gap_mm, angle, thickness))
+            joint["reach_mm"] = max(joint["reach_mm"], made_arc["reach"])
+            arcs.append(dict(made_arc, radius=goal, slack=slack, gap=gap_mm))
+        joints.append(joint)
+
+    if not issues:
+        for key, host, spot in spots:
+            arms, wide = [], []
+            for k in (key, host):
+                line = made[k]
+                if not laid[k]["closed"] and laid[k]["ends"].get(0) and np.linalg.norm(line[0] - spot) < join:
+                    line = np.vstack([spot, line])
+                if not laid[k]["closed"] and laid[k]["ends"].get(-1) and np.linalg.norm(line[-1] - spot) < join:
+                    line = np.vstack([line, spot])
+                arms += rounding.branches(line, spot, laid[k]["closed"], 90)
+                wide += [gaps[k]] * (len(arms) - len(wide))
+            join_up(key, spot, arms, wide)
+        for key in keys:
+            for end in [e for e, h in laid[key]["ends"].items() if h is None]:
+                line = made[key] if end == -1 else made[key][::-1]
+                ring = ring_at(panel, border, line[-1])
+                line = rounding.dense(line)
+                tail = line[-240:]
+                way = tail[-1] - tail[0]
+                d, foot, _ = closest(ring, tail)
+                foot = foot[int(d.argmin())]
+                # Beyond the edge there is no skin to lie on, so crossings are found in its tangent plane.
+                foot = rounding.crossing(ring, tail, foot, up(foot))
+                beside = rounding.outside(ring, foot, way, up(foot), gaps[key] / 2)
+                spot = rounding.crossing(beside, tail, foot, up(foot))
+                inward = max(rounding.branches(line, spot, False, 90), key=lambda q: -(q[-1] - q[0]) @ way)
+                join_up(key, spot, [inward, *rounding.branches(beside, spot, False, 90)], [gaps[key]] * 3, 0.1, 1)
+    # Tips behind a rounded corner come loose and are dropped by size. A real part must be clearly bigger.
+    drop = 1.3 * max(tips)
+    if panels and min(r["area_cm2"] for r in panels) * 200 < 1.5 * drop:
+        flag(issues, "PART_LIKE_OFFCUT", min(panels, key=lambda r: r["area_cm2"])["lines"][0],
+             "This part is as small as the waste of the corner rounding. Use a smaller corner_mm next to it.",
+             "REVIEW", area_cm2=min(r["area_cm2"] for r in panels))  # fmt: skip
+    tools = []
+    width = max(gaps.values(), default=4) + 2.8 * bevel_mm + 2
+    for a in arcs:
+        # One tool may hold many corners as long as they keep clear of each other.
+        for t in tools:
+            if t[0]["gap"] == a["gap"] and all(closest(b["path"], a["path"])[0].min() > width for b in t):
+                t.append(a)
+                break
+        else:
+            tools.append([a])
+    rounds = []
+    for i, t in enumerate(tools):
+        key = f"Corners{i + 1}"
+        ob = rounding.curve("Cut " + key, [a["path"] for a in t], mm, mat, scene.collection)
+        ob["role"] = "parting"
+        ob["shape_basis"] = scene.get("guide_basis", "measured")
+        slack = max(a["slack"] for a in t)
+        rounds.append(dict(id=key, rail=ob.name, gap_mm=t[0]["gap"] - 2 * slack, slack_mm=slack, out="skin", pitch_mm=1.5, depth_mm=max(12.0, 4 * thickness),
+                           arcs=[dict(radius_mm=a["radius"], centre_mm=a["centre"].tolist(),
+                                      probe_mm=a["middle"][[len(a["middle"]) * n // 4 for n in (1, 2, 3)]].tolist())
+                                 for a in t]))  # fmt: skip
     witness = []
     names = list(dict.fromkeys(spec.get("witness", [])))
     for n in list(names):
@@ -267,25 +424,30 @@ def run(spec, out, trial=None):
         scope="Parting lines on the uncut body. The cut is a separate step.",
         basis=scene.get("guide_basis", "measured"),
         issues=issues,
+        assumed=assumed,
         lines=rows,
-        panels_cm2=[round(a / 100) for a in pieces],
+        corners=[dict(cut=j["cut"], xyz_mm=j["xyz_mm"]) for j in joints],
+        panels_cm2=pieces,
+        panels=panels,
         trial=None,
         ready_for_panel_trial=False,
         brief={k: round(r["lift_mm"]["maximum"], 1) for k, r in rows.items()},
         cut=dict(master=master.name, output=spec.get("output", "Panels"), root=spec.get("root", "Vehicle"),
-                 thickness_mm=2.0, bevel_mm=bevel_mm, expected_islands=len(pieces),
+                 thickness_mm=thickness, bevel_mm=bevel_mm, corners=rounds, joints=joints, offcut_mm2=round(drop, 1), expected_islands=len(pieces),
                  # The agent confirms the body in both views before changing this word.
                  shape_review="pending", witness_mm=witness, witness_tolerance_mm=float(spec.get("witness_mm", 10)),
                  # Inspect every vertex of the body, not a sample.
-                 flow=dict(budget=min(250000, len(panel.p) + 100)),
+                 flow=dict(budget=min(250000, len(panel.p) + 100),
+                           **(dict(folds_mm=folds, fold_band_mm=fold_reach + 2.5) if folds else {})),
                  # Other samplings of the same line, judged with the same limits.
                  alternate_pitch_mm=[{c["id"]: round(min(25.0, max(1.0, c["pitch_mm"] * k)), 2) for c in cuts}
+                                     | {c["id"]: round(c["pitch_mm"] * k, 2) for c in rounds}
                                      for k in (0.92, 1.09, 0.84, 1.17, 0.77)],
                  intersection_budget=max(160000, 4 * len(panel.faces)), cuts=cuts, line_approval=spec.get("line_approval")),
     )  # fmt: skip
     if not issues and trial:
         check(trial.suffix == ".blend" and not trial.exists(), "Fresh .blend required")
-        rig.assign([scene.objects["Cut " + k] for k in made], "guides")
+        rig.assign([scene.objects["Cut " + k] for k in [*made, *(r["id"] for r in rounds)]], "guides")
         bpy.ops.wm.save_as_mainfile(filepath=str(trial.resolve()), copy=True)
         data["trial"] = trial.name
         write(out.with_name("cut.json"), data["cut"])

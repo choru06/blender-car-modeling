@@ -11,10 +11,11 @@ from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 from mesh_tracking import positions, triangles
 from quality import check, flag, read, result, summary, write
+from sheet import FOLD_MM, hard_edges, least_radius, radius_field, setback
 from shell_geometry import connected, extent
 
 
-def make(name, plan, level, mm):
+def make(name, plan, level, mm, radius=FOLD_MM):
     data = bpy.data.meshes.new(name + " cage")
     data.from_pydata((plan["control"] / mm).tolist(), [], plan["quads"].tolist())
     data.update()
@@ -36,7 +37,56 @@ def make(name, plan, level, mm):
     sub = ob.modifiers.new("Design Catmull-Clark", "SUBSURF")
     sub.levels = sub.render_levels = level
     sub.boundary_smooth = "PRESERVE_CORNERS"
+    if len(plan["sharp"]):
+        bend(ob, plan, index, radius, mm)
     return ob
+
+
+def bend(ob, plan, index, radius, mm):
+    """Give every fold the radius a press can make. The cage keeps its clean single line."""
+    data = ob.data
+    use = {}
+    for poly in data.polygons:
+        for key in poly.edge_keys:
+            use[tuple(sorted(key))] = use.get(tuple(sorted(key)), 0) + 1
+    inner = [k for k in (tuple(sorted((int(a), int(b)))) for a, b in plan["sharp"]) if use.get(k) == 2]
+    if not inner:
+        return
+    weight = data.attributes.new("bevel_weight_edge", "FLOAT", "EDGE")
+    for i, k in enumerate(inner):
+        weight.data[index[k]].value = i + 1.0  # carried unchanged to the subdivided edges
+    dg = bpy.context.evaluated_depsgraph_get()
+    dg.update()
+    me = ob.evaluated_get(dg).to_mesh()
+    tag = np.empty(len(me.edges), "f")
+    me.attributes["bevel_weight_edge"].data.foreach_get("value", tag)
+    sides = {}
+    for poly in me.polygons:
+        for key in poly.edge_keys:
+            sides.setdefault(tuple(sorted(key)), []).append(poly.normal.copy())
+    turns = [[] for _ in inner]
+    for e, t in zip(me.edges, tag):
+        pair = sides.get(tuple(sorted(e.vertices)), ())
+        if t > 0.5 and len(pair) == 2:
+            turns[int(round(t)) - 1].append(np.degrees(pair[0].angle(pair[1], 0.0)))
+    ob.evaluated_get(dg).to_mesh_clear()
+    turn = np.array([np.mean(t) if t else 0.0 for t in turns])
+    real = np.maximum(radius, least_radius(turn))
+    # Where the line fades out the strip narrows but never stops, or its end would pinch the skin.
+    reach = np.maximum(setback(turn, real), 0.4)
+    top = max(float(reach.max()), 1e-3)
+    for k, r in zip(inner, reach):
+        weight.data[index[k]].value = float(r / top)
+    mod = ob.modifiers.new("Sheet metal radius", "BEVEL")
+    mod.limit_method = "WEIGHT"
+    mod.offset_type = "OFFSET"
+    mod.width = top / mm
+    mod.segments = 4
+    mod.use_clamp_overlap = True
+    mod.harden_normals = True
+    ob["fold_reach_mm"] = top
+    ob["fold_turn_deg"] = [float(turn.min()), float(turn.max())]
+    ob["fold_radius_mm"] = [float(real[turn > 1].min()), float(real[turn > 1].max())] if (turn > 1).any() else []
 
 
 def surface(ob, mm):
@@ -73,22 +123,43 @@ def settled(a, b):
     return dict(gap_p95_mm=float(np.percentile(gap, 95)), turn_p95_deg=float(np.percentile(turn, 95)))
 
 
+def radius_of(spec):
+    return radius_field(spec.get("fold_radius_mm", FOLD_MM), "fold_radius_mm", 1)
+
+
 def judge(ob, plan, note, samples, spec, mm):
     issues, assumptions = [], []
     name = ob.name
     p, tri = surface(ob, mm)
-    sub = ob.modifiers[0]
-    sub.show_viewport = False
-    bpy.context.view_layer.update()
-    raw, raw_tri = surface(ob, mm)
-    sub.show_viewport = True
-    bpy.context.view_layer.update()
+
+    def bare(*names):
+        mods = [m for m in ob.modifiers if m.type in names]
+        for m in mods:
+            m.show_viewport = False
+        bpy.context.view_layer.update()
+        found = surface(ob, mm)
+        for m in mods:
+            m.show_viewport = True
+        bpy.context.view_layer.update()
+        return found
+
+    raw, raw_tri = bare("SUBSURF", "BEVEL")
+    line = bare("BEVEL")[0] if "fold_reach_mm" in ob else p
     stats = dict(note, dimensions=extent(p))
     # Blender keeps the original vertices first. A changed rule would show up here at once.
-    miss = np.linalg.norm(p[: len(plan["target"])] - plan["target"], axis=1)
+    miss = np.linalg.norm(line[: len(plan["target"])] - plan["target"], axis=1)
     stats["limit_mm"] = float(miss.max())
     if miss.max() > 0.5:
         flag(issues, "SUBD_MISMATCH", name, "The subdivided surface left the plan.", mm=float(miss.max()))
+    if "fold_reach_mm" in ob:
+        stats["folds"] = dict(
+            turn_deg=list(ob["fold_turn_deg"]), radius_mm=list(ob["fold_radius_mm"]), reach_mm=ob["fold_reach_mm"]
+        )
+    edge = hard_edges(p, tri)
+    stats["hard_edges"] = edge["count"]
+    if edge["count"]:
+        flag(issues, "HARD_EDGE", name, "Sheet metal has no edge without a radius. List this line in creases.",
+             xyz_mm=edge["xyz_mm"][0], length_mm=edge["length_mm"], turn_deg=float(edge["turn_deg"].max()))  # fmt: skip
     skin = connected(tri)
     stats["topology"] = skin
     if skin["components"] != 1 or note["pieces"] != 1:
@@ -142,6 +213,14 @@ def judge(ob, plan, note, samples, spec, mm):
         stats["mirror_mm"] = float(m.max())
         if m.max() > 0.5:
             flag(issues, "MIRROR_DRIFT", name, "The two halves differ.", mm=float(m.max()))
+    if "folds" in stats and "fold_radius_mm" not in spec:
+        flag(assumptions, "FOLD_RADIUS_ASSUMED", name,
+             "No radius was measured for the fold lines. Read it from a close photo and set fold_radius_mm.",
+             "REVIEW", radius_mm=stats["folds"]["radius_mm"])  # fmt: skip
+    if "folds" in stats and max(stats["folds"]["radius_mm"], default=0) > radius_of(spec) + 0.01:
+        flag(assumptions, "FOLD_AT_LIMIT", name,
+             "A flat fold cannot be pressed this sharp. The smallest possible radius is used there.",
+             "REVIEW", radius_mm=stats["folds"]["radius_mm"], turn_deg=stats["folds"]["turn_deg"])  # fmt: skip
     if not held:
         flag(assumptions, "SHAPE_UNCHECKED", name, "List independent sections in check.", "REVIEW")
     if note["bridges"]:
@@ -176,7 +255,7 @@ def run(spec, plan, folder, out, trial):
     for i, (file, note) in enumerate(zip(plan["files"], plan["notes"])):
         with np.load(folder / file) as f:
             data = {k: f[k] for k in f.files}
-        ob = make(name, data, level, mm)
+        ob = make(name, data, level, mm, radius_of(spec))
         rec = judge(ob, data, note, samples, spec, mm)
         attempts.append(rec)
         plans.append(data)
@@ -197,7 +276,7 @@ def run(spec, plan, folder, out, trial):
     best = attempts[chosen] if chosen is not None else None
     if best:
         best["assumptions"] = plan.get("layout", []) + best["assumptions"]
-    ob = make(name, plans[chosen], level, mm) if best else None
+    ob = make(name, plans[chosen], level, mm, radius_of(spec)) if best else None
     last = best or attempts[-1]
     estimated = scene.get("guide_basis") == "estimated"
     issues = list(last["issues"])

@@ -5,7 +5,7 @@ description: Reconstruct vehicles from photos, patent sheets or orthographic dra
 
 # Automotive surfacing and metrology
 
-Version 2.11. Tested with Blender 5.3.1. Includes [a live example](assets/PanelDemo.blend) and [six geometry node assets](assets/VehicleNodes.blend).
+Version 2.12. Tested with Blender 5.3.1. Includes [a live example](assets/PanelDemo.blend) and [six geometry node assets](assets/VehicleNodes.blend).
 
 ## Default when the user sends photos and asks for a car
 
@@ -39,11 +39,12 @@ Use a saved working copy. The entry point is [scripts/car.py](scripts/car.py). S
 4. **Build a continuous outer skin after the line decision.** Use longitudinal design rails and cross sections. Match homologous features before distributing quad rows. Verify the crown, concavity and inflections between guides with independent ribs. Silhouette contacts move with view. Highlights, color breaks and decals are insufficient evidence for a crease. See [3D placement and topology](references/modeling.md) and [broad corrections](references/workflow.md).
 5. **Preserve the base cage.** Use the live Catmull–Clark result for matching, then switch subdivision off and inspect the same stations. Keep purposeful low-density controls, smooth knot spacing and protected character lines. Check across sparse areas, poles and joins in gloss and stripe views. If a solution needs distorted control points, refine the cage locally or change correspondence. Do not add subdivision levels to mask a bad cage.
 6. **Cut last.** Validate the unbroken shell in both states, against held-out references and under moving reflections. Keep a master checkpoint. Only then use [procedural cutting](references/cutting.md). Derive thickness, cuts and lip bevels from a separate live output that references the intact master. Keep gap, pitch, depth, bevel, profile and segments editable. Run cutcheck after any change. Compare evaluated split normals at the original perimeter and cut lips against the master. A clean silhouette or unchanged polygon normals alone do not prove clean reflection flow.
-7. **Organize and verify.** Use one vehicle root. Assign meaningful stable names and role collections. Keep controls accessible, hide tools and QA by default, remove no unrelated data. Preserve world space. Check saved files after reopening. Report what was measured, which shots failed, unresolved parts, geometric tolerances and estimated dimensions.
+7. **Make it buildable.** Nothing on a real car is folded to a line or cornered at a perfect angle. Every edge, fold, panel corner and free border has a radius, openings differ by part, and each panel must leave its die. Read [how a car is made](references/making.md) before choosing folds, gaps, corners or part splits. Prefer radii and gaps read from photos and disclose every default the report lists under assumed.
+8. **Organize and verify.** Use one vehicle root. Assign meaningful stable names and role collections. Keep controls accessible, hide tools and QA by default, remove no unrelated data. Preserve world space. Check saved files after reopening. Report what was measured, which shots failed, unresolved parts, geometric tolerances and estimated dimensions.
 
 ## Error policy
 
-- [Identify corner shape](references/corner-review.md) before smoothing. Inspect automatic turn candidates, compare the apex and shoulders against independent 3D samples and distinguish a line bend from a surface transition. Preserve a sharp junction, flat chamfer or radius according to the evidence. A line between two distant banks cannot determine this. Mark unresolved widths explicitly.
+- [Identify corner shape](references/corner-review.md) before smoothing. Inspect automatic turn candidates, compare the apex and shoulders against independent 3D samples and distinguish a line bend from a surface transition. Choose between a tight radius, a chamfer and a wide radius according to the evidence. A line that looks perfectly sharp in a photo is a small radius. A line between two distant banks cannot determine this. Mark unresolved widths explicitly.
 - Use `spotcheck` on separate photographs. Freeze IDs, poses, side and arc spans. Re-clicked points must be replayed separately from model changes. Check the worst local region and regressions even when the median improves. An estimated or mirrored curve remains provisional until observed.
 
 - Separate calibration marks, fit controls, cross-view checks and withheld probes before solving. A predicted pixel or fitted intermediate sample is never a fresh observation. Keep an independent source whenever adjusting a model after viewing errors. Never weaken a threshold just to produce a pass.

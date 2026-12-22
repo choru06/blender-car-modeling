@@ -756,9 +756,22 @@ def build(spec, curves, size):
                 continue
             tags.setdefault(int(i), set()).update(r["names"])
     quads = unify(quads)
-    crease = pick({n for r in rows for n in r["names"]}, spec.get("creases", []))
+    # A row chains several saved curves. A fold is named by its own curve, so look inside the row.
+    def named(r, ids):
+        source = getattr(r["path"], "source", None)
+        t = np.linspace(*r["span"], len(ids))
+        return [r["names"] | ({source(x)} if source else set()) for x in (t[:-1] + t[1:]) / 2]
+
+    labels = [named(r, ids) for r, ids in zip(rows, chain)]
+    known = {n for row in labels for names in row for n in names if n}
+    for want in spec.get("creases", []):
+        check(pick(known, [want]), f"creases: {want} is not a line of this body. Put it in rows first.")
+    crease = pick(known, spec.get("creases", []))
     sharp = [
-        (a, b) for r, ids in zip(rows, chain) if r["names"] & set(crease) for a, b in zip(ids[:-1], ids[1:])
+        (a, b)
+        for row, ids in zip(labels, chain)
+        for names, a, b in zip(row, ids[:-1], ids[1:])
+        if names & set(crease)
     ]
     corner_ids = set(range(len(corners)))
     shift, other = 0.0, None

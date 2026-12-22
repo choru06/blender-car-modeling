@@ -16,20 +16,20 @@ Use Blender 5.3.1. Run library to generate a reusable .blend or use the bundled 
 
 | Asset | Function |
 | --- | --- |
-| Vehicle &#124; Lip profile | Generates the full-width wall section with adjustable rolled outer lips. |
+| Vehicle &#124; Lip profile | Generates the full-width wall section with adjustable rolls on the outer and the inner edge. |
 | Vehicle &#124; Conform rail | Samples in physical units, projects onto the master and uses the local normal to orient the tool. Adds a station on each facet edge the guide crosses, never closer than a sixth of the pitch, and rests the tool on both lips. |
 | Vehicle &#124; Parting tool | Produces the closed cutter and a projected center path. |
 | Vehicle &#124; Slice sheet | Applies the exact difference, joins vertices closer than 0.07 mm (less on a small roll), drops corners that only lie on a straight line and splits every face the tool touched. Intact quads stay as they were. |
 | Vehicle &#124; Restore skin normals | Transfers intact face-corner normals to the outside skin and separates side-wall shading. |
 | Vehicle &#124; Cut by object | One modifier with object inputs. The script connects controls and names each operation. |
 
-The default profile method puts the bevel in the tool cross section. Gap is nominal wall separation. Bevel is the outer shoulder width. Segments and Profile affect shape. The blade sweeps through the master along Axis. Pitch controls spacing and Depth limits the sweep. Thickness is the inward output Solidify. The derived result contains separate connected pieces in a single object. Keep this editable stack. Make a separate applied export only on request.
+The default profile method puts the bevel in the tool cross section. Gap is nominal wall separation. Bevel is the outer shoulder width, Inner the one on the inside. Together they must fit in Thickness. Segments and Profile affect shape. The blade sweeps through the master along Axis. Pitch controls spacing and Depth limits the sweep. Thickness is the inward output Solidify. The derived result contains separate connected pieces in a single object. Keep this editable stack. Make a separate applied export only on request.
 
 The script removes display thickness from the guide in the trial only. The master stays intact and hidden in the background. To change the path, unhide the rail temporarily and move its handles. Revalidate it. If role metadata, lens, scale or geometry changed, repeat earlier checks. A trial can be invalidated by later edits.
 
 For strongly curved guides use finer spacing, and for straight cuts avoid oversampling collinear edges. Optional alternate_pitch_mm is a list like [{"door":4},{"door":6}]. It only changes sampling, never acceptance thresholds, and only on the cuts that the last issues point to. Supplied pitch is never changed unless alternatives were specified. If a trial fails, do not disable overlap protection. Inspect lip profile, crossing cuts, minimum edge length and the master under different views. The optional method "native" uses external cutter objects and a weighted native Bevel. It is sensitive to tiny Boolean edges and gets the same final inspection.
 
-The profile method first prepares a hidden "<output> cut skin": the master, with any vertex that lies within 0.1 mm of a gap wall or lip slid along the surface until it is clear, and the quads beside the cut split along the diagonal they already had. Sheet and tool both read that skin, and the master itself is never edited. It stays live, so a moved guide clears its own path again. Do not delete it.
+The profile method first prepares a hidden "<output> cut skin": the master, with any vertex that lies within 0.1 mm of a gap wall or lip slid along the surface until it is clear, and the quads beside the cut split along the diagonal they already had. Sheet and tool both read that skin, and the master itself is never edited. It stays live, so a moved guide clears its own path again. Do not delete it. "05 | Drop offcuts" removes loose tips smaller than offcut_mm2, and "02 | Hemmed rim" rounds the free border of the sheet.
 
 ## Keep the reflected image stable at edges
 

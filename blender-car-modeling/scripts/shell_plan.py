@@ -49,6 +49,20 @@ class Row(net.Path):
         full = np.vstack(chain)
         s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(full, axis=0), axis=1))]
         self.holes = [(s[i] / s[-1], s[min(j, len(s) - 1)] / s[-1]) for i, j in holes]
+        self.spans, at, left = [], 0, [len(h) for h in chain]
+        named = iter(ordered)
+        for size, piece in zip(left, chain):
+            # Bridges between two curves are not in the ordered list and stay unnamed.
+            if any(i + 1 == at for i, _ in holes):
+                at += size
+                continue
+            n, _ = next(named)
+            self.spans.append((n, s[at] / s[-1], s[at + size - 1] / s[-1]))
+            at += size
+
+    def source(self, t):
+        """The saved curve that a station of this row belongs to."""
+        return next((n for n, a, b in self.spans if a - 1e-6 <= t <= b + 1e-6), None)
 
     def real(self, t):
         return not any(a + 1e-6 < t < b - 1e-6 for a, b in self.holes)

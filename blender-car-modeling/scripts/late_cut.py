@@ -15,6 +15,8 @@ from panel_audit import Panel, unit, topology
 from qa_native import coords
 from curve_math import bezier_samples, by_length, closest
 from cut_nodes import setup
+from rounding import splines
+from sheet import hard_edges
 
 
 def components(faces):
@@ -67,14 +69,31 @@ def outward(panel, item, points):
     return np.repeat(unit(np.array(item["out"], float))[None], len(points), 0)
 
 
-def joint_zone(item, width, bevel, others, mm):
+def joint_zone(item, width, bevel, others, mm, joints=()):
     """Samples of this cut that lie inside the opening of another one."""
     path, _ = sample_curve(item, mm)
     inside = np.zeros(len(path), bool)
+    for j in joints:
+        # Rounded panel corners widen the opening here on purpose.
+        inside |= np.linalg.norm(path - j["xyz_mm"], axis=1) < j["reach_mm"] + width + 1.4 * bevel
     for other, gap in others:
         line = sample_curve(dict(other, samples=401), mm)[0]
         inside |= closest(line, path)[0] < (gap + width) / 2 + 2.5 * bevel + 3
     return inside
+
+
+def headings(item, points, mm):
+    """Direction of the guide itself at every station. Chords between stations cut round corners."""
+    (a, left, right), cycle = coords(bpy.context.scene.objects[item["rail"]])
+    fine = by_length(bezier_samples(a, left, right, cycle, 64) * mm, 6001)
+    out = []
+    for q in points:
+        k = int(np.linalg.norm(fine - q, axis=1).argmin())
+        lo, hi = (k - 1, k + 1) if 0 < k < len(fine) - 1 else (max(k - 1, 0), min(k + 1, len(fine) - 1))
+        if cycle and k in (0, len(fine) - 1):
+            lo, hi = len(fine) - 2, 1
+        out.append(unit(fine[hi] - fine[lo]))
+    return out
 
 
 def plan_pitch(spec, mm):
@@ -232,7 +251,7 @@ def preflight(spec):
         loose = [
             end
             for end, h in ((0, hit[0][0] == 0), (-1, hit[-1][0] == len(pts) - 1))
-            if h and not any(closest(line, pts[end][None])[0].min() < 1.0 for line in rest)
+            if h and not any(closest(line, pts[end][None])[0].min() < 1.0 + item.get("rest_mm", 0) for line in rest)
         ]
         if not cycle and loose and not item.get("partial", False):
             flag(
@@ -267,16 +286,17 @@ def preflight(spec):
     return report, panel
 
 
-def inspect_gap(before, after, item, mm, width, thickness, bevel, issues, others=()):
+def inspect_gap(before, after, item, mm, width, thickness, bevel, issues, others=(), joints=()):
     path, closed = sample_curve(item, mm)
     axis = outward(before, item, path)
-    shared = joint_zone(item, width, bevel, others, mm)
+    ahead = headings(item, path, mm)
+    shared = joint_zone(item, width, bevel, others, mm, joints)
     reach = item.get("depth_mm", 55) / 2
     rows = []
     miss = []
     joints = 0
     for i, q in enumerate(path):
-        tangent = unit(path[min(i + 1, len(path) - 1)] - path[max(0, i - 1)])
+        tangent = ahead[i]
         hit = before.ray(q, axis[i], reach)
         if hit is None:
             continue
@@ -374,6 +394,40 @@ def inspect_gap(before, after, item, mm, width, thickness, bevel, issues, others
         center_mm=summary(off),
         lip_extent_mm=summary(extent),
     )
+
+
+def inspect_corners(before, after, spec, mm, thickness, issues):
+    """Measure the finished panel corners against the radius that was asked for."""
+    rows = []
+    for item in spec["corners"]:
+        for a in item["arcs"]:
+            centre = np.array(a["centre_mm"])
+            for q in np.array(a["probe_mm"]):
+                # Stand on the panel just inside its round corner, step out into the opening and look back.
+                full = np.linalg.norm(centre - q)
+                way = (q - centre) / full
+                foot = centre + way * (a["radius_mm"] - 1.5 * float(spec["bevel_mm"]) - 0.5)
+                p, n = (np.array(x) for x in before.tree.find_nearest(Vector(foot))[:2])
+                if np.linalg.norm(p - foot) > 1.0:
+                    continue
+                way = unit(way - n * (way @ n))
+                start = p - n * thickness / 2 + way * (full - np.linalg.norm(foot - centre))
+                hit = after.tree.ray_cast(Vector(start), Vector(-way), full)
+                found = None if hit[0] is None else full - hit[3]
+                rows.append(dict(id=item["id"], xyz_m=p / 1000, radius_mm=found, want=a["radius_mm"]))
+    bad = [r for r in rows if r["radius_mm"] is None or abs(r["radius_mm"] - r["want"]) > 0.25]
+    if bad:
+        flag(
+            issues,
+            "CORNER_RADIUS_DRIFT",
+            bad[0]["id"],
+            "The finished panel corner differs from the requested radius.",
+            affected=len(bad),
+            measured_mm=bad[0]["radius_mm"],
+            wanted_mm=bad[0]["want"],
+            xyz_m=bad[0]["xyz_m"],
+        )
+    return dict(measured=len(rows), error_mm=summary([abs(r["radius_mm"] - r["want"]) for r in rows if r["radius_mm"]]))
 
 
 def review(spec, report, before):
@@ -515,6 +569,23 @@ def review(spec, report, before):
             bevel,
             issues,
             [(o, ctr["Gap " + o["id"]]) for o in spec["cuts"] if o["id"] != k],
+            spec.get("joints", []),
+        )
+    if spec.get("corners"):
+        report["corners"] = inspect_corners(before, after, spec, mm, thick, issues)
+        for item in spec["corners"]:
+            guide_samples += splines(scene.objects[item["rail"]], mm)
+    edge = hard_edges(after.p, after.faces)
+    report["hard_edges"] = dict(count=edge["count"], length_mm=edge["length_mm"])
+    if edge["count"] and spec.get("corners") is not None:
+        flag(
+            issues,
+            "HARD_EDGE",
+            ob.name,
+            "Sheet metal has no edge without a radius. Run seams again so that every corner is rounded.",
+            count=edge["count"],
+            turn_deg=float(edge["turn_deg"].max()),
+            xyz_m=edge["xyz_mm"][0] / 1000,
         )
     # Audit the retained shell away from the new lips, including fragmented triangle interiors.
     samples = before.p[before.faces].mean(1)
@@ -631,14 +702,17 @@ def run(spec, trial=None, recheck=False):
 def culprits(spec, issues, mm):
     """Cuts named by an issue, or nearest to it. A clean cut keeps its sampling."""
     ids = [c["id"] for c in spec["cuts"]]
-    lines = {c["id"]: sample_curve(dict(c, samples=401), mm)[0] for c in spec["cuts"]}
+    lines = {c["id"]: [sample_curve(dict(c, samples=401), mm)[0]] for c in spec["cuts"]}
+    for c in spec.get("corners", []):
+        ids.append(c["id"])
+        lines[c["id"]] = splines(bpy.context.scene.objects[c["rail"]], mm)
     found = set()
     for issue in issues:
         if issue.get("where") in ids:
             found.add(issue["where"])
         elif issue.get("xyz_m") is not None:
             q = np.asarray(issue["xyz_m"], float)[None] * 1000
-            found.add(min(ids, key=lambda k: closest(lines[k], q)[0][0]))
+            found.add(min(ids, key=lambda k: min(closest(line, q)[0][0] for line in lines[k])))
         else:
             return set(ids)
     return found or set(ids)

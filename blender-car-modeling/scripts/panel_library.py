@@ -17,7 +17,8 @@ NAMES = [
     "Vehicle | Cut by object",
 ]
 FAMILY = "Automotive panel tools "
-SOURCE = FAMILY + "2.6"
+SOURCE = FAMILY + "2.7"
+TURN = 0.16  # radians between two stations on a tight bend, about 9 degrees
 LOOK = 0.05  # mm between looks for a facet edge, inside the weld so the station joins it
 WELD = 0.07  # mm; joins a station and the skin edge it lands beside
 SIZES = [
@@ -39,6 +40,8 @@ SIZES = [
     ),
     ("Segments", "INT", 4, 1, 16, "Segments per rounded shoulder"),
     ("Profile", "FLOAT", 0.5, 0.15, 0.85, "Cross section fullness. 0.5 is circular"),
+    ("Thickness mm", "FLOAT", 2.0, 0.15, 100.0, "Sheet thickness at the cut, for the inner roll"),
+    ("Inner mm", "FLOAT", 0.4, 0.01, 20.0, "Inner edge rollover. With Bevel it must fit in Thickness"),
     ("Depth mm", "FLOAT", 55.0, 2.0, 1000.0, "Total cutting tool height"),
     (
         "Units per mm",
@@ -188,21 +191,26 @@ def lip_profile():
         NAMES[0],
         SIZES,
         [("Profile curve", "GEO")],
-        "Closed two-shoulder tool profile. Flat side walls fix the gap independent of the rolls.",
+        "Closed tool profile with a roll on the outer and the inner edge. Flat walls between them fix the gap.",
     )
     G.input.location = (-2500, 0)
     G.output.location = (2310, 500)
     op = G.calc
     seg = G.inp("Segments")
-    half_count = op("ADD", seg, 4, -11, "Samples on one side")
+    # Each side: corner, lean, inner roll, outer roll, lean, corner. The inner half mirrors the outer.
+    half_count = op("ADD", op("MULTIPLY", seg, 2, -12), 6, -11, "Samples on one side")
     total = op("MULTIPLY", half_count, 2, -10, "Total samples")
     line = G.node("GeometryNodeMeshLine", -1740, 600, "Parametric section")
     G.wire(total, line.inputs["Count"])
     idx = G.node("GeometryNodeInputIndex", -2110, -330).outputs[0]
     # First half rises from the bottom, second half returns reflected.
     end = op("SUBTRACT", op("SUBTRACT", total, 1, -9), idx, -8)
-    local = op("MINIMUM", idx, end, -7, "Distance from bottom corner")
+    rise = op("MINIMUM", idx, end, -7, "Distance from bottom corner")
     sign = op("SIGN", op("SUBTRACT", end, idx, -7), None, -6)
+    outer = op("GREATER_THAN", rise, op("ADD", seg, 2.5, -8), -6, "Outer half")
+    up = op("SUBTRACT", rise, op("ADD", seg, 2, -8), -6)
+    down = op("SUBTRACT", op("ADD", seg, 3, -8), rise, -6)
+    local = op("ADD", down, op("MULTIPLY", outer, op("SUBTRACT", up, down, -5), -5), -5, "Steps from the wall")
     s = op("DIVIDE", op("SUBTRACT", local, 1, -6), seg, -5)
     theta = op(
         "MULTIPLY",
@@ -216,26 +224,32 @@ def lip_profile():
     fullness = op("MULTIPLY", op("SUBTRACT", 1.0, G.inp("Profile"), -2), 2, -1, "Exponent")
     x = op("SUBTRACT", 1.0, op("POWER", cosine, fullness, 1), 2)
     y = op("SUBTRACT", op("MULTIPLY", op("POWER", sine, fullness, 1), 1.005, 2), 1.0, 3)
-    radius = G.inp("Bevel mm")
+    lower = G.inp("Inner mm")
+    radius = op(
+        "ADD", lower, op("MULTIPLY", outer, op("SUBTRACT", G.inp("Bevel mm"), lower, 0), 1), 2, "Roll of this half"
+    )
     wall = op("MULTIPLY", G.inp("Gap mm"), 0.5, 2, "Half gap")
     abs_x = op("ADD", wall, op("MULTIPLY", x, radius, 3), 4)
     # Past the top of the roll the tool leans on outward instead of standing up. Skin that lies
     # a few microns higher between two stations then meets the same slope, not a vertical step.
     over = op("GREATER_THAN", local, op("ADD", seg, 1.5, 0), 2)
-    flare = op("MULTIPLY", op("MULTIPLY", radius, 0.25, 2), over, 3, "Lean outward")
+    flare = op("MULTIPLY", op("MULTIPLY", radius, 0.4, 2), over, 3, "Lean outward")
     abs_x = op("ADD", abs_x, flare, 5)
     xx = op("MULTIPLY", abs_x, sign, 5)
-    z = op("ADD", op("MULTIPLY", y, radius, 4), op("MULTIPLY", flare, 0.2, 4), 5)
+    z = op("ADD", op("MULTIPLY", y, radius, 4), op("MULTIPLY", flare, 0.25, 4), 5)
+    corner = op("GREATER_THAN", local, op("ADD", seg, 2.5, 0), 2, "Tool corner")
     depth = op("MULTIPLY", G.inp("Depth mm"), 0.5, 1)
-    bottom = op("LESS_THAN", local, 0.5, 1)
-    top = op("GREATER_THAN", local, op("ADD", seg, 2.5, 0), 2)
-    cap = op("SUBTRACT", top, bottom, 3)
-    zz = op(
+    above = op(
         "ADD",
-        op("MULTIPLY", depth, cap, 4),
-        op("MULTIPLY", z, op("SUBTRACT", 1.0, op("ABSOLUTE", cap, None, 4), 5), 6),
+        op("MULTIPLY", depth, corner, 4),
+        op("MULTIPLY", z, op("SUBTRACT", 1.0, corner, 5), 6),
         7,
+        "Height over the outer face",
     )
+    # Below, the same shape stands on its head on the inner face. The tool corner stays at its depth.
+    sheet = op("MULTIPLY", G.inp("Thickness mm"), op("SUBTRACT", 1.0, corner, 5), 6)
+    below = op("SUBTRACT", op("MULTIPLY", above, -1.0, 8), sheet, 9)
+    zz = op("ADD", below, op("MULTIPLY", outer, op("SUBTRACT", above, below, 10), 11), 12)
     pairs = G.node("ShaderNodeCombineXYZ", 1630, 80, "Profile in mm")
     G.wire(xx, pairs.inputs[0])
     G.wire(zz, pairs.inputs[1])
@@ -289,33 +303,18 @@ def conform():
     G.wire(start, ray.inputs["Source Position"])
     G.wire(G.vec("SCALE", n, -1.0, -550, -365), ray.inputs["Ray Direction"])
     G.wire(reach, ray.inputs["Ray Length"])
-    # Past the sheet the guide keeps its own height. Carry the last contact outward,
-    # or the tool climbs before it reaches the edge.
-    touching = G.node("GeometryNodeDeleteGeometry", -560, 1900, "Looks on the skin")
-    touching.domain = "POINT"
-    G.wire(sample.outputs[0], touching.inputs["Geometry"])
-    G.wire(G.calc("SUBTRACT", 1.0, ray.outputs["Is Hit"], -1), touching.inputs["Selection"])
-    contacts = G.node("GeometryNodeCurveToPoints", -360, 1900, "Contacts")
-    contacts.mode = "EVALUATED"
-    G.wire(touching.outputs[0], contacts.inputs["Curve"])
-    closest = G.node("GeometryNodeSampleNearest", -160, 1900, "Closest contact")
-    closest.domain = "POINT"
-    G.wire(contacts.outputs["Points"], closest.inputs["Geometry"])
-
-    def carried(value, y, label):
-        n = G.node("GeometryNodeSampleIndex", 40, y, label)
-        n.data_type = "FLOAT_VECTOR"
-        n.domain = "POINT"
-        G.wire(contacts.outputs["Points"], n.inputs["Geometry"])
-        G.wire(value, n.inputs["Value"])
-        G.wire(closest.outputs["Index"], n.inputs["Index"])
-        return n.outputs["Value"]
-
-    drop_to = G.vec("SUBTRACT", ray.outputs["Hit Position"], pos, -160, 2150)
+    # Past the sheet the guide keeps its own height, and the tool would climb or tilt before it
+    # reaches the edge. Continue the nearest skin outward as a plane instead.
+    edge = G.node("GeometryNodeProximity", -560, 1900, "Nearest skin")
+    edge.target_element = "FACES"
+    G.wire(G.inp("Skin"), edge.inputs[0])
+    slope = G.vec("NORMALIZE", local.outputs["Value"], None, -560, 2150)
+    over = G.vec("DOT_PRODUCT", G.vec("SUBTRACT", edge.outputs["Position"], pos, -360, 1900), slope, -160, 1900)
+    drop_to = G.vec("SCALE", slope, over.node.outputs["Value"], 40, 1900, "Onto its plane")
     outside = G.node("GeometryNodeSetPosition", -160, 480, "Continue past the edge")
     G.wire(sample.outputs[0], outside.inputs["Geometry"])
     G.wire(G.calc("SUBTRACT", 1.0, ray.outputs["Is Hit"], -1), outside.inputs["Selection"])
-    G.wire(carried(drop_to, 1900, "Height"), outside.inputs["Offset"])
+    G.wire(drop_to, outside.inputs["Offset"])
     settle = G.node("GeometryNodeSetPosition", 30, 480, "Land on skin")
     G.wire(outside.outputs[0], settle.inputs["Geometry"])
     G.wire(ray.outputs["Is Hit"], settle.inputs["Selection"])
@@ -335,7 +334,30 @@ def conform():
     G.wire(before.outputs["Value"], turn.inputs[0])
     G.wire(ray.outputs["Hit Normal"], turn.inputs[1])
     crossed = G.calc("GREATER_THAN", turn.outputs["Value"], 0.0003, 1, "On a facet edge")
-    beat = G.calc("LESS_THAN", G.calc("MODULO", index, looks, 0), 0.5, 1, "Regular station")
+    # Regular stations follow Pitch, and close up where the guide turns around a panel corner.
+    step = []
+    for way in (-1, 1):
+        aside = G.node("GeometryNodeOffsetPointInCurve", -560, 2400 - 150 * way)
+        aside.inputs["Offset"].default_value = way * round(1.0 / LOOK)
+        there = G.node("GeometryNodeSampleIndex", -360, 2400 - 150 * way)
+        there.data_type = "FLOAT_VECTOR"
+        there.domain = "POINT"
+        G.wire(settle.outputs[0], there.inputs["Geometry"])
+        G.wire(pos, there.inputs["Value"])
+        G.wire(aside.outputs["Point Index"], there.inputs["Index"])
+        arm = G.vec("SCALE", G.vec("SUBTRACT", there.outputs["Value"], pos, -160, 2400), float(way), 0, 2400)
+        step.append((G.vec("NORMALIZE", arm, None, 160, 2400), aside.outputs["Is Valid Offset"]))
+    bend = G.vec("DISTANCE", step[0][0], step[1][0], 360, 2400).node.outputs["Value"]
+    bend = G.calc("MULTIPLY", G.calc("MULTIPLY", bend, step[0][1], 2), step[1][1], 3, "Turn per mm")
+    share = G.calc("DIVIDE", 1.0, looks, -2)
+    tight = G.calc("MULTIPLY", G.calc("DIVIDE", bend, TURN, 4), G.calc("MULTIPLY", share, G.inp("Pitch mm"), -1), 5)
+    count = G.node("GeometryNodeAccumulateField", 560, 2400, "Stations so far")
+    count.data_type = "FLOAT"
+    count.domain = "POINT"
+    G.wire(G.calc("MAXIMUM", tight, share, 6), count.inputs["Value"])
+    lead = G.calc("FLOOR", count.outputs["Leading"], None, 7)
+    beat = G.calc("GREATER_THAN", lead, G.calc("FLOOR", count.outputs["Trailing"], None, 7), 8, "Regular station")
+    beat = G.calc("MAXIMUM", beat, G.calc("LESS_THAN", index, 0.5, 8), 9)
     # Two stations almost on top of each other fold the tool over itself in a bend.
     # Facet edges keep their distance from one another, regular stations from them.
     apart = G.calc("DIVIDE", pitch, 6.0, -4, "Least spacing")
@@ -390,7 +412,7 @@ def conform():
     axis = G.node("GeometryNodeSwitch", 85, -55, "Surface normal or extension axis")
     axis.input_type = "VECTOR"
     G.wire(ray.outputs["Is Hit"], axis.inputs["Switch"])
-    G.wire(carried(ray.outputs["Hit Normal"], 2100, "Direction"), axis.inputs["False"])
+    G.wire(slope, axis.inputs["False"])
     G.wire(ray.outputs["Hit Normal"], axis.inputs["True"])
     normal = G.vec("CROSS_PRODUCT", axis.outputs[0], tangent, 375, -100, "Transverse")
     normal = G.vec("NORMALIZE", normal, None, 580, -100)
@@ -414,21 +436,40 @@ def conform():
     chord = G.vec("SUBTRACT", one.outputs["Hit Position"], two.outputs["Hit Position"], 1600, -500)
     middle = G.vec("ADD", one.outputs["Hit Position"], two.outputs["Hit Position"], 1600, -700)
     middle = G.vec("SCALE", middle, 0.5, 1800, -700)
-    across = G.node("GeometryNodeSwitch", 1800, -400, "Rest on both lips")
-    across.input_type = "VECTOR"
-    G.wire(seated, across.inputs["Switch"])
-    G.wire(normal, across.inputs["False"])
-    G.wire(G.vec("NORMALIZE", chord, None, 1800, -550), across.inputs["True"])
+    chosen = [normal, None]
+
+    def rest(when, side, spot, y, label):
+        """Use this direction and place where the condition holds."""
+        for k, value in enumerate((side, spot)):
+            pick = G.node("GeometryNodeSwitch", 2000, y - 200 * k, label)
+            pick.input_type = "VECTOR"
+            G.wire(when, pick.inputs["Switch"])
+            if chosen[k] is not None:
+                G.wire(chosen[k], pick.inputs["False"])
+            else:
+                G.wire(pos, pick.inputs["False"])
+            G.wire(value, pick.inputs["True"])
+            chosen[k] = pick.outputs[0]
+
+    # Along an open edge there is sheet on one side only. Take height and slope from that side.
+    for probe, way, y in ((one, 1.0, -900), (two, -1.0, -1400)):
+        side = G.vec("CROSS_PRODUCT", probe.outputs["Hit Normal"], tangent, 1600, y)
+        side = G.vec("NORMALIZE", side, None, 1700, y)
+        out = G.vec("SCALE", side, G.calc("MULTIPLY", wide, -way, 8), 1800, y)
+        spot = G.vec("ADD", probe.outputs["Hit Position"], out, 1900, y)
+        rest(probe.outputs["Is Hit"], side, spot, y, "Rest on one lip")
+    rest(seated, G.vec("NORMALIZE", chord, None, 1800, -550), middle, -400, "Rest on both lips")
+    lands = G.calc("MAXIMUM", one.outputs["Is Hit"], two.outputs["Is Hit"], 9, "Any lip on the sheet")
     # Both fields belong to the path before it moves.
     store = G.node("GeometryNodeCaptureAttribute", 2000, -200, "Remember the banks")
     store.domain = "POINT"
     store.capture_items.new("VECTOR", "Across")
     G.wire(thin, store.inputs["Geometry"])
-    G.wire(across.outputs[0], store.inputs["Across"])
+    G.wire(chosen[0], store.inputs["Across"])
     seat = G.node("GeometryNodeSetPosition", 2200, 200, "Seat the tool")
     G.wire(store.outputs["Geometry"], seat.inputs["Geometry"])
-    G.wire(seated, seat.inputs["Selection"])
-    G.wire(middle, seat.inputs["Position"])
+    G.wire(lands, seat.inputs["Selection"])
+    G.wire(chosen[1], seat.inputs["Position"])
     thin, normal = seat.outputs[0], store.outputs["Across"]
     frame = G.node("GeometryNodeSetCurveNormal", 650, 450, "Stable frame")
     frame.inputs["Mode"].default_value = "Free"
@@ -483,7 +524,8 @@ def restore_normals():
     face = G.node("GeometryNodeFieldOnDomain", -620, -265, "Real face direction")
     face.data_type = "FLOAT_VECTOR"
     face.domain = "FACE"
-    G.wire(normal.outputs["Normal"], face.inputs["Value"])
+    # The body may carry shading of its own, for example along a rounded fold. Judge real faces.
+    G.wire(normal.outputs["True Normal"], face.inputs["Value"])
     dot = G.node("ShaderNodeVectorMath", -160, 0, "Local alignment")
     dot.operation = "DOT_PRODUCT"
     G.wire(source, dot.inputs[0])
@@ -626,7 +668,7 @@ def hollow(G):
     normal = G.node("GeometryNodeFieldOnDomain", 700, -1300, "Face direction")
     normal.data_type = "FLOAT_VECTOR"
     normal.domain = "FACE"
-    G.wire(G.node("GeometryNodeInputNormal", 500, -1300).outputs["Normal"], normal.inputs["Value"])
+    G.wire(G.node("GeometryNodeInputNormal", 500, -1300).outputs["True Normal"], normal.inputs["Value"])
     turn = G.vec(
         "CROSS_PRODUCT",
         G.vec("SUBTRACT", spot, place[0], 900, -800),

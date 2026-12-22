@@ -204,12 +204,19 @@ need(np.median(d) < 2 and np.percentile(d, 95) < 7 and d.max() < 13, np.median(d
 # Rows alone give the same body. Nobody has to list patches.
 auto = dict(line_approval="approved/approval.json", object="Body", check=[n + ".direct" for n in held_out],
             grid=dict(rows=["Center", at("Rail"), at("Shoulder"), at("Sill")], arches=["Arch*.direct"]),
-            fit=["Rib*.direct"])  # fmt: skip
+            fit=["Rib*.direct"], creases=["Shoulder.direct"], fold_radius_mm=9)  # fmt: skip
 net = car("network", put("rows.json", auto["grid"]), "network", "--blend", blend, code=2)
 need(net["brief"]["arches"] == 2 and net["brief"]["half_quads"] > 100, net)
 need(not list((work / "network").glob("*.blend")), "The dry run must not build anything")
 r = car("shell", put("auto.json", auto), "auto", "--blend", blend, "--trial", code=0)
 need(r["status"] == "ESTIMATE" and r["brief"]["settled"], r)
+# Sheet metal takes no line without a radius, and a flat fold takes a wider one.
+bent = next(a for a in json.loads((work / "auto/report.json").read_text(encoding="utf8"))["attempts"] if "folds" in a)
+need(bent["folds"]["radius_mm"][0] >= 9 and bent["folds"]["radius_mm"][1] > 15 and not bent["hard_edges"], bent["folds"])
+
+lost = dict(auto, creases=["Belt.direct"])
+r = car("shell", put("lost.json", lost), "lost", "--blend", blend, "--trial", code=1)
+need("Belt.direct is not a line of this body" in r["reason"], r)
 
 # Parting lines come last. They are laid on the skin, then both doors are cut.
 laid = dict(line_approval="approved/approval.json", master="Body", witness=[n + ".direct" for n in held_out[:4]],
@@ -222,6 +229,7 @@ cut["line_approval"] = "approved/approval.json"
 r = car("cut", put("early.json", cut), "early", "--blend", work / "seams/Trial.blend", "--trial", code=2)
 need("MASTER_SHAPE_UNCONFIRMED" in r["codes"], r)
 need(len(cut["alternate_pitch_mm"]) == 5 and set(cut["alternate_pitch_mm"][0]) == {"DoorL", "DoorR"}, cut)
+need(cut["flow"]["folds_mm"] and not cut["corners"], cut["flow"].keys())
 cut.update(shape_review="approved")
 r = car("cut", put("cut.json", cut), "cut", "--blend", work / "seams/Trial.blend", "--trial", code=0)
 report = json.loads((work / "cut/report.json").read_text(encoding="utf8"))
@@ -243,6 +251,12 @@ report = json.loads((work / "panels/report.json").read_text(encoding="utf8"))
 need(r["status"] == "PASS" and report["islands_after"] == 9, r)
 need(max(c["gap_error_mm"]["maximum"] for c in report["cuts"].values()) < 0.05, report["cuts"])
 need(report["cuts"]["PillarL"]["joint_samples"] > 1, report["cuts"]["PillarL"])
+need(report["hard_edges"]["count"] == 0 and report["corners"]["measured"] > 20, report["hard_edges"])
+need(report["corners"]["error_mm"]["maximum"] < 0.25, report["corners"])
+parts = json.loads((work / "whole/report.json").read_text(encoding="utf8"))
+need({c["id"]: c["gap_mm"] for c in cut["cuts"]} | {"Hood": 3.5, "PillarL": 4.5, "CornerL": 2.0}
+     == {c["id"]: c["gap_mm"] for c in cut["cuts"]}, cut["cuts"])  # fmt: skip
+need(len(parts["panels"]) == 9 and all(p["steepest_deg"] < 60 for p in parts["panels"][1:]), parts["panels"])
 print("Nine panels cut:", [a["status"] for a in report["attempts"]])
 # The same pillar 23 mm short of the outline must be named, not guessed.
 short = copy.deepcopy(whole)

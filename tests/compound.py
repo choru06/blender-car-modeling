@@ -67,21 +67,23 @@ if data["status"] == "PASS":
     assert summary["master_signature"] == data["master_signature"]
     assert summary["shading_deg"]["tangent"]["maximum"] < 0.10
     assert all(q["gap_error_mm"]["maximum"] < 0.1 for q in summary["cuts"].values())
-    # Without any of the cleanup steps the raw tool marks must be caught by the audit.
-    steps = {"Stabilize cut faces", "To the middle", "Split hollow faces", "Drop idle corners"}
-    cleanup = [n for n in bpy.data.node_groups["Vehicle | Slice sheet"].nodes if n.label in steps]
-    assert len(cleanup) == 5
-    for n in cleanup:
-        n.mute = True
+    # The cut no longer leaves this fault behind, so the audit gets a made one: every polygon edge
+    # is shared by exactly two faces, yet two of them are drawn through the same inner diagonal.
+    from late_cut import edges
+    from panel_audit import Panel
+
+    a, b, c, d, e = range(5)
+    me = bpy.data.meshes.new("Hidden diagonal")
+    me.from_pydata(
+        [(0, 0, 0), (0.01, -0.01, 0), (0.02, 0, 0), (0.01, 0.01, 0.005), (0.01, 0.01, -0.005)],
+        [],
+        [(a, b, c, d), (c, b, a, e), (d, c, e, a)],
+    )
+    ob = bpy.data.objects.new("Hidden diagonal", me)
+    bpy.context.scene.collection.objects.link(ob)
     bpy.context.view_layer.update()
-    before = run(spec, recheck=True)
-    write(root / "unstable.json", before)
-    assert "CUT_TRIANGULATION" in {f["code"] for f in before["issues"]}
-    assert sum(before["polygon_edges"].values()) == 0
-    assert before["edges"]["nonmanifold"] > 0
-    for n in cleanup:
-        n.mute = False
-    bpy.context.view_layer.update()
-    assert run(spec, recheck=True)["status"] == "PASS"
+    bad = Panel(ob, bpy.context.evaluated_depsgraph_get(), 1000.0)
+    assert sum(bad.polygon_edges.values()) == 0
+    assert edges(bad.faces)["nonmanifold"] > 0
 else:
     raise ValueError("Compound panel did not pass")

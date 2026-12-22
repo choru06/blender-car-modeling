@@ -122,3 +122,12 @@ def test_curvature_ignores_sideways_grid_lines():
     topo = net.Topology(quads, 49)
     _, rhs = net.curvature(topo, pts, net.normals(pts, quads))
     assert np.abs(rhs).max() < 1e-6
+
+
+def test_a_row_still_knows_its_own_curves():
+    # A fold is declared by the name of a saved curve. Inside a chained row that name must survive.
+    x = np.linspace(-2000, 2000, 41)
+    line = np.c_[x, np.full(41, -800.0), np.full(41, 900.0)]
+    row = plan.Row("row", [net.Path("Front", line[:18]), net.Path("Back", line[22:])], side=-1)
+    assert [n for n, _, _ in row.spans] == ["Front", "Back"]
+    assert row.source(0.1) == "Front" and row.source(0.9) == "Back" and row.source(0.5) is None

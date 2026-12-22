@@ -7,7 +7,7 @@ import shell_net as net
 FIELDS = {
     "line_approval", "object", "root", "patches", "mirror", "snap_mm", "quad_mm", "fit", "check",
     "creases", "corner_deg", "guide_mm", "base_p95_mm", "check_mm", "max_aspect", "level", "grid",
-    "relax_mm", "settle_mm", "settle_deg", "grade",
+    "relax_mm", "settle_mm", "settle_deg", "grade", "fold_radius_mm",
 }  # fmt: skip
 
 
