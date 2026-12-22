@@ -66,6 +66,31 @@ def verify_checkpoint(path):
     return report
 
 
+# Anything that refuses, asks, postpones or changes the lines. One hit is enough to ask again.
+HOLD = (
+    r"[?\uff1f]|지\s*(?:마|말)|말아|말고|마라|안\s*(?:해|돼|되|할|만들)|않|못\s*(?:하|해|만들)|아니|아냐|싫|별로|미승인|불승인"
+    r"|잠깐|잠시|기다|보류|취소|멈|나중|아직|이전|예전|전에|고치|고쳐|수정|바꾸|바꿔|다시|빼고|제외|대신|이상해|틀렸|틀려"
+    r"|근데|그런데|하지만|다만|(?:은|는|한|인|던)데|왜|어떻|무슨|얼마|언제|까요|문구|준비|확인"
+    r"|\b(?:no|not|don'?t|stop|wait|but|except|later|change|fix)\b"
+)
+AGREE = (
+    r"^\s*(?:응|웅|넵|네|예|어|그래|그럼|ㅇ)(?=[\s.,!~]|ㅇ|ㅋ|$)|당연|물론|좋아|좋다|좋네|오케이|오키|콜|ㄱㄱ|고고|가자|가즈아"
+    r"|진행|승인|확정|만들어|만드(?:쇼|세|시|셔|십|삼)|해\s*(?:줘|봐|라|주|도)|하(?:자|쇼|셔|세요|십시오|삼)|마음대로|맘대로"
+    r"|\b(?:yes|yeah|sure|ok|okay|go|approved?)\b"
+)
+
+
+def agrees(asked, text):
+    """An affirmative tone counts, but only as the direct answer to the approval question."""
+    asked = asked if isinstance(asked, str) else ""
+    return bool(
+        re.search(r"까요\s*[?\uff1f]|\?\s*$", asked.strip())
+        and len(text) <= 60
+        and re.search(AGREE, text, re.I)
+        and not re.search(HOLD, text, re.I)
+    )
+
+
 def decision(note, report):
     estimated = report.get("basis") == "estimated"
     check(
@@ -117,7 +142,7 @@ def decision(note, report):
             r"3d선검토" + revision + r"추정포함승인(?:이버전으로차체면작업을진행해줘)?",
         ]
     check(
-        any(re.fullmatch(p, words, re.I) for p in patterns),
+        any(re.fullmatch(p, words, re.I) for p in patterns) or agrees(note.get("asked"), text),
         "The reply does not unambiguously confirm this revision. Never manufacture approval.",
     )
 

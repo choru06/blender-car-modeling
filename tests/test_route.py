@@ -50,6 +50,30 @@ def test_estimate_consent(reply):
             decision(note(reply, **{**dict(decision="approve_estimates", disclosed_id="d"), **change}), r)
 
 
+ASKED = "보여드린 선과 추정을 포함한 상태로 차체 면을 만들까요?"
+
+
+@pytest.mark.parametrize("reply", "당연히|야 당연하지|함 만들어보쇼|만들어줘|물론이지 하자|긍정 말투면 다 승인이야|좋아요 만드세요|sure".split("|"))
+def test_affirmative_tone_answers_the_question(reply):
+    r = dict(review_id="r1", basis="estimated", disclosed_id="d")
+    n = note(reply, decision="approve_estimates", disclosed_id="d")
+    decision(dict(n, asked=ASKED), r)
+    for change in (dict(asked=None), dict(asked="선 파일입니다."), dict(origin="agent"), dict(review_id="r2")):
+        with pytest.raises(ValueError):
+            decision(dict(n, **{"asked": ASKED, **change}), r)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    "당연히 안 되지|만들지 마|당연한 거 아냐?|응 근데 뒷문 다시|램프 고치고 진행해줘|좋은데 펜더가 높아|아직 하지 말고|승인 보류|"
+    "만들어도 되나?|추정은 빼고 진행해줘|나중에 하자|펜더가 높다|야이|이전에는 승인했어|ok but change the lamp".split("|"),
+)
+def test_mixed_tone_is_asked_again(reply):
+    n = note(reply, decision="approve_estimates", disclosed_id="d", asked=ASKED)
+    with pytest.raises(ValueError):
+        decision(n, dict(review_id="r1", basis="estimated", disclosed_id="d"))
+
+
 def test_solve_budget(tmp_path):
     fail = dict(status="FAIL", stage="camera")
     assert budget.allow(tmp_path, "photos") is None

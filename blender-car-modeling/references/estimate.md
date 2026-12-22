@@ -19,8 +19,10 @@ python -B $T shell body.json body --blend runs/r00003/Draft.blend --trial
 5. Record the reply verbatim. Use decision approve_estimates and copy review_id and disclosed_id from report.json. A plain approve is refused. Never write this file before the reply.
 
 ~~~json
-{"origin":"user_chat","decision":"approve_estimates","review_id":"...","disclosed_id":"...","report":"ask/report.json","actual_reply":"..."}
+{"origin":"user_chat","decision":"approve_estimates","review_id":"...","disclosed_id":"...","report":"ask/report.json","asked":"...","actual_reply":"..."}
 ~~~
+
+   Put the approval question that came directly before the reply in asked, verbatim. Any affirmative wording then counts. A reply that refuses, asks something, postpones or changes a line is not approval, even with a yes in it. Without asked, only the fixed phrases count.
 
 6. Build the body with [shell](shell.md). Set line_approval to approved/approval.json in each shell, loft, place, align, bodyfit or cut request. Loft needs no --controls here. Unmeasured shape between guides appears under assumptions with status ESTIMATE. Folds, twist, intersections and guide drift still reject the patch.
 7. Edited curves, new photo checks or a changed plan require another estimate and another reply. State that the body contains estimates in every handoff. The scene property guide_basis keeps this visible.
