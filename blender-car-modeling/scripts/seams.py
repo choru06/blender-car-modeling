@@ -488,7 +488,10 @@ def run(spec, out, trial=None):
                  # Other samplings of the same line, judged with the same limits.
                  alternate_pitch_mm=[{c["id"]: round(min(25.0, max(1.0, c["pitch_mm"] * k)), 2) for c in cuts}
                                      | {c["id"]: round(c["pitch_mm"] * k, 2) for c in rounds}
-                                     for k in (0.92, 1.09, 0.84, 1.17, 0.77)],
+                                     # A corner tool leaves a long line at a grazing angle. A few hundredths
+                                     # of a millimeter of its width move that place, its stations do not.
+                                     | {"Gap " + c["id"]: round(c["gap_mm"] - d, 3) for c in rounds}
+                                     for k, d in ((0.92, 0.06), (1.09, 0.12), (0.84, 0.18), (1.17, 0.24), (0.77, 0.3))],
                  intersection_budget=max(160000, 4 * len(panel.faces)), cuts=cuts, line_approval=spec.get("line_approval")),
     )  # fmt: skip
     if not issues and trial:

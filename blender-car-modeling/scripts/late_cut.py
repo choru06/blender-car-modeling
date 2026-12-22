@@ -721,7 +721,9 @@ def culprits(spec, issues, mm):
             found.add(issue["where"])
         elif issue.get("xyz_m") is not None:
             q = np.asarray(issue["xyz_m"], float)[None] * 1000
-            found.add(min(ids, key=lambda k: min(closest(line, q)[0][0] for line in lines[k])))
+            away = {k: min(closest(line, q)[0][0] for line in lines[k]) for k in ids}
+            # Where lines meet, all of them may take part.
+            found |= {k for k in ids if away[k] <= max(min(away.values()), 15.0)}
         else:
             return set(ids)
     return found or set(ids)
@@ -748,6 +750,13 @@ def checked_run(spec, trial, recheck):
         if option is not None:
             blamed = culprits(spec, report["issues"], scene.unit_settings.scale_length * 1000)
             for k, v in option.items():
+                if k.startswith("Gap "):
+                    # Only the hidden slack of a corner tool, never the opening of a cut.
+                    plan = {c["id"]: c["gap_mm"] for c in spec.get("corners", [])}.get(k[4:])
+                    check(plan is not None and plan - 0.31 <= v <= plan, "Invalid alternative corner tool")
+                    if k[4:] in blamed:
+                        ctrl[k] = float(v)
+                    continue
                 check(
                     "Pitch " + k in ctrl and 1 <= v <= 25,
                     "Invalid alternative sampling pitch",
