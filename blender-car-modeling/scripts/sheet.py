@@ -16,6 +16,7 @@ STEP_DEG = 35.0  # one step of a round edge stays well below this; anything abov
 
 FLANGE_MM = 15.0  # inward fold at a wheel arch, assumed
 FLANGE_BEND_MM = 3.0
+LIP_MM = 2.5  # flat border next to that bend where it is still opening
 # Fitted parts, assumed unless a source is named in references/making.md.
 SCREEN_MM = 5.0  # laminated windscreen
 PANE_MM = 4.0  # side window
@@ -44,6 +45,11 @@ GAPS = {
 }
 
 
+def strip_mm(radius):
+    """Width of skin that a quarter turn and its flat border use up beside an opening."""
+    return radius * np.pi / 2 + LIP_MM
+
+
 def least_radius(turn_deg):
     """Below 5 degrees the sheet hardly takes a line at all, so the first value stays."""
     return np.interp(np.asarray(turn_deg, float), TURN_DEG, RADIUS_MM)
@@ -54,14 +60,19 @@ def setback(turn_deg, radius):
     return np.asarray(radius, float) * np.tan(np.radians(np.asarray(turn_deg, float)) / 2)
 
 
-def hard_edges(p, faces, least_mm=0.3):
-    """Edges where two well shaped triangles meet at more than STEP_DEG."""
+def hard_edges(p, faces, least_mm=0.3, noise_mm=0.0):
+    """Edges where two well shaped triangles meet at more than STEP_DEG.
+
+    noise_mm is how far a corner may be off by calculation alone. It tilts a needle by degrees and a
+    normal triangle by nothing worth mentioning, so only the needle gets that allowance.
+    """
     p, f = np.asarray(p, float), np.asarray(faces)
     q = p[f]
     n = np.cross(q[:, 1] - q[:, 0], q[:, 2] - q[:, 0])
     double = np.linalg.norm(n, axis=1)
     longest = np.linalg.norm(q - np.roll(q, -1, 1), axis=2).max(1)
-    solid = double / np.maximum(longest, 1e-12) > 0.02  # height; needles have no direction
+    height = double / np.maximum(longest, 1e-12)
+    solid = height > 0.02  # needles have no direction
     n /= np.maximum(double, 1e-12)[:, None]
     e = np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), 1)
     owner = np.tile(np.arange(len(f)), 3)
@@ -71,7 +82,8 @@ def hard_edges(p, faces, least_mm=0.3):
     a, b = owner[same], owner[same + 1]
     turn = np.degrees(np.arccos(np.clip((n[a] * n[b]).sum(1), -1, 1)))
     size = np.linalg.norm(p[e[same, 0]] - p[e[same, 1]], axis=1)
-    bad = (turn > STEP_DEG) & (size > least_mm) & solid[a] & solid[b]
+    doubt = np.degrees(np.arctan(noise_mm / np.maximum(height, 1e-12)))
+    bad = (turn - doubt[a] - doubt[b] > STEP_DEG) & (size > least_mm) & solid[a] & solid[b]
     where = p[e[same[bad]]].mean(1)
     return dict(count=int(bad.sum()), length_mm=float(size[bad].sum()), turn_deg=turn[bad], xyz_mm=where)
 

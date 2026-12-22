@@ -2,16 +2,11 @@
 
 import math
 from cut_nodes import feed, graph, info, link, node, output
+from sheet import LIP_MM as LIP
 
 BENDS = 4
 FADE = 130.0  # mm
 SLIDE = 40.0  # mm of skin that slides back to make room for the bend
-LIP = 2.5  # mm of flat border before the bend starts
-
-
-def strip_mm(radius):
-    """Width of skin that the bend and its flat border use up beside the opening."""
-    return radius * math.pi / 2 + LIP
 
 
 def arch_points(spec, mm):

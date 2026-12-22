@@ -109,6 +109,20 @@ for name, family, pts in (
 outline = body(0.53 + 0.165 * soft(np.cos(loop), 0.3), 0.72 + 0.19 * soft(np.sin(loop), 1))
 paths.append(dict(id="Doors", family="doors", type="shut", marks_mm=outline.tolist(), side="paired", mirror=True,
                   closed=True, max_cv=60, source="Analytic body"))  # fmt: skip
+# Glass, lamps and the roof joint become fitted parts after the cut.
+for name, family, pts in (
+    ("ScreenCut", "windscreen", body(0.385 + 0.08 * soft(np.sin(bow), 0.4), 0.36 * soft(np.cos(bow), 0.4))),
+    ("BackCut", "rear_glass", body(0.745 + 0.05 * soft(np.sin(bow), 0.4), 0.34 * soft(np.cos(bow), 0.4))),
+):
+    pts[[0, -1], 1] = 0
+    line(name, family, "glass", pts)
+line("RoofCut", "roof", "shut", body(np.linspace(0.4645, 0.6955, 13), np.full(13, 0.22)))
+for name, family, pts in (
+    ("PaneLoop", "side_glass", body(0.54 + 0.115 * soft(np.cos(loop), 0.35), 0.52 + 0.085 * soft(np.sin(loop), 0.45))),
+    ("LampLoop", "headlamp", body(0.05 + 0.03 * soft(np.cos(loop), 0.6), 0.61 + 0.085 * soft(np.sin(loop), 0.6))),
+):
+    paths.append(dict(id=name, family=family, type="glass" if family == "side_glass" else "assembly", marks_mm=pts.tolist(),
+                      side="paired", mirror=True, closed=True, max_cv=60, source="Analytic body"))  # fmt: skip
 held_out = ["HoodSide", "Lamp", "DoorCut", "TailLamp", "DeckSide", "ScreenSide", "RearGlassSide"]
 
 U, V = np.meshgrid(np.linspace(0, 1, 2400), np.linspace(0, 1, 1100))
@@ -258,6 +272,25 @@ need({c["id"]: c["gap_mm"] for c in cut["cuts"]} | {"Hood": 3.5, "PillarL": 4.5,
      == {c["id"]: c["gap_mm"] for c in cut["cuts"]}, cut["cuts"])  # fmt: skip
 need(len(parts["panels"]) == 9 and all(p["steepest_deg"] < 60 for p in parts["panels"][1:]), parts["panels"])
 print("Nine panels cut:", [a["status"] for a in report["attempts"]])
+need(report["arch_fold"]["folded_share"] > 0.95 and report["arch_fold"]["outline_mm"] < 0.5, report["arch_fold"])
+# Glass, lamps and the roof joint. The cut stays as audited, and the parts must fit without touching.
+glazed = dict(laid, lines=dict(**both("PaneLoop"), **both("LampLoop"), **both("RoofCut"),
+                               Screen=["ScreenCut.direct", "ScreenCut.opposite"], Back=["BackCut.direct", "BackCut.opposite"]))  # fmt: skip
+car("seams", put("glazed.json", glazed), "glazed", "--blend", trial, "--trial", code=0)
+cut = json.loads((work / "glazed/cut.json").read_text(encoding="utf8"))
+need(sorted(p["kind"] for p in cut["parts"]) == ["lamp"] * 2 + ["pane"] * 2 + ["screen"] * 2, cut["parts"])
+need(sorted(q["kind"] for q in cut["strips"]) == ["moulding"] * 2 + ["seal"] * 4, cut["strips"])
+cut.update(shape_review="approved")
+r = car("cut", put("glazed_cut.json", cut), "glazed_cut", "--blend", work / "glazed/Trial.blend", "--trial", code=0)
+r = car("dress", work / "glazed_cut.json", "dress", "--blend", work / "glazed_cut/Trial.blend", "--trial", code=0)
+fit = json.loads((work / "dress/report.json").read_text(encoding="utf8"))
+need("Trial.blend" in r["artifacts"] and {k: v["pieces"] for k, v in fit["objects"].items()}
+     == dict(metal=2, screen=2, pane=2, lamp=2, bowl=2, seal=4, moulding=2), fit["objects"])  # fmt: skip
+need(all(abs(p["depth_mm"] - dict(screen=1.5, pane=4, lamp=0)[p["kind"]]) < 0.1 for p in fit["parts"]), fit["parts"])
+# The dressed file still holds the audited cut,.
+r = car("cutcheck", work / "glazed_cut.json", "dress_check", "--blend", work / "dress/Trial.blend", code=0)
+need(r["status"] == "PASS", r)
+print("Fitted parts:", {k: v["pieces"] for k, v in fit["objects"].items()})
 # The same pillar 23 mm short of the outline must be named, not guessed.
 short = copy.deepcopy(whole)
 short["join_mm"] = 0.5

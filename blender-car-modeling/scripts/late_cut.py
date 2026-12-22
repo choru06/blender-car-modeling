@@ -609,7 +609,8 @@ def review(spec, report, before):
     refs.balance()
     fold = spec.get("flange")
     if fold:
-        from flange import arch_points, inspect_fold, strip_mm
+        from flange import arch_points, inspect_fold
+        from sheet import strip_mm
 
         lines = arch_points(fold, mm)
         report["arch_fold"], arch = inspect_fold(before, after, fold, lines, refs, ob.name, issues)

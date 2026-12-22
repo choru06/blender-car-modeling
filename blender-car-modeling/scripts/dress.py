@@ -29,6 +29,7 @@ CODE = dict(screen=1, pane=2, lamp=3)
 STRIP = dict(seal=dict(name="Glass seals", under=1.0, high=5.0), moulding=dict(name="Roof mouldings", under=0.8, high=6.0))
 SLACK = 0.3  # mm between a strip and each wall of its gap
 WALL = 2.0  # mm of plastic around a lamp
+NOISE = 0.01  # mm; moving a part of the audited cut shifts its corners by a few thousandths against each other
 BEHIND = 2.0  # mm between a lens and its housing
 
 
@@ -75,6 +76,7 @@ class Tree:
 
     def value(self, ctrl, key, scale):
         n = self.put("ShaderNodeValue", key)
+        n.outputs[0].default_value = ctrl[key] * scale  # right from the first evaluation on
         link(n.outputs[0], "default_value", ctrl, key, scale)
         return n.outputs[0]
 
@@ -196,15 +198,72 @@ def sampled(t, cloud, field, kind="FLOAT"):
     return n.outputs[0]
 
 
-def edge_distance(t, spec, mm):
-    """Distance to the nearest opening, in mm, measured from the wall of the gap."""
+def edge_distance(t, spec, kind, mm):
+    """Distance to the edge of a glass or lens in mm. Joints that only end on it do not count."""
     least = None
-    for c in spec["cuts"]:
+    own = {r["line"] for r in spec["parts"] if r["kind"] == kind}
+    for c in [c for c in spec["cuts"] if c["id"] in own] or spec["cuts"]:
         line = t.put("GeometryNodeCurveToMesh")
         feed(t.g, info(t.g, bpy.context.scene.objects[c["rail"]], 0, 0), line.inputs["Curve"])
         d = t.m("SUBTRACT", t.m("MULTIPLY", t.near(line.outputs[0], "EDGES")[1], mm), c["gap_mm"] / 2)
         least = d if least is None else t.m("MINIMUM", least, d)
     return t.m("MAXIMUM", least, 0.0)
+
+
+def housings(spec):
+    """One housing per closed lamp line, however many lenses lie inside it."""
+    from qa_native import coords
+
+    mm = bpy.context.scene.unit_settings.scale_length * 1000
+    rows = []
+    for c in spec["cuts"]:
+        mine = [r for r in spec.get("parts") or [] if r["kind"] == "lamp" and r["line"] == c["id"]]
+        if not mine:
+            continue
+        loop = np.asarray(coords(bpy.context.scene.objects[c["rail"]])[0][0], float) * mm
+        axis = np.mean([r["axis"] for r in mine], 0)
+        axis /= np.linalg.norm(axis)
+        turn = np.cross(loop - loop.mean(0), np.roll(loop, -1, 0) - loop.mean(0)).sum(0) @ axis
+        rows.append(dict(rail=c["rail"], gap=c["gap_mm"], centre=loop.mean(0), axis=axis, flip=turn > 0,
+                         room=max(r["room_mm"] for r in mine)))  # fmt: skip
+    return rows
+
+
+def bowl(t, base, lamp, ctrl, mm):
+    """A parabolic reflector behind the lens, laid out as rings from the lamp line to its middle."""
+    grid = t.put("GeometryNodeMeshGrid")
+    t.set(grid, Size_X=1.0, Size_Y=1.0, Vertices_X=97, Vertices_Y=17)
+    place = t.put("ShaderNodeSeparateXYZ")
+    feed(t.g, t.position(), place.inputs[0])
+    around, ring = (t.m("ADD", place.outputs[i], 0.5) for i in (0, 1))
+    line = t.put("GeometryNodeSampleCurve", mode="FACTOR", data_type="FLOAT_VECTOR", use_all_curves=True)
+    feed(t.g, info(t.g, bpy.context.scene.objects[lamp["rail"]], 0, 0), line.inputs["Curves"])
+    feed(t.g, around, line.inputs["Factor"])
+    at, _ = t.near(base, "FACES", line.outputs["Position"])
+    up = t.normal_of(base, at)
+    centre = t.put("FunctionNodeInputVector", "Middle of the lamp")
+    centre.vector = lamp["centre"] / mm
+    centre = centre.outputs[0]
+    aside = t.v("NORMALIZE", t.v("CROSS_PRODUCT", line.outputs["Tangent"], up))
+    side = t.m("SIGN", t.v("DOT_PRODUCT", aside, t.v("SUBTRACT", centre, at)))
+    rim = t.v("ADD", at, t.v("SCALE", aside, t.m("MULTIPLY", side, (lamp["gap"] / 2 + 1.5) / mm)))
+    low = t.m("ADD", t.value(ctrl, "Lens thickness", 1 / mm), t.value(ctrl, "Lens depth", 1 / mm))
+    rim = t.v("SUBTRACT", rim, t.v("SCALE", up, t.m("ADD", low, BEHIND / mm)))
+    deep = t.m("MINIMUM", t.value(ctrl, "Housing depth", 1 / mm), 0.9 * lamp["room"] / mm)
+    inward = t.put("FunctionNodeInputVector", "Away from the lens")
+    inward.vector = lamp["axis"]
+    # Even rings, then one wider step to the middle point. Needles there would fold in the wall.
+    left = t.m("MULTIPLY", t.m("SUBTRACT", 1.0, t.m("MULTIPLY", ring, 0.9)), t.m("LESS_THAN", ring, 0.97))
+    fall = t.m("MULTIPLY", deep, t.m("SUBTRACT", 1.0, t.m("MULTIPLY", left, left)))
+    spot = t.v("ADD", t.v("ADD", rim, t.v("SCALE", t.v("SUBTRACT", centre, rim), t.m("SUBTRACT", 1.0, left))), t.v("SCALE", inward.outputs[0], fall))
+    weld = t.put("GeometryNodeMergeByDistance")
+    feed(t.g, t.move(grid.outputs["Mesh"], spot), weld.inputs["Geometry"])
+    weld.inputs["Distance"].default_value = 0.02 / mm
+    if lamp["flip"]:
+        turn = t.put("GeometryNodeFlipFaces")
+        feed(t.g, weld.outputs[0], turn.inputs[0])
+        return turn.outputs[0]
+    return weld.outputs[0]
 
 
 def rounded(ob, width):
@@ -221,14 +280,21 @@ def build(spec, mm):
     rig = Vehicle(spec.get("root", "Vehicle"))
     source = scene.objects[spec["output"]]
     skin = scene.objects.get(spec["output"] + " cut skin")
-    ctrl = scene.objects.get("Panel Controls")
-    check(skin and ctrl, "Dress the live cut that car.py cut produced")
+    check(skin and "Panel Controls" in scene.objects, "Dress the live cut that car.py cut produced")
     check("Part marks" not in scene.objects, "This cut is dressed already. Change its controls, or start from the cut")
     parts, strips = spec.get("parts") or [], spec.get("strips") or []
+    lamps = housings(spec)
+    awake = [m for m in source.modifiers if m.show_viewport]
+    for m in awake:
+        m.show_viewport = False  # every change below would otherwise compute the whole cut again
     wish = spec.get("dress", {})
     t0 = float(spec["thickness_mm"])
     col, metal_col = rig.bucket("parts"), rig.bucket("panels")
     seeds = marks(col, parts, mm)
+    # Separate from the cut controls, so that moving a glass does not compute the whole cut again.
+    ctrl = bpy.data.objects.new("Fitting Controls", None)
+    col.objects.link(ctrl)
+    ctrl.empty_display_type, ctrl.empty_display_size = "PLAIN_AXES", 85 / mm
     made = {}
     kinds = {r["kind"] for r in parts}
     mats = dict(
@@ -268,50 +334,30 @@ def build(spec, mm):
         inner = t.m("GREATER_THAN", under, t0 / 2 / mm)
         grow = t.m("MULTIPLY", inner, t.m("SUBTRACT", t.value(ctrl, word + " thickness", 1 / mm), t0 / mm))
         sink = t.m("ADD", grow, t.value(ctrl, word + " depth", 1 / mm))
+        # The inner face of the cut is true to a few hundredths. On clear glass even that shows, so
+        # its corners go exactly to the asked depth.
+        short = t.m("SUBTRACT", t0 / mm, under)
+        level = t.m("LESS_THAN", t.m("ABSOLUTE", short), 0.03 / mm)
+        sink = t.m("ADD", sink, t.m("MULTIPLY", level, short))
         store = t.put("GeometryNodeStoreNamedAttribute", data_type="FLOAT", domain="POINT")
         feed(t.g, kept, store.inputs["Geometry"])
         store.inputs["Name"].default_value = "edge_mm"
-        feed(t.g, edge_distance(t, spec, mm), store.inputs["Value"])
+        feed(t.g, edge_distance(t, spec, kind, mm), store.inputs["Value"])
         t.finish(t.move(store.outputs[0], t.v("SUBTRACT", p, t.v("SCALE", t.normal_of(base, p), sink))), mats[kind])
 
-    if "lamp" in kinds:
+    if lamps and float(wish.get("housing_mm", BOWL_MM)) > 0:
         knob(ctrl, "Housing depth", float(wish.get("housing_mm", BOWL_MM)), 5.0, 300.0, "Deepest point behind the lens in mm")
         ob = made["bowl"] = blank(col, NAMES["bowl"])
         t = Tree(ob, "01 | Lamp housings")
-        cloud = info(t.g, seeds, 0, 0)
         base = info(t.g, skin, 0, 0)
-        kept = pick(t, info(t.g, source, 0, 0), cloud, [CODE["lamp"]])
-        p = t.position()
-        # The back face of the lens, laid out again as a bowl.
-        back = t.put("GeometryNodeFieldOnDomain", data_type="FLOAT", domain="FACE")
-        feed(t.g, t.near(base, "FACES", p)[1], back.inputs[0])
-        drop = t.put("GeometryNodeDeleteGeometry", domain="FACE")
-        feed(t.g, kept, drop.inputs["Geometry"])
-        feed(t.g, t.m("LESS_THAN", back.outputs[0], (t0 - 0.05) / mm), drop.inputs["Selection"])
-        fine = t.put("GeometryNodeSubdivideMesh")
-        feed(t.g, drop.outputs[0], fine.inputs["Mesh"])
-        fine.inputs["Level"].default_value = 2
-        lamps = t.put("GeometryNodeSeparateGeometry", domain="POINT")
-        feed(t.g, cloud, lamps.inputs["Geometry"])
-        feed(t.g, t.m("COMPARE", t.named("kind"), float(CODE["lamp"]), 0.1), lamps.inputs["Selection"])
-        lamps = lamps.outputs["Selection"]
-        room = sampled(t, lamps, t.named("room"))
-        depth = t.m("MINIMUM", t.value(ctrl, "Housing depth", 1 / mm), t.m("MULTIPLY", room, 0.9))
-        far = t.m("DIVIDE", t.m("DIVIDE", edge_distance(t, spec, mm), mm), t.m("MULTIPLY", room, 0.8))
-        rest = t.m("SUBTRACT", 1.0, far, clamp=True)
-        shape = t.m("SUBTRACT", 1.0, t.m("MULTIPLY", rest, rest))
-        soft = t.put("GeometryNodeBlurAttribute", data_type="FLOAT")
-        feed(t.g, shape, soft.inputs["Value"])
-        soft.inputs["Iterations"].default_value = 24
-        at, _ = t.near(base, "FACES", p)
-        start = t.v("SCALE", t.normal_of(base, p), t.m("ADD", t.value(ctrl, "Lens thickness", 1 / mm), BEHIND / mm))
-        down = t.v("SCALE", sampled(t, lamps, t.named("inward", "FLOAT_VECTOR"), "FLOAT_VECTOR"),
-                   t.m("MULTIPLY", soft.outputs[0], depth))  # fmt: skip
+        both = t.put("GeometryNodeJoinGeometry")
+        for lamp in lamps:
+            feed(t.g, bowl(t, base, lamp, ctrl, mm), both.inputs[0])
         smooth = t.put("GeometryNodeSetShadeSmooth")
-        feed(t.g, t.move(fine.outputs[0], t.v("ADD", t.v("SUBTRACT", at, start), down)), smooth.inputs[0])
+        feed(t.g, both.outputs[0], smooth.inputs[0])
         t.finish(smooth.outputs[0], mats["bowl"])
         wall = ob.modifiers.new("02 | Wall", "SOLIDIFY")
-        wall.thickness, wall.offset, wall.use_even_offset = WALL / mm, -1.0, False
+        wall.thickness, wall.offset, wall.use_even_offset = WALL / mm, -1.0, True
         rounded(ob, 0.6 / mm)
 
     for kind, shape in STRIP.items():
@@ -366,23 +412,26 @@ def build(spec, mm):
         feed(t.g, both.outputs[0], smooth.inputs[0])
         t.finish(smooth.outputs[0], mats[kind])
         rounded(ob, 0.5 / mm)
+    ctrl.update_tag()  # its newest values must reach the drivers
     # The audited object stays in the file, out of sight, as the source of everything above.
     source.hide_render = True
     source.hide_set(True)
-    rig.assign([o for k, o in made.items() if k != "metal"] + [seeds], "parts")
+    rig.assign([o for k, o in made.items() if k != "metal"] + [seeds, ctrl], "parts")
     rig.assign([made["metal"]], "panels")
     seeds.hide_set(True)
-    return made, sizes
+    for m in awake:
+        m.show_viewport = True
+    return made, sizes, lamps
 
 
-def review(spec, made, sizes, mm):
+def review(spec, made, sizes, lamps, mm):
     scene, issues = bpy.context.scene, []
     bpy.context.view_layer.update()
     dg = bpy.context.evaluated_depsgraph_get()
     parts, strips = spec.get("parts") or [], spec.get("strips") or []
     seen, report = {}, {}
     count = {k: sum(r["kind"] == k for r in parts) for k in CODE}
-    count.update(metal=spec["expected_islands"] - len(parts), bowl=count["lamp"])
+    count.update(metal=spec["expected_islands"] - len(parts), bowl=len(lamps))
     count.update({k: sum(r["kind"] == k for r in strips) for k in STRIP})
     for kind, ob in made.items():
         tree = [n.message for m in ob.evaluated_get(dg).modifiers if m.type == "NODES" for n in m.node_warnings]
@@ -391,7 +440,7 @@ def review(spec, made, sizes, mm):
         except ValueError as exc:
             flag(issues, "PART_MISSING", ob.name, "Nothing was made. Check the part marks.", reason=str(exc))
             continue
-        pieces, edge = components(body.faces), hard_edges(body.p, body.faces)
+        pieces, edge = components(body.faces), hard_edges(body.p, body.faces, noise_mm=NOISE)
         report[kind] = dict(object=ob.name, pieces=pieces, **body.polygon_edges, hard_edges=edge["count"])
         if tree:
             flag(issues, "PART_GRAPH", ob.name, "The live graph reports a problem.", messages=tree)
@@ -403,6 +452,13 @@ def review(spec, made, sizes, mm):
         if edge["count"]:
             flag(issues, "HARD_EDGE", ob.name, "No real part has an edge without a radius.", count=edge["count"],
                  turn_deg=float(edge["turn_deg"].max()), xyz_m=edge["xyz_mm"][0] / 1000)  # fmt: skip
+    if "bowl" in seen:
+        body = seen["bowl"]
+        own = [(a, b) for a, b in body.tree.overlap(body.tree) if a < b and not {*body.faces[a]} & {*body.faces[b]}]
+        if own:
+            flag(issues, "HOUSING_FOLDS", made["bowl"].name,
+                 "This lamp outline is too bent for one simple housing. Set dress.housing_mm to 0 and model it by hand.",
+                 faces=len(own), xyz_m=body.p[body.faces[own[0][0]]].mean(0) / 1000)  # fmt: skip
     keys = list(seen)
     for i, a in enumerate(keys):
         for b in keys[i + 1 :]:
@@ -444,8 +500,8 @@ def run(spec, trial=None):
     before = Panel(scene.objects[spec["output"]], bpy.context.evaluated_depsgraph_get(), mm)
     check(components(before.faces) == spec["expected_islands"] and not any(before.polygon_edges.values()),
           "This is not the cut that belongs to the specification")  # fmt: skip
-    made, sizes = build(spec, mm)
-    issues, report, measured = review(spec, made, sizes, mm)
+    made, sizes, lamps = build(spec, mm)
+    issues, report, measured = review(spec, made, sizes, lamps, mm)
     after = Panel(scene.objects[spec["output"]], bpy.context.evaluated_depsgraph_get(), mm)
     check(len(after.p) == len(before.p) and np.abs(after.p - before.p).max() < 1e-3, "The audited cut changed")
     from hierarchy import Vehicle

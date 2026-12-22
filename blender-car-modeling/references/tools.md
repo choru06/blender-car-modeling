@@ -61,6 +61,7 @@ Use a new output directory each time except for iterate, which manages numbered 
 | panel checks.json out --blend master.blend --hints | Cage, stack, cross-section envelope, symmetry, gap, offset and flush checks. |
 | sections comb.json out --blend master.blend --hints | Two fitting spans and optional 3D curvature combs. |
 | cut split.json out --blend master.blend --trial | Final procedural split. Refuses a premature or failed result. |
+| dress cut.json out --blend cut/Trial.blend --trial | [Glass, lenses with housings, seals and roof mouldings](dress.md) from the audited cut, which stays unchanged. |
 | cutcheck split.json out --blend live.blend | Recalculate the cut using edited controls. |
 | library out | Generate six Blender node assets in VehicleNodes.blend. |
 | organize groups.json out --blend source.blend --trial | Group an explicit set of local, unanimated objects in a new file. |

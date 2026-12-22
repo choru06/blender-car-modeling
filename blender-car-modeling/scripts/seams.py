@@ -55,6 +55,15 @@ def spread(p, step):
     return np.stack([np.interp(np.linspace(0, s[-1], n + 1), s, x) for x in p.T], 1)
 
 
+def tightest(p):
+    """Smallest radius along a closed line, over steps of about 5 mm."""
+    q = by_length(p, max(24, int(np.linalg.norm(np.diff(p, axis=0), axis=1).sum() / 5)))[:-1]
+    a, b = q - np.roll(q, 1, 0), np.roll(q, -1, 0) - q
+    la, lb = np.linalg.norm(a, axis=1), np.linalg.norm(b, axis=1)
+    turn = np.arccos(np.clip((a * b).sum(1) / (la * lb), -1, 1))
+    return float(((la + lb) / 2 / np.maximum(turn, 1e-6)).min())
+
+
 def lay(panel, p):
     hits = [panel.tree.find_nearest(Vector(q)) for q in p]
     return (
@@ -301,11 +310,15 @@ def run(spec, out, trial=None):
             flag(issues, "SEAM_RIPPLE", key, "The laid line left the drawn one.", mm=row["fit_mm"])
         if d.max() > 1.5:
             flag(issues, "SEAM_RIPPLE", key, "The laid line cuts across a tight corner. Add marks there.", mm=float(d.max()))
+        # A lamp or a filler door turns within a few centimetres and needs closer stations than a long line.
+        pitch = float(spec.get("pitch_mm", 6))
+        if "pitch_mm" not in spec and closed and np.linalg.norm(np.diff(again, axis=0), axis=1).sum() < 1500:
+            pitch = float(np.clip(np.radians(10) * tightest(again), 2.5, pitch))
         # One direction serves a flat opening. A line that wraps around the body follows its skin.
         cuts.append(dict(id=key, rail=ob.name, gap_mm=gaps[key],
                          out=out_axis.tolist() if row["min_normal_cos"] >= 0.85 else "skin",
                          # Just deep enough for the sheet. A deep tool folds over itself in tight bends.
-                         depth_mm=max(20.0, 6 * thickness), pitch_mm=float(spec.get("pitch_mm", 6)),
+                         depth_mm=max(20.0, 6 * thickness), pitch_mm=round(pitch, 2),
                          samples=int(np.clip(np.linalg.norm(np.diff(again, axis=0), axis=1).sum() / 25, 81, 401)),
                          joins=row["joins"], rest_mm=row.get("rest_mm", 0.0)))  # fmt: skip
     keys = list(made)
