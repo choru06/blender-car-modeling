@@ -30,7 +30,9 @@ Use a new output directory each time except for iterate, which manages numbered 
 | frames films.json stills | Sharp stills of every new viewpoint from walkaround, review and POV films, with contact sheets. |
 | hunt hunt.json seen | [Character lines](lines.md). Numbers strong edges no drawn line explains and keeps the checklist of line types. |
 | trace trace.json traced | Solve all cameras and lines together from rough clicks. Runs meet in corners whose rounding is read from the photos. |
-| live live.json body | Body bound to its lines. Move a curve in Live.blend and the skin follows. No approval needed. |
+| wire wire.json more | [Fast lines](wire.md). Two to four clicks in one photo give a whole line on the body. Proposes edges nobody drew yet. |
+| gloss gloss.json light | [Reflections](gloss.md). Compares how light runs over the paint in the photos and over the model, panel by panel. |
+| live live.json body | [CAD for agents](live.md). Body bound to its lines, changed by commands, answered with numbers and views.jpg. No approval needed. |
 | snap snap.json fitted | Pull lines onto the real edges in all pictures, simplest curve first, mirrored. Also starts new lines from rough clicks. |
 | iterate intake/project.json runs | [Default survey](first-pass.md). Prepare survey.json once, then repeat after each set of changes. Reuses unchanged results and returns three priority groups. |
 | handoff runs/r00001 local | Package a hash-checked draft, offline review and CSV tables in Line-review.zip. Keeps the original review status. Contains photos. Never publish this archive with the skill. |

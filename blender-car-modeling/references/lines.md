@@ -1,6 +1,6 @@
 # Character lines
 
-Each line of a car is straight or bends calmly. Get all of them, get them smooth, get them mirrored. Draw them with [trace](trace.md) and let [live](live.md) make the body from them. `hunt` finds what is still missing. `snap` repairs single lines of an existing drawing.
+Each line of a car is straight or bends calmly. Get all of them, get them smooth, get them mirrored. Draw the main ones with [trace](trace.md), the many others with [wire](wire.md), and let [live](live.md) make the body from them. `hunt` finds what is still missing. `snap` repairs single lines of an existing drawing.
 
 ~~~powershell
 python -B $T hunt hunt.json seen
@@ -20,6 +20,7 @@ python -B $T draft intake/lineplan.json draft --request fitted/request.json
 6. **Every material and colour border is a line.** Paint against black plastic, silver trim, chrome, glass, lamp, mesh, reflector. No exception, however short.
 7. **Every angle is a line.** If a surface breaks even slightly, as if an edge had been marked sharp, it gets a line: chamfers, recess rims, the step beside a lamp, both edges of a narrow band.
 8. **Corners shaped like an L are rounded, and each by its own amount.** Lamp tips, fog recesses, grille openings, trim frames, plate recesses and tailgate folds turn in a corner that is neither sharp nor one long curve. Draw two runs that meet in a corner and let `trace` read the rounding from the photos. Never pull one curve around the corner and never use one radius for all.
+9. **No loose ends.** A line meets another line, crosses the middle, closes, or fades out where a photo shows it. `live` lists every other end.
 
 ## Hunt for missing lines
 

@@ -1,42 +1,81 @@
-# Live: edit lines, never polygons
+# Live: a CAD for agents
 
-`live` makes the body from the drawing and keeps it bound to the lines. Change a curve and the skin follows at once, on both halves. Nobody moves a polygon, and nothing has to be approved before a surface exists, because every line stays open for change afterwards.
+`live` makes the body from the drawing and keeps it bound to the lines. You, the agent, change lines with commands and read back numbers and one picture. Nobody drags handles, nobody moves a polygon, and nothing has to be approved before a surface exists. The user only looks at results and says what is wrong in their own words.
 
 ~~~powershell
 python -B $T live live.json body
 ~~~
 
 ~~~json
-{"lines": "traced/lines.json", "layout": "hatch", "names": {"Belt": ["BeltFront", "BeltLow"]}, "drop": ["Nose*"],
+{"lines": "traced/lines.json", "details": ["more/lines.json"], "cameras": "traced/request.json",
+ "edits": [
+  {"op": "connect", "line": "FenderCrest@end", "to": "Shoulder@start"},
+  {"op": "through", "line": "Shoulder", "point_mm": [200, 842, 905], "reach_mm": 400, "why": "photo P2 is 6 px higher here"}],
+ "fades": {"RearFrit@end": "hidden behind the wiper in every photo"},
+ "layout": "hatch", "names": {"Belt": ["BeltFront", "BeltLow"]}, "drop": ["Nose*"],
  "nodes": {"b": "Belt*DoorGap"}, "panels": {"DoorUpper": ["Belt: a > b", "DoorGap: b > c", "Shoulder: c > d", "DoorFront: d > a"]},
- "folds": {"Shoulder": {"radius_mm": 40, "fade_mm": [250, 250]}, "Fog_*": {"radius_mm": 4}},
+ "folds": {"Shoulder": {"radius_mm": 40, "hold": 0.8, "fade_mm": [250, 250]}, "Fog_*": "crisp", "Belt": 12},
+ "gaps": {"DoorGap": 4, "HoodSide*": 3.5}, "fair": 1,
  "look": [["Glass*", "glass"], ["Clad*", "plastic"], ["Guard*", "silver"], ["*", "paint"]]}
 ~~~
 
-Panels, nodes and layouts work as in [cage](cage.md). Runs of a line with corners are called Line_0, Line_1 and so on. folds accepts patterns. look gives each panel a material, so every colour border shows as a line. Materials: paint, glass, gloss black, plastic, silver, lamp, red, mesh, chrome.
+## The loop
+
+1. Run `live`. Read brief and open views.jpg: six sides, body with its materials, orange lines that shape it, cyan details on it, red circles on every loose end.
+2. Write what is wrong as edits, all of them in one go. Run again. A run takes about ten seconds, so work in many small rounds.
+3. Compare photo_shift_px_per_1000 of each edit. An edit that moves a traced line by more than 2 contradicts a photo. Correct the reading in `trace` or `wire` instead.
+4. Stop when loose_ends is 0, no SKIN_OFF_LINE is left unexplained and the views show no dent.
+
+## Commands
+
+| op | What it does |
+| --- | --- |
+| connect line@end to | Brings an end to another line, to another end or to a point. A small gap is pulled shut. A larger one is continued in the direction the line already has and lands without a kink. how: pull or extend decides it yourself. Gaps above up_to_mm (160) are refused, because there a piece is missing: trace it. |
+| through line point_mm | The nearest part of the line passes this point, reach_mm to both sides comes along softly |
+| move line by_mm | Whole line, or only around at (0 to 1) within reach_mm |
+| trim line@end to | Cuts off what sticks out over another line |
+| smooth line points | Fewest control points again |
+| offset line name by_mm | A second line beside it, for the other edge of a band |
+| set, remove | Replace or delete a line |
+
+Lines and nodes that touch a changed line come along. took_along names them.
+
+## Every line ends somewhere
+
+On a car a line meets another line, runs over the middle to the other half, closes to a loop, or fades out where a photo shows it. LOOSE_END and LOOSE_DETAIL name everything else with the nearest line and the gap. Connect it or give the reason in fades. Never write a reason you did not see in a photo.
+
+## Lines and details
+
+- lines shape the sheet. Each needs a panel edge, otherwise LINE_NOT_USED.
+- details lie on the finished skin: lamp internals, handles, fuel door, sensors, trims, sunroof. They come from [wire](wire.md), follow the skin in every run and stay at their own depth if it was solved behind a lens. Later they become parts and cuts.
+
+Both are drawn on both halves from one curve, so the sides cannot drift apart.
+
+## How crisp each character line is
+
+Give every line in folds its own edge: a word (knife 1.5, crisp 4, firm 10, soft 25, gentle 60 mm), a radius in mm, or radius_mm with hold (0 to 1, how much of the angle is held) and fade_mm at both ends. The radius is real: from the angle of the fold and the spacing of the net `live` works out how many subdivision steps the edge stays sharp. character_lines in the report shows radius, angle and steps of every line. A border between two materials always folds, because glass, plastic and paint are separate parts.
+
+## Parting lines come with the sheet
+
+gaps opens shut lines in the same run. The last modifier of the body, Parting lines, splits the skin along these edges, sets the gap width in mm, rolls both lips and adds the flange. The sheet below stays one piece: switch the modifier off and it is whole. Only lines that are panel edges can open. GAP_NOT_CUT names the others.
 
 ## How the body is made
 
-1. Ends that meet within weld_mm become one point.
+1. Edits run in their order. Ends that meet within weld_mm become one point.
 2. Lines turn into edge chains with few points. Facing chains get the same number.
 3. Points between the lines settle like a bent sheet. Folds work as hinges. Points on lines never move.
-4. Subdivision rounds the result. The fewest Bezier handles that keep a line within 0.6 mm are written to Live.blend.
+4. Lines and sheet are made fair together. A line point stays where its photos fix it and may give way where they are vague, that is in depth. Points between lines only rise or sink a few mm. fair sets the strength, 0 keeps all lines rigid. More is not better: compare with [gloss](gloss.md) before raising it.
+5. Subdivision rounds the result.
 
-Only the panel plan is laid out by hand. Say so when asked.
-
-## Work in Live.blend
-
-- The collection Lines holds one curve per line, named by number and line. Orange lines are read from photos. Blue ones, starting with C_ or F_, are helpers in the middle of the car or across a calm wall.
-- Select a line, press Tab, move handles. Select several lines first to edit them together. Lines meet at their ends, so move both ends when a corner moves.
-- Keep the number in front of the name, because the body finds its lines by order. New lines need a panel edge: add them to live.json and run `live` again.
-- Reach in the modifier Follow the lines says how far a moved line carries its surroundings along.
-- For a new car state, write the changed lines back to lines.json before running `live` again.
+Panels, nodes and layouts work as in [cage](cage.md). Runs of a line with corners are called Line_0, Line_1 and so on. folds accepts patterns. look gives each panel a material: paint, glass, gloss black, plastic, silver, lamp, red, mesh, chrome. Only the panel plan is laid out by hand. Say so when asked.
 
 ## Read the result
 
 - skin_to_line_mm is the usual distance between skin and lines. SKIN_OFF_LINE names lines above 6 mm.
-- LINE_NOT_USED shapes nothing. PANEL_CORNER names a corner that folds the panel. Move the corner or split the panel.
-- Render it glossy from six sides. A dent between two lines almost always means that one of them has the wrong depth. Repair the line in `trace`, not the skin.
+- PANEL_CORNER names a corner that folds the panel. Move the corner or split the panel.
+- A dent between two lines almost always means that one of them has the wrong depth. Repair the line, not the skin.
+- Lines and views cannot show a sheet that bulges differently. [gloss](gloss.md) compares the light on it with the photos.
 - Never keep a dent, a chewed edge or a wave. Nothing on a real car looks nibbled.
+- Live.blend holds the bound body for later steps. used.json, details.json and nodes.json are the drawing after all edits. skin.npz is the body for `wire`.
 
 The panel cuts of `seams`, `cut` and `dress` still start from a frozen body. Freeze the lines through `estimate` and `confirm` when the shape is settled and the user wants separate parts.

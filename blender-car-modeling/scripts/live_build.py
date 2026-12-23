@@ -1,4 +1,4 @@
-"""A body that follows its lines. Drag a curve handle and the skin moves with it, no polygon is touched.
+"""A body that follows its lines. A line moves and the skin moves with it, no polygon is touched.
 
 Reads a plan (cage points, quads, which line each edge lies on) and the line drawing, writes one .blend with
 the lines as named Bezier curves and a body bound to them by geometry nodes.
@@ -253,6 +253,11 @@ def body(plan, lines, mm, level, name="Body"):
         at = me.attributes.new("crease_edge", "FLOAT", "EDGE")
         for (a, b), w in zip(plan["sharp"], plan["strength"]):
             at.data[ix[tuple(sorted((int(a), int(b))))]].value = float(w)
+    if len(plan.get("part", ())):
+        ix = {tuple(sorted(e.vertices)): e.index for e in me.edges}
+        at = me.attributes.new("part_mm", "FLOAT", "EDGE")
+        for (a, b), w in zip(plan["part"], plan["part_mm"]):
+            at.data[ix[tuple(sorted((int(a), int(b))))]].value = float(w)
     ob = bpy.data.objects.new(name, me)
     scene.collection.objects.link(ob)
     mod = ob.modifiers.new("Follow the lines", "NODES")
@@ -267,7 +272,162 @@ def body(plan, lines, mm, level, name="Body"):
     sub = ob.modifiers.new("Round", "SUBSURF")
     sub.levels = sub.render_levels = level
     sub.boundary_smooth = "PRESERVE_CORNERS"
+    if len(plan.get("part", ())):
+        cut = ob.modifiers.new("Parting lines", "NODES")
+        cut.node_group = parting(mm=mm)
+        cut.show_viewport = False  # measured whole, opened at the end
     return ob, group, index
+
+
+def parting(gap=3.5, bevel=0.8, depth=16.0, mm=1000.0):
+    """Shut lines as a last step of the live body: the sheet opens along marked edges and both lips roll inwards.
+
+    The body below stays one piece. Switch the modifier off and it is whole again."""
+    g = bpy.data.node_groups.new("Vehicle | Parting lines", "GeometryNodeTree")
+    g.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    g.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    for name, value, top, text in (("Gap factor", 1.0, 5.0, "Scales every gap width at once"), ("Bevel mm", bevel, 6.0, "Radius of the rolled lip"), ("Depth mm", depth, 80.0, "How far the flange goes in")):
+        s = g.interface.new_socket(name, in_out="INPUT", socket_type="NodeSocketFloat")
+        s.default_value, s.min_value, s.max_value, s.description = value, 0.0, top, text
+    N, L = g.nodes, g.links
+
+    def new(kind, **kw):
+        n = N.new(kind)
+        for k, v in kw.items():
+            setattr(n, k, v)
+        return n
+
+    def put(sock, value):
+        if hasattr(value, "is_output"):
+            L.new(value, sock)
+        else:
+            sock.default_value = value
+
+    def attr(name, kind="FLOAT"):
+        n = new("GeometryNodeInputNamedAttribute", data_type=kind)
+        n.inputs["Name"].default_value = name
+        return n.outputs["Attribute"]
+
+    def store(geo, name, value, kind="FLOAT", domain="POINT", sel=None):
+        n = new("GeometryNodeStoreNamedAttribute", data_type=kind, domain=domain)
+        n.inputs["Name"].default_value = name
+        L.new(geo, n.inputs["Geometry"]), L.new(value, n.inputs["Value"])
+        if sel is not None:
+            L.new(sel, n.inputs["Selection"])
+        return n.outputs[0]
+
+    def num(op, *a):
+        n = new("ShaderNodeMath", operation=op)
+        for i, x in enumerate(a):
+            put(n.inputs[i], x)
+        return n.outputs[0]
+
+    def vec(op, a, b=None, scale=None):
+        n = new("ShaderNodeVectorMath", operation=op)
+        put(n.inputs[0], a)
+        if b is not None:
+            put(n.inputs[1], b)
+        if scale is not None:
+            put(n.inputs["Scale"], scale)
+        return n.outputs["Value" if op in ("LENGTH", "DOT_PRODUCT") else "Vector"]
+
+    def compare(a, b):
+        n = new("FunctionNodeCompare", data_type="FLOAT", operation="GREATER_THAN")
+        put(n.inputs[0], a), put(n.inputs[1], b)
+        return n.outputs[0]
+
+    def on(value, domain, kind="FLOAT_VECTOR"):
+        n = new("GeometryNodeFieldOnDomain", data_type=kind, domain=domain)
+        L.new(value, n.inputs[0])
+        return n.outputs[0]
+
+    i, o = new("NodeGroupInput"), new("NodeGroupOutput")
+    factor, r_mm, depth_mm = i.outputs[1], i.outputs[2], i.outputs[3]
+    normal, place = new("GeometryNodeInputNormal").outputs[0], new("GeometryNodeInputPosition").outputs[0]
+    geo = store(i.outputs[0], "skin_normal", normal, "FLOAT_VECTOR")  # before opening, so both lips still shine as one sheet
+    split = new("GeometryNodeSplitEdges")
+    L.new(geo, split.inputs[0]), L.new(compare(attr("part_mm"), 0.01), split.inputs["Selection"])
+    # Width at a point is the mean over its marked edges, points without any stay where they are.
+    marked = new("GeometryNodeInputNamedAttribute", data_type="FLOAT")
+    marked.inputs["Name"].default_value = "part_mm"
+    rim = compare(marked.outputs[0], 0.01)
+    width = num("DIVIDE", on(marked.outputs[0], "EDGE", "FLOAT"), 1.0)
+    share = new("ShaderNodeMapRange")
+    L.new(rim, share.inputs[0])
+    half = num("DIVIDE", num("DIVIDE", width, num("MAXIMUM", share.outputs[0], 0.001)), 2.0)
+    n0 = attr("skin_normal", "FLOAT_VECTOR")
+    inward = vec("SUBTRACT", on(place, "FACE"), place)
+    inward = vec("SUBTRACT", inward, vec("SCALE", n0, scale=vec("DOT_PRODUCT", inward, n0)))
+    long = vec("LENGTH", inward)
+    inward = vec("SCALE", vec("NORMALIZE", inward), scale=num("MINIMUM", 1.0, num("MULTIPLY", long, 400.0)))
+    geo = store(split.outputs[0], "lip_way", inward, "FLOAT_VECTOR")
+    geo = store(geo, "lip_mm", half)
+    touch = compare(share.outputs[0], 0.001)
+    move = new("GeometryNodeSetPosition")
+    L.new(geo, move.inputs["Geometry"]), L.new(touch, move.inputs["Selection"])
+    back = num("DIVIDE", num("ADD", num("MULTIPLY", attr("lip_mm"), factor), r_mm), mm)
+    L.new(vec("SCALE", attr("lip_way", "FLOAT_VECTOR"), scale=back), move.inputs["Offset"])
+    geo = move.outputs[0]
+    faces = new("GeometryNodeInputMeshEdgeNeighbors").outputs[0]
+    both = new("FunctionNodeBooleanMath", operation="AND")
+    lone = new("FunctionNodeCompare", data_type="INT", operation="EQUAL")
+    L.new(faces, lone.inputs["A"] if lone.inputs["A"].enabled else lone.inputs[2]), setattr((lone.inputs["B"] if lone.inputs["B"].enabled else lone.inputs[3]), "default_value", 1)
+    L.new(rim, both.inputs[0]), L.new(lone.outputs[0], both.inputs[1])
+    pick = both.outputs[0]
+    last = (0.0, 0.0)
+    for k in range(1, 5):
+        a = np.pi / 2 * k / 4
+        now = (np.sin(a), 1 - np.cos(a))  # towards the gap, below the skin
+        dx, dz = now[0] - last[0], now[1] - last[1]
+        last = now
+        way = vec("SUBTRACT", vec("SCALE", attr("lip_way", "FLOAT_VECTOR"), scale=-float(dx)), vec("SCALE", n0, scale=float(dz)))
+        ex = new("GeometryNodeExtrudeMesh", mode="EDGES")
+        L.new(geo, ex.inputs["Mesh"]), L.new(pick, ex.inputs["Selection"]), L.new(way, ex.inputs["Offset"]), L.new(num("DIVIDE", r_mm, mm), ex.inputs["Offset Scale"])
+        geo, pick = ex.outputs["Mesh"], ex.outputs["Top"]
+    ex = new("GeometryNodeExtrudeMesh", mode="EDGES")
+    L.new(geo, ex.inputs["Mesh"]), L.new(pick, ex.inputs["Selection"]), L.new(vec("SCALE", n0, scale=-1.0), ex.inputs["Offset"]), L.new(num("DIVIDE", depth_mm, mm), ex.inputs["Offset Scale"])
+    smooth = new("GeometryNodeSetShadeSmooth")
+    L.new(ex.outputs["Mesh"], smooth.inputs[0])
+    L.new(smooth.outputs[0], o.inputs[0])
+    for k, n in enumerate(N):
+        n.location = (200 * (k % 10), -230 * (k // 10))
+    return g
+
+
+def twin(ob, where):
+    """The other half of the car shows the same line. One curve, two places, so both halves cannot drift apart."""
+    t = bpy.data.objects.new(ob.name + " mirrored", ob.data)
+    t.scale, t.color, t.show_in_front, t.hide_select = (1, -1, 1), ob.color, True, True
+    where.objects.link(t)
+
+
+def show(group, details, mm, body):
+    """Lines on both halves, and the details laid onto the rounded skin"""
+    from mathutils.bvhtree import BVHTree
+
+    scene = bpy.context.scene.collection
+    other = bpy.data.collections.new("Lines mirrored")
+    scene.children.link(other)
+    for ob in list(group.objects):
+        if not ob["line"].startswith(("F_", "C_")):
+            twin(ob, other)
+    if not details:
+        return {}
+    extra = bpy.data.collections.new("Details")
+    scene.children.link(extra)
+    tree, out = BVHTree.FromObject(body, bpy.context.evaluated_depsgraph_get()), {}
+    for n, r in details.items():
+        P = np.asarray(r["points_mm"], float)
+        hit = [tree.find_nearest(p / mm) for p in P]
+        gap = np.array([h[3] for h in hit]) * mm
+        if np.median(gap) < 25 and not r.get("free"):  # further away it is a part of its own, like a rail, and a light bar lies behind its lens
+            P = np.array([np.array(h[0]) * mm if g < 40 else p for h, g, p in zip(hit, gap, P)])
+        ob = curve(n, P, mm, extra, (0.15, 0.85, 0.95, 1))
+        ob["line"], ob["side"] = n, r["side"]
+        if r["side"] == "paired":
+            twin(ob, other)
+        out[n] = dict(points_mm=np.round(P, 3).tolist(), side=r["side"], off_skin_mm=round(float(np.median(gap)), 1))
+    return out
 
 
 def measure(ob, lines, mm=1000.0):
@@ -288,10 +448,10 @@ def measure(ob, lines, mm=1000.0):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("plan"), p.add_argument("lines"), p.add_argument("out"), p.add_argument("--look"), p.add_argument("--report"), p.add_argument("--level", type=int, default=3)
+    p.add_argument("plan"), p.add_argument("lines"), p.add_argument("out"), p.add_argument("--look"), p.add_argument("--details"), p.add_argument("--report"), p.add_argument("--skin"), p.add_argument("--level", type=int, default=3)
     a = p.parse_args(sys.argv[sys.argv.index("--") + 1 :])
     z = np.load(a.plan, allow_pickle=False)
-    plan = {k: z[k] for k in ("points", "control", "quads", "sharp", "strength", "side", "owner")}
+    plan = {k: z[k] for k in ("points", "control", "quads", "sharp", "strength", "side", "owner", "part", "part_mm")}
     plan["pairs"] = [(int(v), str(n), float(t)) for v, n, t in zip(z["pair_v"], z["pair_line"], z["pair_t"])]
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.context.scene.unit_settings.system = "METRIC"
@@ -299,7 +459,30 @@ def main():
     ob, group, _ = body(plan, json.loads(Path(a.lines).read_text(encoding="utf-8")), 1000.0, a.level)
     dress(ob.data, plan["owner"], look)
     now = evaluated(ob, ["co"])  # must open exactly as planned
+    found = json.loads(Path(a.details).read_text(encoding="utf-8")) if a.details else {}
+    found = show(group, found, 1000.0, ob)
+    if a.details:
+        Path(a.details).write_text(json.dumps(found), encoding="utf-8")
+    opened = ob.modifiers.get("Parting lines")
+    if opened:
+        opened.show_viewport = True
     bpy.ops.wm.save_as_mainfile(filepath=str(Path(a.out).resolve()))
+    if opened:
+        dg = bpy.context.evaluated_depsgraph_get()
+        me = ob.evaluated_get(dg).to_mesh()
+        print("PARTED", len(me.vertices), len(me.polygons))
+        opened.show_viewport = False
+    if a.skin:  # the rounded skin as triangles, for wire
+        dg = bpy.context.evaluated_depsgraph_get()
+        ev = ob.evaluated_get(dg)
+        me = ev.to_mesh()
+        me.calc_loop_triangles()
+        P, T = np.empty(len(me.vertices) * 3, "f"), np.empty(len(me.loop_triangles) * 3, "i")
+        me.vertices.foreach_get("co", P), me.loop_triangles.foreach_get("vertices", T)
+        M = np.empty(len(me.loop_triangles), "i")
+        me.loop_triangles.foreach_get("material_index", M)
+        np.savez(a.skin, points=P.reshape(-1, 3).astype(float) * 1000, tri=T.reshape(-1, 3), mat=M, names=np.array([m.name for m in ob.data.materials]))
+        ev.to_mesh_clear()
     if a.report:
         Path(a.report).write_text(json.dumps(measure(ob, json.loads(Path(a.lines).read_text(encoding="utf-8")))), encoding="utf-8")
     print("LIVE", len(ob.data.polygons), "quads", len(group.objects), "lines", len(now["co"]), "points")

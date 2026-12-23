@@ -49,4 +49,4 @@ Keep one or two photos out of the drawing and compare them afterwards. The media
 - DEPTH_UNSURE names a line, the direction and the distance it could move without any photo noticing. Most often that is how far a level line stands out at nose or tail. Look for a photo from above or from the side before you use `known`.
 - ONE_PHOTO_ONLY means the depth is a guess. Search for another picture.
 - corners shows trim_mm on both sides of each corner, the turn and how many photos agreed. ROUNDING_ASSUMED was not visible anywhere.
-- Open trace-*.jpg and look along every line. lines.json goes to `live`, request.json to the older tools.
+- Open trace-*.jpg and look along every line. lines.json goes to `live`, request.json to the older tools. Lamp internals, trims, handles and other small lines are quicker with [wire](wire.md) once a first body exists.

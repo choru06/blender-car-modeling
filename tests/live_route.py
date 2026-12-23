@@ -48,6 +48,55 @@ need(made["hand_moved_polygons"] == 0, made)
 need("LINE_NOT_USED" in car("stray", spec, (2,))["codes"], "stray line")
 need("Unexpected field" in car("typo", dict(spec, pannels={}), (1,))["reason"], "typo")
 
+# An agent edits by command. Neighbours come along, loose ends are named, details lie on the skin.
+crease = arc([-500, 830, 600], [500, 830, 620], [0, 0, 8])
+(work / "lines.json").write_text(json.dumps(lines), encoding="utf8")
+(work / "more.json").write_text(json.dumps(dict(Crease=crease)), encoding="utf8")
+r = car("loose", dict(spec, details="more.json"), (2,))
+need("LOOSE_DETAIL" in r["codes"] and r["brief"]["loose_ends"] == 2 and r["brief"]["details"] == 1, r)
+fix = [dict(op="connect", line="Crease@start", to="Front3", up_to_mm=500), dict(op="connect", line="Crease@end", to="Rear3", up_to_mm=500), dict(op="move", line="Belt", by_mm=[0, 10, 0])]
+r = car("fixed", dict(spec, details="more.json", edits=fix), (0,))
+need(r["brief"]["loose_ends"] == 0 and (work / "fixed/views.jpg").stat().st_size > 20000, r)
+row = json.loads((work / "fixed/report.json").read_text(encoding="utf8"))["edits"][2]
+need(set(row["took_along"]) == {"Front2", "Front3", "Rear2", "Rear3"}, row)
+kept = json.loads((work / "fixed/details.json").read_text(encoding="utf8"))["Crease"]
+need(kept["off_skin_mm"] < 25 and kept["side"] == "paired", kept["off_skin_mm"])
+# Parting lines and edges of their own come in the same run.
+r = car("parted", dict(spec, folds={"Belt": dict(radius_mm=30, hold=0.9), "Edge": "crisp"}, gaps=dict(Belt=4, Nothing=3)), (2,))
+need("GAP_NOT_CUT" in r["codes"], r["codes"])
+rows = {x["line"]: x for x in json.loads((work / "parted/report.json").read_text(encoding="utf8"))["character_lines"]}
+need(rows["Edge"]["radius_mm"] == 4 and rows["Edge"]["sharp_steps"] > rows["Belt"]["sharp_steps"], rows)
+(work / "open.py").write_text(f"""
+import bpy
+import numpy as np
+bpy.ops.wm.open_mainfile(filepath={str(work / 'parted/Live.blend')!r})
+ob = bpy.data.objects["Body"]
+def shells():
+    dg = bpy.context.evaluated_depsgraph_get()
+    dg.update()
+    me = ob.evaluated_get(dg).to_mesh()
+    P = np.array([v.co for v in me.vertices]) * 1000
+    top = list(range(len(P)))
+    def f(x):
+        while top[x] != x:
+            top[x] = top[top[x]]
+            x = top[x]
+        return x
+    for e in me.edges:
+        top[f(e.vertices[0])] = f(e.vertices[1])
+    return P, np.array([f(i) for i in range(len(P))])
+P, one = shells()
+opened = len(set(one))
+ob.modifiers["Parting lines"].show_viewport = False
+_, whole = shells()
+assert len(set(whole)) == 1, "Below the modifier the sheet is one piece"
+assert opened >= 3, "The belt separates the roof from both sides"
+print("PARTS", opened)
+""", encoding="utf8")
+p = subprocess.run([exe, "-b", "--factory-startup", "--python-exit-code", "1", "-P", str(work / "open.py")], capture_output=True, text=True)
+need("PARTS" in p.stdout, p.stdout[-1200:], p.stderr[-800:])
+need("missing piece" in car("far", dict(spec, details="more.json", edits=[dict(op="connect", line="Crease@end", to="Rear3")]), (1,))["reason"], "wide gap")
+
 (work / "move.py").write_text(f"""
 import bpy, sys
 import numpy as np
