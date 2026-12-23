@@ -1,4 +1,4 @@
-# Blender 자동차 모델링 스킬 2.17
+# Blender 자동차 모델링 스킬 2.18
 
 ## 사용법
 
@@ -40,6 +40,9 @@
 | trace | 사진 전체의 카메라와 선을 함께 푼다. 선은 곧거나 완만한 구간이 둥근 모서리에서 만나는 방식으로 그린다. 잘못 읽은 클릭은 빼고 이름을 알려 준다. [선 그리기](blender-car-modeling/references/trace.md) |
 | wire | 사진 한 장에 두 번에서 네 번 찍어 선 하나를 딴다. 경계 추적과 깊이 계산은 자동이다. [빠른 선 따기](blender-car-modeling/references/wire.md) |
 | gloss | 사진 속 반사와 모델 위 반사를 비교해 면 굴곡이 다른 패널을 알려 준다. [반사 비교](blender-car-modeling/references/gloss.md) |
+| live의 paint | 사진 속 도장 반사로 면 굴곡과 모호한 선 깊이를 맞춘다. 빼 둔 사진에서 나아지지 않으면 결과를 버린다. [면 맞추기](blender-car-modeling/references/live.md) |
+| live의 look | 재질과 색이 다른 부분은 메쉬를 따로 만든다. 경계선만 함께 쓰고 점은 공유하지 않는다 |
+| live의 even_mm | 폴리곤 크기를 고르게 하고, 줄이 패널을 끝까지 지나가게 한다 |
 | live | AI 에이전트용 캐드. 선으로 차체를 만들고 명령으로 고친다. 떠 있는 선 끝을 찾아 준다. 승인을 기다리지 않는다. [명령식 작업](blender-car-modeling/references/live.md) |
 | cage | 승인된 선을 실제 엣지로 이어 폴리곤 차체를 만든다. 5도어 해치백·SUV용 칸 배치가 들어 있어 이름만 맞추면 시작할 수 있다. 모서리가 셋, 다섯, 여섯인 칸은 자동으로 나눈다. 서서히 사라지는 능선을 만들 수 있다. 움푹하거나 뜯긴 자국이 하나라도 남으면 불합격이다. [폴리곤 차체](blender-car-modeling/references/cage.md) |
 | shell | 승인된 선에서 차체 전체를 끊김 없는 한 덩어리로 만든다. 휠아치 둘레 흐름, 좌우 대칭, 중간 단면, 검증용 선을 함께 처리한다. 격자를 더 촘촘하게 해도 모양이 변하지 않을 때만 통과한다. [차체 만들기](blender-car-modeling/references/shell.md) |

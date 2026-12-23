@@ -121,6 +121,12 @@ call(
         tests / "test_preview.py",
         tests / "test_cabin.py",
         tests / "test_drawings.py",
+        tests / "test_design.py",
+        tests / "test_fairing.py",
+        tests / "test_sheen.py",
+        tests / "test_sheet.py",
+        tests / "test_trace.py",
+        tests / "test_wire.py",
         "--tb=short",
     ],
 )

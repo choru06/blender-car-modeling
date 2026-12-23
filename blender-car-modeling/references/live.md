@@ -15,7 +15,8 @@ python -B $T live live.json body
  "layout": "hatch", "names": {"Belt": ["BeltFront", "BeltLow"]}, "drop": ["Nose*"],
  "nodes": {"b": "Belt*DoorGap"}, "panels": {"DoorUpper": ["Belt: a > b", "DoorGap: b > c", "Shoulder: c > d", "DoorFront: d > a"]},
  "folds": {"Shoulder": {"radius_mm": 40, "hold": 0.8, "fade_mm": [250, 250]}, "Fog_*": "crisp", "Belt": 12},
- "gaps": {"DoorGap": 4, "HoodSide*": 3.5}, "fair": 1,
+ "gaps": {"DoorGap": 4, "HoodSide*": 3.5}, "joint_mm": 1, "strips": ["FogLip*"], "fair": 1, "even_mm": 100,
+ "paint": {"images": "traced/request.json", "hold_out": ["P7", "P8"], "skip": ["Roof*", "Plate"], "hide": ["Handle*", "Badge*"]},
  "look": [["Glass*", "glass"], ["Clad*", "plastic"], ["Guard*", "silver"], ["*", "paint"]]}
 ~~~
 
@@ -53,18 +54,55 @@ Both are drawn on both halves from one curve, so the sides cannot drift apart.
 
 ## How crisp each character line is
 
-Give every line in folds its own edge: a word (knife 1.5, crisp 4, firm 10, soft 25, gentle 60 mm), a radius in mm, or radius_mm with hold (0 to 1, how much of the angle is held) and fade_mm at both ends. The radius is real: from the angle of the fold and the spacing of the net `live` works out how many subdivision steps the edge stays sharp. character_lines in the report shows radius, angle and steps of every line. A border between two materials always folds, because glass, plastic and paint are separate parts.
+Give every line in folds its own edge: a word (knife 1.5, crisp 4, firm 10, soft 25, gentle 60 mm), a radius in mm, or radius_mm with hold (0 to 1, how much of the angle is held) and fade_mm at both ends. The radius is real: from the angle of the fold and the spacing of the net `live` works out how many subdivision steps the edge stays sharp. character_lines in the report shows radius, angle and steps of every line. A border between two materials always folds, because glass, plastic and paint are separate meshes.
+
+## A mesh for every material
+
+Glass, lamps, plastic, silver trim, grille mesh and paint are separate parts on a real car. look tells `live` which panel is which, and every material area gets a mesh of its own. No point is shared. What they share is the drawn line between them: paint is solved first and settles that line, the others take it over exactly.
+
+- So give a panel its true material in look before anything else. That border decides where the net may change its rhythm. A dense grille no longer pushes rows into the bumper around it.
+- The rim of every part rolls in and ends in a small flange. joint_mm (1, 0 to 6) is the width of that joint. Use gaps for real shut lines.
+- Only paint has to be one calm sheet. parts in the report lists material, panels and quads of every part.
+- strips names narrow panels that run around an opening, like the painted lip of a lamp or fog opening. They stay one strip although they bend. Without it such a lip is taken for a triangle and gets far too many rows.
+
+## Density and flow of the net
+
+- even_mm (40 to 300) makes squares of one size, finer only where a line bends. 90 to 110 suits a car body. Without it the net follows sag_mm: few points on flat metal, many in corners, and squares of very different size next to each other. Waves start at such jumps.
+- Rows run through. Where a character line dies out inside a panel, go on with a free row from its tip to the next gap (a line whose name starts with F_), and let the panels above and below end on it. A row that stops in the middle of a door leaves a star of edges and a dent.
+- Let panels follow the design: long strips between the belt, the shoulder, the crease and the sill, not blocks between door gaps.
+- Corners shaped like an L are pinned by themselves where two folds meet at more than 28 degrees, so an edge does not swing out around the corner of a window or lamp.
+
+## Paint bends the sheet
+
+Lines say where edges are. Between them only light tells how the metal bends. paint fits the sheet to the brightness of the paint in all photos at once, moves lines in depth where photos leave them open, and works out the sky and ground of each photo in the same system. A run takes about two minutes.
+
+| Field | Meaning |
+| --- | --- |
+| images | view: photo, or the trace request. Three or more |
+| hold_out | One or two photos that take no part. Afterwards they show whether the new shape is true. With other photos than those in images, write view: photo and give their cameras in cameras |
+| skip | Panels in another colour, under a plate, or full of small parts. Strips narrower than 40 mm are left out by themselves |
+| hide | Details that cover paint: handles, badges, letters. Without this the sheet gets dents where they sit |
+| hints | line: mm, plus is out of the car. For shapes the photos explain both ways round |
+| seconds | Time for the search, 90 |
+
+Read paint in report.json:
+
+- proof has the error of the held out photos before and after, in grey levels. If they do not get better the result is thrown away and PAINT_NOT_USED says so. Never remove hold_out photos to get a result.
+- IN_OR_OUT: a groove and a ridge can give the same light. Zoom into a photo, decide what it is, write it in hints and run again.
+- Paint cannot find a groove whose edges were not drawn. Draw them first.
+- line_depth_mm lists how far each line may still move in depth. A level line seen from eye level is open by 10 mm or more, however many photos there are. A photo from higher up or lower down helps, more side views do not.
+- END_STANDS_OUT: the last stretch of a line comes out of the sheet, which makes a pit beside it. Compare with a photo from the side. Most often the crease ends earlier and softer than it was drawn.
 
 ## Parting lines come with the sheet
 
-gaps opens shut lines in the same run. The last modifier of the body, Parting lines, splits the skin along these edges, sets the gap width in mm, rolls both lips and adds the flange. The sheet below stays one piece: switch the modifier off and it is whole. Only lines that are panel edges can open. GAP_NOT_CUT names the others.
+gaps opens shut lines in the same run. The last modifier of the body, Parting lines, splits the skin along these edges, sets the gap width in mm, rolls both lips and adds the flange. The paint below stays one piece: switch the modifier off and it is whole. Only lines that are panel edges can open. GAP_NOT_CUT names the others.
 
 ## How the body is made
 
 1. Edits run in their order. Ends that meet within weld_mm become one point.
 2. Lines turn into edge chains with few points. Facing chains get the same number.
 3. Points between the lines settle like a bent sheet. Folds work as hinges. Points on lines never move.
-4. Lines and sheet are made fair together. A line point stays where its photos fix it and may give way where they are vague, that is in depth. Points between lines only rise or sink a few mm. fair sets the strength, 0 keeps all lines rigid. More is not better: compare with [gloss](gloss.md) before raising it.
+4. Lines and sheet are made fair together. A line point stays where its photos fix it and may give way where they are vague, that is in depth. Points between lines only rise or sink a few mm. The bend of the sheet may be anything, but it changes slowly, and ten times slower along the lines than across them. So a crown stays and highlights run straight from end to end. fair sets the strength, 0 keeps all lines rigid. More is not better: compare with [gloss](gloss.md) before raising it.
 5. Subdivision rounds the result.
 
 Panels, nodes and layouts work as in [cage](cage.md). Runs of a line with corners are called Line_0, Line_1 and so on. folds accepts patterns. look gives each panel a material: paint, glass, gloss black, plastic, silver, lamp, red, mesh, chrome. Only the panel plan is laid out by hand. Say so when asked.

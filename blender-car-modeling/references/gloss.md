@@ -20,6 +20,6 @@ Skip panels that have another colour in some photos, such as a two-tone roof, an
 - light_explained is how well the surroundings could be worked out. Below 0.45 trust the photo less.
 - Mirrors, handles, badges, shadows, trees and people reflected in the paint differ as well. Judge by the picture, not by the number of one panel.
 
-Correct the lines around the worst panel, their depth, or the radius and hold of its fold in `live`. Then compare again. The tool finds the place. It does not change the shape by itself.
+Correct the lines around the worst panel, their depth, or the radius and hold of its fold in `live`. Then compare again. gloss finds the place and changes nothing. To let the photos bend the sheet, use paint in [live](live.md), with one or two photos held out.
 
 The idea follows shape from shading and reflection lines (Horn, Klass, Tosun and others 2007).

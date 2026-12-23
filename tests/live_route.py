@@ -43,6 +43,20 @@ r = car("body", spec, (0,))
 need(r["brief"]["lines"] == 10 and r["brief"]["skin_to_line_mm"] < 3 and r["brief"]["welded_ends"] >= 2, r["brief"])
 made = json.loads((work / "body/report.json").read_text(encoding="utf8"))["how_made"]
 need(made["hand_moved_polygons"] == 0, made)
+# Another material is another mesh. The two share the drawn line, not a point.
+with np.load(work / "body/plan.npz") as z:
+    P, Q, owner = z["points"], z["quads"], [str(o).rstrip("~") for o in z["owner"]]
+rows = json.loads((work / "body/report.json").read_text(encoding="utf8"))
+need(sorted(p["material"] for p in rows["parts"]) == ["glass", "paint", "paint"], rows["parts"])
+need(all(r.get("between_materials") for r in rows["character_lines"]), rows["character_lines"])
+glass = {int(v) for q, o in zip(Q, owner) if o == "Glass" for v in q}
+paint = {int(v) for q, o in zip(Q, owner) if o != "Glass" for v in q}
+need(not glass & paint and glass and paint, "glass and paint share points")
+belt = np.array(json.loads((work / "body/used.json").read_text(encoding="utf8"))["Belt"])
+dense = np.stack([np.interp(np.linspace(0, len(belt) - 1, 4000), range(len(belt)), belt[:, c]) for c in range(3)], 1)
+for side in (glass, paint):
+    rim = P[[v for v in side if P[v, 1] > 0 and np.linalg.norm(dense - P[v], axis=1).min() < 3]]
+    need(len(rim) >= 3 and np.ptp(rim[:, 0]) > 1700, "both rims follow the belt", len(rim))
 # A line that shapes nothing is named, a wrong side is refused with a reason.
 (work / "lines.json").write_text(json.dumps(dict(lines, Stray=arc([0, 700, 600], [100, 700, 600], [0, 0, 0]))), encoding="utf8")
 need("LINE_NOT_USED" in car("stray", spec, (2,))["codes"], "stray line")
@@ -62,7 +76,7 @@ need(set(row["took_along"]) == {"Front2", "Front3", "Rear2", "Rear3"}, row)
 kept = json.loads((work / "fixed/details.json").read_text(encoding="utf8"))["Crease"]
 need(kept["off_skin_mm"] < 25 and kept["side"] == "paired", kept["off_skin_mm"])
 # Parting lines and edges of their own come in the same run.
-r = car("parted", dict(spec, folds={"Belt": dict(radius_mm=30, hold=0.9), "Edge": "crisp"}, gaps=dict(Belt=4, Nothing=3)), (2,))
+r = car("parted", dict(spec, look=[["*", "paint"]], folds={"Belt": dict(radius_mm=30, hold=0.9), "Edge": "crisp"}, gaps=dict(Belt=4, Nothing=3)), (2,))
 need("GAP_NOT_CUT" in r["codes"], r["codes"])
 rows = {x["line"]: x for x in json.loads((work / "parted/report.json").read_text(encoding="utf8"))["character_lines"]}
 need(rows["Edge"]["radius_mm"] == 4 and rows["Edge"]["sharp_steps"] > rows["Belt"]["sharp_steps"], rows)
@@ -89,12 +103,20 @@ P, one = shells()
 opened = len(set(one))
 ob.modifiers["Parting lines"].show_viewport = False
 _, whole = shells()
-assert len(set(whole)) == 1, "Below the modifier the sheet is one piece"
+assert len(set(whole)) == 1, "Below the modifier the paint is one piece"
 assert opened >= 3, "The belt separates the roof from both sides"
 print("PARTS", opened)
 """, encoding="utf8")
 p = subprocess.run([exe, "-b", "--factory-startup", "--python-exit-code", "1", "-P", str(work / "open.py")], capture_output=True, text=True)
 need("PARTS" in p.stdout, p.stdout[-1200:], p.stderr[-800:])
+# Even squares, whatever the lines do. Paint needs photos that are kept back, or nobody can tell whether it helped.
+even = car("even", dict(spec, even_mm=100), (0, 2))
+with np.load(work / "even/plan.npz") as z:
+    P, Q = z["points"], z["quads"]
+size = np.linalg.norm(P[Q] - P[np.roll(Q, -1, 1)], axis=2)
+need(np.percentile(size, 95) < 160 and np.median(size) > 50, "even net", np.percentile(size, [5, 50, 95]))
+(work / "cams.json").write_text(json.dumps(dict(cameras={})), encoding="utf8")
+need("hold_out" in car("proof", dict(spec, cameras="cams.json", paint=dict(images=dict(A="a.jpg", B="b.jpg", C="c.jpg"))), (1,))["reason"], "paint without proof")
 need("missing piece" in car("far", dict(spec, details="more.json", edits=[dict(op="connect", line="Crease@end", to="Rear3")]), (1,))["reason"], "wide gap")
 
 (work / "move.py").write_text(f"""
@@ -104,7 +126,7 @@ sys.path.insert(0, {str(code)!r})
 from live_build import evaluated
 bpy.ops.wm.open_mainfile(filepath={str(work / 'body/Live.blend')!r})
 ob = bpy.data.objects["Body"]
-ob.modifiers["Round"].show_viewport = False
+ob.modifiers["Round"].show_viewport = ob.modifiers["Parting lines"].show_viewport = False
 rest = np.array([v.co for v in ob.data.vertices])
 a = evaluated(ob, ["co"])["co"]
 assert np.abs(a - rest).max() < 1e-5, "The body must open exactly as it was built"

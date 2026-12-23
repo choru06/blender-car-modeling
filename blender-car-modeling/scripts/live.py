@@ -5,15 +5,18 @@ from fnmatch import fnmatchcase
 import numpy as np
 from scipy.sparse import coo_matrix, diags
 from scipy.sparse.linalg import splu
+from scipy.spatial import cKDTree
+import cv2 as cv
 import cage
 import edit
 import fairing
+import sheen
 import shell_net as net
 import sight
 from edit import near
 from quality import check, flag, read, result, write
 
-FIELDS = {"lines", "layout", "names", "drop", "nodes", "panels", "folds", "look", "rows", "sag_mm", "longest_mm", "weld_mm", "level", "object", "edits", "fades", "details", "cameras", "fair", "gaps"}
+FIELDS = {"lines", "layout", "names", "drop", "nodes", "panels", "folds", "look", "rows", "sag_mm", "longest_mm", "weld_mm", "level", "object", "edits", "fades", "details", "cameras", "fair", "gaps", "even_mm", "paint", "joint_mm", "strips"}
 
 
 def close_ends(C, tol):
@@ -179,6 +182,19 @@ def crisp(m, folds):
     steps = steps * w * hold
     m["steps"], m["strength"] = steps, np.sqrt(steps / 10)  # Blender stores a crease as the root of its sharpness
     m["cut"] = {tuple(sorted(map(int, e))) for e, a in zip(edges, w * hold) if a > 0.12}
+    # Where a fold turns like an L its two sides are two lines. Drawn as one sweep, the edge swings out around the corner.
+    at = defaultdict(list)
+    for e, a in zip(edges, steps):
+        if a > 0.7:
+            at[int(e[0])].append((int(e[1]), a)), at[int(e[1])].append((int(e[0]), a))
+    for a, b in m.get("rim", ()):
+        at[int(a)].append((int(b), 4.0)), at[int(b)].append((int(a), 4.0))
+    m["pins"] = {}
+    for v, two in at.items():
+        if len(two) == 2:
+            a, b = (m["points"][x] - m["points"][v] for x, _ in two)
+            if a @ b / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-9) > -np.cos(np.radians(28)):
+                m["pins"][v] = float(min(two[0][1], two[1][1], 4.0))
     rows = []
     for n in sorted(folds):
         i = [k for k, found in enumerate(of) if n in found and m["points"][edges[k]].mean(0)[1] >= -1]
@@ -187,25 +203,40 @@ def crisp(m, folds):
     return rows
 
 
-def border(m, look):
-    """Glass, plastic and paint are separate parts. Where they meet the sheet may turn, so each keeps its own calm shape."""
-    kind = [next((c for p, c in look if fnmatchcase(str(o).split("~")[0].split(".")[0], p)), "paint") for o in m["owner"]]
-    beside = defaultdict(set)
-    for f, q in enumerate(m["quads"]):
+def material(owner, look):
+    o = str(owner).split("~")[0].split(".")[0]
+    return next((c for p, c in look if fnmatchcase(o, p)), "paint")
+
+
+def parts_of(plan, lines, look):
+    """Panels of one material that touch are one part. Glass, plastic and paint are bolted together on a real car, not grown together,
+    so each part gets a mesh of its own. They share the drawn line between them, never the rhythm of their polygons."""
+    raw = cage.net.resolve(cage.layout(plan, lines)[0], lines.curves)
+    edge = {p["id"]: np.vstack([q["path"].at(np.linspace(q["a"], q["b"], max(3, int(abs(q["b"] - q["a"]) * q["path"].length / 8)))) for s in p["sides"] for q in s]) for p in raw}
+    ids = list(edge)
+    group = {k: k for k in ids}
+    for a, k in enumerate(ids):
+        tree = cKDTree(edge[k])
+        for n in ids[:a]:
+            if material(k, look) == material(n, look) and (tree.query(edge[n])[0] < 6).sum() >= 4:  # an edge, not only a corner
+                old, new = group[n], group[k]
+                group = {x: new if g == old else g for x, g in group.items()}
+    out = defaultdict(list)
+    for k in ids:
+        out[group[k]].append(k)
+    size = {g: sum(np.prod(np.sort(np.ptp(edge[k], axis=0))[1:]) for k in v) for g, v in out.items()}
+    return [(material(g, look), out[g], size[g]) for g in sorted(out, key=lambda g: (material(g, look) != "paint", -size[g]))]
+
+
+def rims(quads):
+    n = defaultdict(int)
+    for q in np.asarray(quads).tolist():
         for i in range(4):
-            beside[tuple(sorted((int(q[i - 1]), int(q[i]))))].add(kind[f])
-    have = {tuple(sorted(map(int, e))): k for k, e in enumerate(m["sharp"])}
-    more = [e for e, k in beside.items() if len(k) > 1 and e not in have]
-    strength = np.array(m["strength"], float) if len(m["sharp"]) else np.zeros(0)
-    for e, k in beside.items():
-        if len(k) > 1 and e in have:
-            strength[have[e]] = 1.0
-    m["sharp"] = np.array([*map(tuple, m["sharp"]), *more], int).reshape(-1, 2)
-    m["strength"] = np.r_[strength, np.ones(len(more))]
-    m["radius"] = np.r_[np.asarray(m["radius"], float) if len(strength) else np.zeros(0), np.full(len(more), 2.0)]
+            n[tuple(sorted((q[i - 1], q[i])))] += 1
+    return [e for e, k in n.items() if k == 1]
 
 
-def even_out(m, C, strength, middle, cams):
+def even_out(m, C, strength, middle, cams, paint=None, look=(), done=()):
     """Lines and sheet share the correction. Lines are rewritten, so the drawing and the body stay one."""
     from scipy.interpolate import PchipInterpolator
 
@@ -223,17 +254,39 @@ def even_out(m, C, strength, middle, cams):
             photo |= set(seq)
     N = net.normals(P, quads)
     guess = {v for n, seq in by.items() if n.startswith("C_") for v in seq} - {v for n, seq in by.items() if not n.startswith(("C_", "F_")) for v in seq}
-    W = fairing.certainty(P, N, photo - guess, cams or {}) if cams else {v: (np.eye(3) - np.outer(N[v], N[v])) / 1.5**2 + np.outer(N[v], N[v]) / 5.0**2 for v in photo - guess}
-    W.update({v: np.eye(3) / 5.0**2 for v in guess})
-    along = {}
+    along, ways = {}, defaultdict(list)
     for seq in on.values():
         for a, v, b in zip([seq[0], *seq[:-1]], seq, [*seq[1:], seq[-1]]):
             d = P[b] - P[a]
             along[v] = d / (np.linalg.norm(d) + 1e-9)
-    folds = {tuple(sorted(map(int, e))): float(w) for e, w in zip(m["sharp"], m["steps"])}, m["cut"]
-    V, X, info = fairing.solve(P, cage.push(m["topo"], P, 25, photo)[0], quads, folds, on, middle, W, 0.002 * strength, along=along)
+            if v in photo - guess:
+                ways[v].append(along[v])
+    m["depth_open"] = {}
+    if cams:
+        W = fairing.certainty(P, N, photo - guess, cams, vague=10.0 if paint else 20.0, ways=ways)
+        for n, seq in by.items():
+            open_ = [float(np.sqrt(N[v] @ np.linalg.solve(W[v], N[v]))) for v in seq if v in W]
+            if open_:
+                m["depth_open"][n] = round(float(np.median(open_)), 1)
+    else:
+        W = {v: (np.eye(3) - np.outer(N[v], N[v])) / 1.5**2 + np.outer(N[v], N[v]) / 5.0**2 for v in photo - guess}
+    W.update({v: np.eye(3) / 5.0**2 for v in guess})
+    given = {v for n, seq in by.items() if n in done for v in seq}
+    W.update({v: np.eye(3) / 0.2**2 for v in given})  # the part next to it has settled this line
+    folds = {tuple(sorted(map(int, e))): float(w) for e, w in zip(m["sharp"], m["steps"])} | {(v,): a for v, a in m["pins"].items()}, m["cut"]
+    start = cage.push(m["topo"], P, 25, photo)[0]
+    if paint:
+        sheet = sheen.Sheet(P, start, quads, folds, on, middle, W, along, m["owner"], look, paint["skip"], paint["hide"])
+        painted = {int(v) for f, k in zip(quads, sheet.kind) if k for v in f}
+        soft = fairing.certainty(P, N, ((photo - guess) & painted) - given, cams, px=1.5, floor=2.5, vague=10.0, ways=ways)
+        W.update(soft)  # where paint also speaks, a line may give way by a pixel or so
+        V, X, m["paint"] = sheen.refine(sheet, paint["views"], paint["held"], strength, seconds=paint["seconds"], hints=paint["hints"])
+    else:
+        V, X, info = fairing.solve(P, start, quads, folds, on, middle, W, 2.0 * strength, along=along)
     moved = {}
     for n, seq in by.items():
+        if n in done:
+            continue
         rows = sorted({(round(t, 5), v) for v, k, t in pairs if k == n and side[v] > 0})
         t, at = [], []
         for u, v in rows:
@@ -247,7 +300,7 @@ def even_out(m, C, strength, middle, cams):
         C[n] = C[n] + shift
         moved[n] = float(np.linalg.norm(shift, axis=1).max())
     # Pieces of a line that shape nothing go along with their neighbours.
-    for n in set(C) - set(moved):
+    for n in set(C) - set(moved) - set(done):
         for e in (0, -1):
             hit = min(((float(np.linalg.norm(P[v] - C[n][e])), v) for v in photo if side[v] > 0), default=(1e9, 0))
             if hit[0] < 3:
@@ -255,33 +308,181 @@ def even_out(m, C, strength, middle, cams):
     return V, X, dict(lines_mm=moved)
 
 
-def build(spec, C, sag, cams=None):
-    lines = cage.Lines({n: dict(points_mm=X.tolist(), cyclic=False) for n, X in C.items()}, {})
-    lines.rename(spec.get("names", {}))
+def follow(nodes, old, C, done):
+    """A finished part has moved its lines. Named points on them come along, and so does every other line that passes there."""
+
+    def shift_at(p):
+        best = np.zeros(3)
+        for n in done & set(old):
+            if len(old[n]) == len(C[n]):
+                _, gap, at = near(old[n], p)
+                if gap < 2.0:
+                    d = np.array([np.interp(at, np.arange(len(old[n])), (C[n] - old[n])[:, c]) for c in range(3)])
+                    best = max(best, d, key=np.linalg.norm)
+        return best
+
+    moved = {k: shift_at(np.asarray(p, float)) for k, p in nodes.items() if not isinstance(p, str)}
+    spots = [(np.asarray(nodes[k], float), d) for k, d in moved.items()]
+    for n in old:
+        X, base = old[n], C[n] if n in done and len(C[n]) == len(old[n]) else old[n]
+        s, count = edit.measure(X), np.arange(len(X))
+        here = lambda at: np.array([np.interp(at, count, (base - X)[:, c]) for c in range(3)])
+        rows = [] if n in done else [(s[e], shift_at(X[e])) for e in (0, -1)]
+        for p, d in spots:
+            _, gap, at = near(X, p)
+            if gap < 2.0:
+                rows.append((float(np.interp(at, count, s)), d - here(at)))
+        if not rows or max(np.abs(r[1]).max() for r in rows) < 1e-6:
+            C[n] = base.copy()
+            continue
+        t, d = np.array([r[0] for r in rows]), np.array([r[1] for r in rows])
+        far = np.concatenate([t - 160, t + 160])  # the correction fades out along the line
+        far = far[[np.abs(f - t).min() > 100 for f in far]]
+        t, d = np.r_[t, far], np.vstack([d, np.zeros((len(far), 3))])
+        k = np.argsort(t)
+        t, first = np.unique(np.round(t[k], 1), return_index=True)
+        C[n] = base + np.stack([np.interp(s, t, d[k][first][:, c]) for c in range(3)], 1)
+    return {k: p if isinstance(p, str) else (np.asarray(p, float) + moved[k]).tolist() for k, p in nodes.items()}
+
+
+def build(spec, C, sag, cams=None, paint=None):
+    look = spec.get("look", [])
+
+    def drawing():
+        lines = cage.Lines({n: dict(points_mm=X.tolist(), cyclic=False) for n, X in C.items()}, {})
+        lines.rename(spec.get("names", {}))
+        return lines
+
+    lines = drawing()
     folds = folded(spec.get("folds", {}), lines.curves)
     plan = dict(nodes=spec.get("nodes", {}), panels=spec["panels"], stage="surface", creases={n: {k: v for k, v in r.items() if k != "hold"} for n, r in folds.items()}, rows=spec.get("rows", {}),
-                snap_mm=5, push_mm=25, longest_mm=spec.get("longest_mm", 300))  # fmt: skip
+                snap_mm=5, push_mm=25, longest_mm=spec.get("longest_mm", 300), **({"even_mm": spec["even_mm"]} if spec.get("even_mm") else {}))  # fmt: skip
+    if spec.get("strips"):
+        plan["strips"] = spec["strips"]
     if spec.get("layout"):
         cage.complete(plan, lines)
-    m = cage.build(plan, lines, sag)
-    real = {v for e, found in m["on_line"].items() for v in e if any(not n.startswith("F_") for n in found)}
-    border(m, spec.get("look", []))
-    middle = {i for i, p in enumerate(m["points"]) if abs(p[1]) < 0.5}
-    X = calm(m["points"], m["quads"], real | middle, [e for e, w in zip(m["sharp"], m["strength"]) if w > 0.3])
-    m["points"] = X
-    m["edges_made"] = crisp(m, folds)
     strength = float(spec.get("fair", 1.0))
     check(0 <= strength <= 100, "Use fair from 0 (lines rigid) to 100")
-    if strength:
-        for n, L in lines.curves.items():
-            C.setdefault(n, L.p)
-        m["points"] = X
-        m["control"], m["target"], m["fair"] = even_out(m, C, strength, middle, cams)
-        m["points"] = m["target"]
-        return m, lines
-    m["points"] = X
-    m["control"], m["target"] = cage.push(m["topo"], X, 25, {v for e in m["on_line"] for v in e})
-    return m, lines
+    groups = parts_of(plan, lines, look)
+    ends = np.vstack([X for X in C.values()])
+    about = [float(ends[:, 0].mean()), float(np.median(ends[:, 2]))]
+    made, done, used = [], set(), set()
+    for k, (kind, ids, size) in enumerate(groups):
+        part = dict(plan, panels={i: plan["panels"][i] for i in ids}, rows={i: r for i, r in plan["rows"].items() if i in ids}, part_of_car=about)
+        if "even_mm" in part:  # a small part needs smaller squares to keep its corners
+            part["even_mm"] = float(np.clip(np.sqrt(size) / 4, min(40.0, part["even_mm"]), part["even_mm"]))
+        m = cage.build(part, lines, sag)
+        used |= m["names"]
+        real = {v for e, found in m["on_line"].items() for v in e if any(not n.startswith("F_") for n in found)}
+        middle = {i for i, p in enumerate(m["points"]) if abs(p[1]) < 0.5}
+        m["points"] = calm(m["points"], m["quads"], real | middle, [e for e, w in zip(m["sharp"], m["strength"]) if w > 0.3])
+        m["rim"] = rims(m["quads"])
+        m["edges_made"] = crisp(m, folds)
+        if strength:
+            for n, L in lines.curves.items():
+                C.setdefault(n, L.p)
+            before = {n: X.copy() for n, X in C.items()}
+            m["control"], m["target"], m["fair"] = even_out(m, C, strength, middle, cams, paint if k == 0 and kind == "paint" else None, look, done)
+            m["points"] = m["target"]
+            done |= m["names"]
+            plan["nodes"] = follow(plan["nodes"], before, C, done)
+            lines = drawing()
+        else:
+            m["control"], m["target"] = cage.push(m["topo"], m["points"], 25, {v for e in m["on_line"] for v in e})
+        m["kind"] = kind
+        made.append(m)
+    lost = sorted(set(folds) - used - {n for n, c in lines.curves.items() if n not in used})
+    check(not lost, "folds: these lines are not edges of the cage: " + ", ".join(lost))
+    out = join(made)
+    told = {r["line"] for r in out["edges_made"]}
+    out["edges_made"] += [dict(line=n, between_materials=True) for n in sorted(set(folds) & used - told)]  # its edge is the joint, not a fold
+    return out, lines
+
+
+def join(made):
+    """All parts side by side in one table. No point is shared between two of them."""
+    out = dict(sharp=[], pins={}, rim=[], on_line=defaultdict(set), owner=[], faults=[], edges_made=[], depth_open={}, paint=None, parts=[])
+    n = 0
+    for m in made:
+        add = lambda e: tuple(int(x) + n for x in e)
+        out["sharp"] += [add(e) for e in np.asarray(m["sharp"], int).reshape(-1, 2)]
+        out["rim"] += [add(e) for e in m["rim"]]
+        out["pins"] |= {int(v) + n: a for v, a in m["pins"].items()}
+        for e, found in m["on_line"].items():
+            out["on_line"][add(e)] |= found
+        out["owner"] += list(m["owner"])
+        out["faults"] += list(m["faults"])
+        out["edges_made"] += m["edges_made"]
+        out["depth_open"] |= {k: v for k, v in m.get("depth_open", {}).items() if k not in out["depth_open"]}
+        out["paint"] = out["paint"] or m.get("paint")
+        out["parts"].append(dict(material=m["kind"], panels=sorted({str(o).split("~")[0].split(".")[0] for o in m["owner"]}), quads_per_half=len(m["quads"]) // 2))
+        m["shifted"] = np.asarray(m["quads"]) + n
+        n += len(m["points"])
+    for k in ("points", "control", "target"):
+        out[k] = np.vstack([m[k] for m in made])
+    out["quads"] = np.vstack([m["shifted"] for m in made])
+    out["strength"] = np.concatenate([np.asarray(m["strength"], float).reshape(-1) for m in made])
+    return out
+
+
+def hooks(X, N, share=0.18, least=250.0, limit=6.0):
+    """Ends of a line that leave the way the line was going, in depth. There few photos agree, and the sheet gets a pit or a horn.
+
+    X: points, N: which way depth is at each point. Returns (end 0 or -1, mm it stands out)"""
+    s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(X, axis=0), axis=1))]
+    if s[-1] < least or len(X) < 8:
+        return []
+    out = []
+    for e, S in ((0, s), (-1, s[-1] - s)):
+        reach = min(share * s[-1], 160.0)
+        near_, far = S <= reach, (S > reach) & (S <= 4 * reach)
+        if far.sum() < 4:
+            continue
+        n = N[near_].mean(0)
+        n /= np.linalg.norm(n) + 1e-12
+        # what the line does further in, carried on to its end; the side view of the line must be calm, or it is a real corner
+        d, t = X @ n, S / reach
+        k = np.polyfit(t[far], d[far], 2)
+        side = X - d[:, None] * n
+        miss = np.linalg.norm(side[e] - np.array([np.polyval(np.polyfit(t[far], side[far, i], 2), 0) for i in range(3)]))
+        off = float(d[e] - np.polyval(k, 0))
+        rest = np.abs(d[far] - np.polyval(k, t[far])).max()
+        if off > max(limit, 4 * rest) and miss < 2 * off:  # sheet metal bows out in the middle, so an end that dips in is normal
+            out.append((e, off))
+    return out
+
+
+def paint_views(spec, folder, cams, details):
+    """The photos whose paint bends the sheet, and those kept back to prove it"""
+    raw = spec["paint"]
+    ok = {"images", "hold_out", "cameras", "skip", "hide", "hints", "seconds"}
+    check(isinstance(raw, dict) and not set(raw) - ok, "paint holds images, hold_out, cameras, skip, hide, hints, seconds")
+    check(cams is not None, "paint needs cameras")
+    cams = {**cams, **(read((folder / raw["cameras"]).resolve(strict=True))["cameras"] if raw.get("cameras") else {})}
+    images = raw.get("images")
+    base = folder
+    if isinstance(images, str):
+        base = (folder / images).resolve(strict=True).parent
+        images = read((folder / raw["images"]).resolve(strict=True))
+        images = images.get("images", images)
+    check(isinstance(images, dict) and len(images) >= 3, "paint.images holds view: photo, or the trace request. Give three or more")
+    images = {v: base / f for v, f in images.items()}
+    images.update({v: folder / f for v, f in raw.get("hold_out", {}).items()} if isinstance(raw.get("hold_out"), dict) else {})
+    held = list(raw.get("hold_out", []))
+    check(held, "Name one or two photos in paint.hold_out. They take no part and show whether the new shape is true")
+    lost = sorted(v for v in images if v not in cams) + sorted(v for v in held if v not in images)
+    check(not lost, "No camera or photo for " + ", ".join(lost))
+    from tracer import pack
+
+    views = []
+    for v, f in images.items():
+        im = cv.imread(str(f.resolve(strict=True)))
+        check(im is not None and im.shape[:2] == (cams[v]["height"], cams[v]["width"]), f"{v}: photo and camera have different sizes")
+        views.append((v, im, pack(cams[v]), (cams[v]["width"], cams[v]["height"])))
+    seconds = float(raw.get("seconds", 90))
+    check(10 <= seconds <= 900, "Use paint.seconds from 10 to 900")
+    hide = [X for n, X in details.items() if any(fnmatchcase(n, p) for p in raw.get("hide", []))]
+    return dict(views=[x for x in views if x[0] not in held], held=[x for x in views if x[0] in held], skip=raw.get("skip", []), hints=raw.get("hints", {}), seconds=seconds, hide=np.vstack(hide) if hide else None)
 
 
 def shifts(changes, before, C, cams):
@@ -344,7 +545,7 @@ def run(src, dst, background):
             hit = min(((near(Y, X[e]), k) for k, Y in C.items() if k != n), key=lambda h: h[0][1], default=((None, 9, 0), ""))
             if hit[0][1] < 1.0:
                 ties.append((n, e, hit[1], edit.share(C[hit[1]], hit[0][2])))
-    m, lines = build(spec, C, float(spec.get("sag_mm", 2)), cams)
+    m, lines = build(spec, C, float(spec.get("sag_mm", 2)), cams, paint_views(spec, src.parent, cams, details) if spec.get("paint") else None)
     for n, X in lines.curves.items():
         C.setdefault(n, X.p)
     for _ in range(2):  # what met before the correction meets after it
@@ -359,6 +560,11 @@ def run(src, dst, background):
         w = [g for n in found for k, g in gaps.items() if fnmatchcase(n, k)]
         if w:
             part[tuple(sorted(map(int, e)))] = float(max(w))
+    joint = float(spec.get("joint_mm", 1.0))
+    check(0 <= joint <= 6, "Use joint_mm from 0 to 6")
+    if joint:  # the rim of every part rolls in, so two materials meet in a joint and not in a painted line
+        for e in m["rim"]:
+            part.setdefault(tuple(sorted(e)), joint)
     lost = [k for k in gaps if not any(fnmatchcase(n, k) for found in m["on_line"].values() for n in found)]
     used = sorted({n for _, n, _ in pairs})
     issues = []
@@ -392,7 +598,7 @@ def run(src, dst, background):
     for k in lost:
         flag(issues, "GAP_NOT_CUT", k, "No panel edge runs along this line, so there is nothing to open.", "REVIEW")
     np.savez(dst / "plan.npz", part=np.array(list(part), int).reshape(-1, 2), part_mm=np.array(list(part.values()), float), points=m["points"], control=m["control"], quads=m["quads"], owner=m["owner"], sharp=np.array(m["sharp"]).reshape(-1, 2),
-             strength=m["strength"], side=side, pair_v=[p[0] for p in pairs], pair_line=[p[1] for p in pairs], pair_t=[p[2] for p in pairs])  # fmt: skip
+             strength=m["strength"], side=side, pin=np.array(list(m["pins"]), int), pin_steps=np.array(list(m["pins"].values()), float), pair_v=[p[0] for p in pairs], pair_line=[p[1] for p in pairs], pair_t=[p[2] for p in pairs])  # fmt: skip
     write(dst / "used.json", {n: np.round(C[n], 3).tolist() for n in used})
     write(dst / "look.json", spec.get("look", []))
     level = int(spec.get("level", 3))
@@ -401,6 +607,17 @@ def run(src, dst, background):
     skin = read(dst / "skin.json")
     for row in skin["off_line"]:
         flag(issues, "SKIN_OFF_LINE", row["line"], "The rounded skin misses this line. Give its panel more rows or check the corner there.", "REVIEW", mm=row["mm"])
+    T, N = cKDTree(m["target"]), net.normals(m["target"], m["quads"])
+    for n in used:
+        if n.startswith(("F_", "C_")):
+            continue
+        for e, mm in hooks(before[n] if n in before else C[n], N[T.query(before[n] if n in before else C[n])[1]]):
+            flag(issues, "END_STANDS_OUT", f"{n}@{'start' if e == 0 else 'end'}", "The last stretch leaves the way the line was going and comes out of the sheet. That makes a pit beside it. Compare with a photo from the side, then move or shorten the end.", "REVIEW", mm=round(mm, 1), depth_open_mm=m.get("depth_open", {}).get(n))
+    if m.get("paint"):
+        if not m["paint"]["used"]:
+            flag(issues, "PAINT_NOT_USED", "paint", m["paint"]["why"], "REVIEW")
+        for r in m["paint"].get("unsure", []):
+            flag(issues, "IN_OR_OUT", " and ".join(r["lines"]), "Photos explain this shape both ways round. Look at the photo: is the area between the lines sunk or raised? Then give the depth in paint.hints.", "REVIEW", **{k: r[k] for k in ("this_mm", "other_mm")})
     half = len(m["quads"]) // 2
     write(dst / "panels.json", [str(o) for o in m["owner"]])
     write(dst / "nodes.json", spec["nodes"])
@@ -408,8 +625,9 @@ def run(src, dst, background):
         on = {n: np.asarray(r["points_mm"], float) for n, r in read(dst / "details.json").items()}
         sight.sheet({k: z[k] for k in z.files}, {n: C[n] for n in shown}, on, dst / "views.jpg", sides, open_ends, free)
     data = dict(status=result(issues), scope="Body bound to its lines. Change it with edits and run again, never by moving polygons.", issues=issues, edits=changes, ready_for_panel_trial=False,
-                how_made=dict(laid_out="panel plan and folds", computed="points on lines, rows between them, calm sheet between the lines, subdivision", hand_moved_polygons=0), character_lines=m["edges_made"],
-                brief=dict(lines=sum(not n.startswith(("F_", "C_")) for n in shown), details=len(details), loose_ends=len(open_ends), snapped_details=snapped, quads_per_half=half, welded_ends=welded, skin_to_line_mm=skin["median_mm"], worst_line_mm=skin["max_mm"], look_at="views.jpg", body="Live.blend",
+                how_made=dict(laid_out="panel plan and folds", computed="points on lines, rows between them, calm sheet between the lines, subdivision", hand_moved_polygons=0), character_lines=m["edges_made"], paint=m.get("paint"), parts=m["parts"],
+                line_depth_mm=dict(sorted(m.get("depth_open", {}).items(), key=lambda x: -x[1])),
+                brief=dict(lines=sum(not n.startswith(("F_", "C_")) for n in shown), details=len(details), loose_ends=len(open_ends), snapped_details=snapped, quads_per_half=half, parts=len(m["parts"]), welded_ends=welded, skin_to_line_mm=skin["median_mm"], worst_line_mm=skin["max_mm"], look_at="views.jpg", body="Live.blend",
                            next="Write edits for what is wrong and run live again"))  # fmt: skip
     write(dst / "report.json", data)
     return data

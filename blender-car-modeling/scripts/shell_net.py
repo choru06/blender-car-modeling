@@ -427,7 +427,7 @@ def unify(quads):
     return quads
 
 
-def mirror(pts, quads, owner, tags, tol):
+def mirror(pts, quads, owner, tags, tol, whole=True):
     """Weld at the measured center plane. Anything close but not on it is reported, not moved."""
     count = defaultdict(int)
     for q in quads:
@@ -435,9 +435,9 @@ def mirror(pts, quads, owner, tags, tol):
             count[tuple(sorted((q[k], q[(k + 1) % 4])))] += 1
     rim = {i for e, n in count.items() if n == 1 for i in e}
     middle = np.array([i in rim and abs(p[1]) <= tol for i, p in enumerate(pts)])
-    check(middle.any(), "No patch side lies on the center plane. Use a center section curve or mirror false.")
+    check(middle.any() or not whole, "No patch side lies on the center plane. Use a center section curve or mirror false.")
     pts = pts.copy()
-    shift = float(np.abs(pts[middle, 1]).max())
+    shift = float(np.abs(pts[middle, 1]).max()) if middle.any() else 0.0
     pts[middle, 1] = 0
     side = np.sign(np.median(pts[~middle, 1]))
     check(

@@ -16,7 +16,7 @@ from shell_plan import _half
 from sheet import FOLD_MM
 
 FIELDS = {
-    "line_approval", "object", "root", "nodes", "panels", "stage", "creases", "rows", "sag_mm", "longest_mm",
+    "line_approval", "object", "root", "nodes", "panels", "stage", "creases", "rows", "even_mm", "sag_mm", "longest_mm",
     "snap_mm", "push_mm", "leave_out", "level", "guide_mm", "base_p95_mm", "check_mm", "check", "max_aspect",
     "fold_radius_mm", "quad_budget", "design", "section_mm", "layout", "names", "drop", "exceptions",
 }  # fmt: skip
@@ -314,12 +314,15 @@ def spoke(a, b, lift, label):
     return dict(path=path, a=0.0, b=1.0, bridge=True, free=False)
 
 
-def true_corners(patches):
+def true_corners(patches, strips=()):
     """Count the corners the outline really has. Most lamp, fender and bumper panels have five.
     Pretending they have four is what folds the quads, so three and five corners get one pole in the calm middle
     and six become two panels."""
     out, notes = [], []
     for p in patches:
+        if any(fnmatchcase(p["id"], k) for k in strips):  # a rolled lip bends along the way and is still one strip
+            out.append(p)
+            continue
         ring = angles(p)
         mark = [named for _, _, named in ring]
         extra = [k for k, (_, a, named) in enumerate(ring) if not named and 12 < a < 122]
@@ -398,7 +401,8 @@ def rhythm(path, a, b, sag, longest):
     k = np.linalg.norm(np.gradient(d, h, axis=0), axis=1)
     wide = max(3, int(110 / max(h, 1e-6)) | 1)  # shorter bends are drawing noise or a radius, not a reason for more rows
     k = np.convolve(np.pad(k, wide // 2, "edge"), np.ones(wide) / wide, "valid")[: len(q)]
-    need = np.maximum(1 / longest, np.sqrt(k / (8 * sag)))
+    # Even density: one size everywhere, and never more than about 30 degrees of a real bend on one edge.
+    need = np.maximum(1 / longest, k / 0.55) if sag is None else np.maximum(1 / longest, np.sqrt(k / (8 * sag)))
     total = np.r_[0, np.cumsum((need[1:] + need[:-1]) / 2 * h)]
     return float(total[-1]), even / s[-1], total / total[-1]
 
@@ -479,7 +483,8 @@ def spacing(rows, counts, sag, longest):
         if not r["bridge"]:
             _, at, load = rhythm(r["path"], *r["span"], sag, longest)
             # Half even, half by bend. A pure bend rhythm would stretch the quads beside a tight corner.
-            x = 0.5 * x + 0.5 * np.interp(x, load, at)
+            share = 0.5 if sag is not None else 0.2
+            x = (1 - share) * x + share * np.interp(x, load, at)
         out.append(x)
     return out
 
@@ -539,18 +544,22 @@ def spare(owner, pts, quads, counts_of):
 
 def build(spec, lines, sag):
     longest = float(spec.get("longest_mm", 420))
+    even = spec.get("even_mm")
+    check(even is None or 40 <= even <= 300, "Use even_mm 40..300")
     check(0.5 <= sag <= 20 and 80 <= longest <= 800, "Use sag_mm 0.5..20 and longest_mm 80..800")
+    if even is not None:
+        sag, longest = None, float(even)
     raw, nodes, snap = layout(spec, lines)
     patches = net.resolve(raw, lines.curves)
     gap = max(net.orient(p, snap) for p in patches)
     pins = pin(patches)
-    patches, poles = true_corners(patches)
+    patches, poles = true_corners(patches, spec.get("strips", ()))
     faults = corner_faults(patches)
     corners = net.split(patches, snap)
     rows = net.edges(patches, snap)
     counts = allocate(patches, rows, sag, longest, spec.get("rows", {}))
     own = spacing(rows, counts, sag, longest)
-    rhythm_of = settle(rows, flow(patches, rows, counts, own), own, sag)
+    rhythm_of = settle(rows, flow(patches, rows, counts, own), own, sag or 5.0)
     pts, quads, chain, owner = net.mesh(patches, rows, counts, corners, rhythm_of)
     quads = net.unify(quads)
     on_line = defaultdict(set)
@@ -559,7 +568,7 @@ def build(spec, lines, sag):
             for a, b in zip(ids[:-1], ids[1:]):
                 on_line[tuple(sorted((int(a), int(b))))] |= r["names"]
     corner_ids = set(range(len(corners)))
-    pts, quads, owner, _, other, shift = net.mirror(pts, quads, owner, {}, snap)
+    pts, quads, owner, _, other, shift = net.mirror(pts, quads, owner, {}, snap, not spec.get("part_of_car"))
     for (a, b), names in list(on_line.items()):
         on_line[tuple(sorted((int(other[a]), int(other[b]))))] |= names
     stage = spec.get("stage", "lines")
@@ -570,6 +579,8 @@ def build(spec, lines, sag):
     folds = {k: {} for k in folds} if isinstance(folds, list) else folds
     check(all(set(v) <= {"radius_mm", "fade_mm"} for v in folds.values()), "creases: use radius_mm and fade_mm")
     folds = {lines.name(k): v for k, v in folds.items()}
+    if spec.get("part_of_car"):  # one material of several: the other folds belong to its neighbours
+        folds = {k: v for k, v in folds.items() if k in names}
     hard = names - center if stage == "lines" else set(folds)
     check(hard <= names, "creases: these lines are not edges of the cage: " + ", ".join(sorted(hard - names)))
     sharp = [e for e, n in on_line.items() if n & hard]
@@ -585,7 +596,8 @@ def build(spec, lines, sag):
                 topo.corner.add(v)
     topo.line = defaultdict(list, {k: v for k, v in topo.line.items() if v})
     N = net.normals(pts, quads)
-    rel = pts - [pts[:, 0].mean(), 0, np.median(pts[:, 2]) * 0.6]
+    about = spec.get("part_of_car") or [pts[:, 0].mean(), np.median(pts[:, 2])]
+    rel = pts - [about[0], 0, about[1] * 0.6]
     rel[:, 0] *= 0.35
     if (N * rel).sum() < 0:
         quads = quads[:, [0, 3, 2, 1]]

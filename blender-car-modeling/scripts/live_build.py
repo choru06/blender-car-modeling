@@ -253,6 +253,10 @@ def body(plan, lines, mm, level, name="Body"):
         at = me.attributes.new("crease_edge", "FLOAT", "EDGE")
         for (a, b), w in zip(plan["sharp"], plan["strength"]):
             at.data[ix[tuple(sorted((int(a), int(b))))]].value = float(w)
+    if len(plan.get("pin", ())):
+        at = me.attributes.new("crease_vert", "FLOAT", "POINT")
+        for v, w in zip(plan["pin"], plan["pin_steps"]):
+            at.data[int(v)].value = float(np.sqrt(min(w, 10) / 10))
     if len(plan.get("part", ())):
         ix = {tuple(sorted(e.vertices)): e.index for e in me.edges}
         at = me.attributes.new("part_mm", "FLOAT", "EDGE")
@@ -385,7 +389,7 @@ def parting(gap=3.5, bevel=0.8, depth=16.0, mm=1000.0):
         L.new(geo, ex.inputs["Mesh"]), L.new(pick, ex.inputs["Selection"]), L.new(way, ex.inputs["Offset"]), L.new(num("DIVIDE", r_mm, mm), ex.inputs["Offset Scale"])
         geo, pick = ex.outputs["Mesh"], ex.outputs["Top"]
     ex = new("GeometryNodeExtrudeMesh", mode="EDGES")
-    L.new(geo, ex.inputs["Mesh"]), L.new(pick, ex.inputs["Selection"]), L.new(vec("SCALE", n0, scale=-1.0), ex.inputs["Offset"]), L.new(num("DIVIDE", depth_mm, mm), ex.inputs["Offset Scale"])
+    L.new(geo, ex.inputs["Mesh"]), L.new(pick, ex.inputs["Selection"]), L.new(vec("SCALE", n0, scale=-1.0), ex.inputs["Offset"]), L.new(num("DIVIDE", num("MINIMUM", depth_mm, num("MULTIPLY", attr("lip_mm"), 9.0)), mm), ex.inputs["Offset Scale"])  # a tight joint is shallow, or its flange comes out through a thin neighbour
     smooth = new("GeometryNodeSetShadeSmooth")
     L.new(ex.outputs["Mesh"], smooth.inputs[0])
     L.new(smooth.outputs[0], o.inputs[0])
@@ -451,7 +455,7 @@ def main():
     p.add_argument("plan"), p.add_argument("lines"), p.add_argument("out"), p.add_argument("--look"), p.add_argument("--details"), p.add_argument("--report"), p.add_argument("--skin"), p.add_argument("--level", type=int, default=3)
     a = p.parse_args(sys.argv[sys.argv.index("--") + 1 :])
     z = np.load(a.plan, allow_pickle=False)
-    plan = {k: z[k] for k in ("points", "control", "quads", "sharp", "strength", "side", "owner", "part", "part_mm")}
+    plan = {k: z[k] for k in ("points", "control", "quads", "sharp", "strength", "side", "owner", "part", "part_mm", "pin", "pin_steps")}
     plan["pairs"] = [(int(v), str(n), float(t)) for v, n, t in zip(z["pair_v"], z["pair_line"], z["pair_t"])]
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.context.scene.unit_settings.system = "METRIC"
