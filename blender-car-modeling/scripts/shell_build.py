@@ -23,8 +23,9 @@ def make(name, plan, level, mm, radius=FOLD_MM):
     index = {tuple(sorted(e.vertices)): e.index for e in data.edges}
     if len(plan["sharp"]):
         at = data.attributes.new("crease_edge", "FLOAT", "EDGE")
-        for a, b in plan["sharp"]:
-            at.data[index[tuple(sorted((int(a), int(b))))]].value = 1.0
+        strength = plan.get("strength", np.ones(len(plan["sharp"])))
+        for (a, b), w in zip(plan["sharp"], strength):
+            at.data[index[tuple(sorted((int(a), int(b))))]].value = float(w)
     if len(plan["corners"]):
         at = data.attributes.new("crease_vert", "FLOAT", "POINT")
         for v in plan["corners"]:
@@ -37,6 +38,8 @@ def make(name, plan, level, mm, radius=FOLD_MM):
     sub = ob.modifiers.new("Design Catmull-Clark", "SUBSURF")
     sub.levels = sub.render_levels = level
     sub.boundary_smooth = "PRESERVE_CORNERS"
+    if "rounds" in plan:
+        sub.quality = int(plan["rounds"])  # fading and ending folds need more rounds before they settle
     if len(plan["sharp"]):
         bend(ob, plan, index, radius, mm)
     return ob
@@ -71,6 +74,9 @@ def bend(ob, plan, index, radius, mm):
             turns[int(round(t)) - 1].append(np.degrees(pair[0].angle(pair[1], 0.0)))
     ob.evaluated_get(dg).to_mesh_clear()
     turn = np.array([np.mean(t) if t else 0.0 for t in turns])
+    if "radius" in plan:
+        own = {tuple(sorted((int(a), int(b)))): float(r) for (a, b), r in zip(plan["sharp"], plan["radius"])}
+        radius = np.array([own[k] for k in inner])
     real = np.maximum(radius, least_radius(turn))
     # Where the line fades out the strip narrows but never stops, or its end would pinch the skin.
     reach = np.maximum(setback(turn, real), 0.4)

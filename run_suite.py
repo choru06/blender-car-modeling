@@ -105,6 +105,7 @@ call(
         "-p",
         "no:cacheprovider",
         tests / "test_photos.py",
+        tests / "test_lines.py",
         tests / "test_wheels.py",
         tests / "test_seamfit.py",
         tests / "test_envelope.py",

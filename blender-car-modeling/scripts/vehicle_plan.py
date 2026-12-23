@@ -35,7 +35,9 @@ FAMILIES = {
     },
     "upper": {
         "windscreen": "앞유리 외곽·필러 시작점",
-        "roof": "지붕 외곽·루프 레일·패널과 큰 유리 경계",
+        "roof": "지붕 외곽·옆 몰딩 홈·패널과 큰 유리 경계",
+        "roof_rail": "루프랙의 윗선·아랫선·안쪽 선과 앞뒤 발, 없으면 없음으로 확인",
+        "roof_parts": "선루프·안테나·스포일러 윗면과 아랫면 등 지붕 부착부",
         "roof_fold": "루프·필러의 각과 롤 전환",
     },
     "form": {
@@ -46,6 +48,7 @@ FAMILIES = {
 }
 ZONES = tuple(FAMILIES)
 CATALOG = {k: (zone, text) for zone, items in FAMILIES.items() for k, text in items.items()}
+ADDED = {"roof_rail", "roof_parts"}  # approvals given before these existed stay valid
 FOLDS = {k for k in CATALOG if k.endswith("_fold")}
 BOTH = {"headlamp", "tail_lamp", "front_arch", "rear_arch", "rocker", "side_glass", "doors"}
 OPENINGS = {"front_duct", "grille", "side_duct", "rear_opening"}

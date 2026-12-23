@@ -3,7 +3,7 @@
 from pathlib import Path
 import re
 from quality import check, read, write, flag, file_id, result
-from vehicle_plan import CATALOG, fingerprint
+from vehicle_plan import ADDED, CATALOG, fingerprint
 
 GATED = {"loft", "shell", "cage", "seams", "align", "place", "bodyfit", "cut", "dress"}
 
@@ -17,7 +17,7 @@ def verify_estimate(path, report):
         and not any(i["severity"] == "FAIL" for i in report["issues"]),
         "The estimated line review still has defects to fix",
     )
-    check(set(CATALOG) <= report["groups"].keys() and report.get("bindings"), "Missing line groups")
+    check(set(CATALOG) - ADDED <= report["groups"].keys() and report.get("bindings"), "Missing line groups")
     body = {k: v for k, v in report.items() if k not in ("review_id", "review_sha256", "question")}
     check(fingerprint(body)[:16] == report.get("review_id"), "Line report changed")
     check(fingerprint(report["disclosed"])[:16] == report["disclosed_id"], "Disclosure changed")
@@ -46,7 +46,7 @@ def verify_checkpoint(path):
         "The line survey still has unresolved measurements",
     )
     check(
-        set(CATALOG) <= report["groups"].keys()
+        set(CATALOG) - ADDED <= report["groups"].keys()
         and report.get("verified_rails")
         and report.get("bindings"),
         "Missing line groups or curve bindings",

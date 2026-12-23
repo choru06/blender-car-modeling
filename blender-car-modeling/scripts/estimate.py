@@ -9,6 +9,7 @@ from collections import defaultdict
 from fnmatch import fnmatchcase
 import numpy as np
 from quality import array, check, file_id, flag, project, read, write
+from flowline import audit, excuses
 from spatial_checks import audit_joins, audit_shape, physical_side
 from vehicle_plan import BOTH, CATALOG, KINDS, fingerprint
 
@@ -353,7 +354,7 @@ def run(src, dst, previous, background):
     spec = read(src)
     known = {
         "vehicle", "variant", "car", "draft", "blend", "held", "lines", "absent", "deferred",
-        "exclude_box", "unknown", "joins", "note", "bindings",
+        "exclude_box", "unknown", "joins", "note", "bindings", "exceptions", "found",
     }  # fmt: skip
     check(not set(spec) - known, "Unexpected field: " + ", ".join(sorted(set(spec) - known)))
     check(bool(spec.get("draft")) or bool(spec.get("blend")), "Supply a draft folder or a blend file")
@@ -406,6 +407,12 @@ def run(src, dst, previous, background):
     fresh = []
     audit_shape(curves, bindings, fresh)
     audit_joins(curves, spec.get("joins", []), fresh)
+    calm = {n: (c["points_mm"], c["cyclic"]) for n, c in curves.items() if bindings.get(n, {}).get("role") != "section"}
+    audit(calm, fresh, excuses(spec.get("exceptions"), curves), "FAIL")
+    from hunt import answered
+
+    # Surfaces come after this checkpoint, so every kind of character line is drawn or shown to be absent by now.
+    answered(spec.get("found", {}), set(curves) | {n.rsplit(".", 1)[0] for n in curves}, fresh, "FAIL")
     seen = {(i["code"], str(i["where"])) for i in issues}
     issues.extend(i for i in fresh if (i["code"], str(i["where"])) not in seen)
     size = envelope(spec, curves, bindings, issues)

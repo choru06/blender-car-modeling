@@ -57,3 +57,22 @@ Start with result.json and review.html. In Blender, inspect the near, opposite, 
 Inspect spatial.json, corner-candidates.json and the first few issue groups as needed. The corner selector jumps to actual 3D locations. [Compare profiles and held shots](corner-review.md) where the evidence can change the shape. Mark unknowns. Refit the top three groups together. Use --previous with overview.json for draft iterations. Reuse rimhint report.json or the same case's photos audit.json via --registration when available. A cached estimate never grants approval.
 
 When the core parts are present and the held photos agree, go to [estimate](estimate.md) and ask the user. Run the full [workflow](workflow.md) when a measured result is realistic or requested. In photos, pass --previous with the original audit.json to reuse unchanged wheel seeds. Compare unchanged check IDs, original pixels and scale. Keep the prior readout whenever the observation set changes. Stop tuning without additional evidence. A listing of all feature categories, a small join gap, a plausible wheel package or a low global median alone cannot establish readiness.
+
+## The roof needs its own lines
+
+A roof drawn as one side line, two end lines and a centre line looks like a lid. Trace these as well, in every photo that shows them. The rack stands out against the sky, so it is one of the easiest lines to measure and it fixes roof height, taper and width at the same time.
+
+| Line | What to follow |
+| --- | --- |
+| Rack, upper edge | Outline against the background, from foot to foot |
+| Rack, lower outer edge | Where the rail or its shadow gap meets the roof |
+| Rack, inner edge | Only from above or from the far side. Gives the width of the rail. |
+| Rack feet | Front and rear end, their slope and whether the rail is flush or raised |
+| Roof edge above the doors | The bend between roof and door frame. Not the door gap. |
+| Ditch or moulding | Runs inside the rack or replaces it |
+| Roof end and spoiler | Upper trailing edge, side end, lower edge against the glass. The roof sheet ends before the spoiler begins. |
+| Sunroof or glass roof | Outer gap and the split between its panes. Optional equipment, check the trim. |
+| Antenna | Foot position on the centre line |
+| Crown | One section across the roof at the front, middle and rear |
+
+Rack, spoiler, antenna and sunroof are separate parts. Keep them out of the uncut body and build them on top of it. roof_rail and roof_parts must be drawn or marked absent with the photos that show it.

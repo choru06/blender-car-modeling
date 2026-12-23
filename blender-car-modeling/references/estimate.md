@@ -50,3 +50,7 @@ Never deferrable: hood, doors, lamps, bumpers, glazing, arches, sills, deck, roo
 - Fewer than 12 held points over 2 unfitted photos, a median error above 0.5 percent of the projected vehicle size or any point above 3 percent
 
 These limits catch a badly posed vehicle. They do not certify an accurate one. Residuals above 1 percent are named in the disclosure.
+
+## Line quality and completeness
+
+found answers the checklist of [character lines](lines.md): a list of drawn lines, or a sentence that says where you looked and found none. Every open entry blocks as CHARACTER_LINE_OPEN. WAVY_LINE, NIBBLED_LINE and NOT_MIRRORED also block. exceptions takes reason and seen_in per line, only for a car that really looks like that.

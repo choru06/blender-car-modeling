@@ -285,6 +285,12 @@ def job(a, folder):
         from shell import run
 
         return run(src, folder, a.blend, background, a.trial)
+    if tool in ("frames", "gather", "snap", "hunt"):
+        if any((a.blend, a.trial, a.registration, a.request, a.controls)):
+            raise ValueError(tool + " takes one JSON and a fresh output folder")
+        from importlib import import_module
+
+        return import_module(tool).run(src, folder)
     if tool == "design":
         from design import run
 
@@ -438,6 +444,10 @@ def main():
             "shell",
             "cage",
             "design",
+            "frames",
+            "gather",
+            "snap",
+            "hunt",
             "confirm",
             "photos",
             "drawings",

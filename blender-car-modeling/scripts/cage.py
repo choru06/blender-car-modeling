@@ -6,16 +6,19 @@ points, panels are filled between them, and subdivision only rounds the result.
 
 from collections import Counter, defaultdict
 from fnmatch import fnmatchcase
+from fnmatch import fnmatchcase
+from pathlib import Path
 import re
 import numpy as np
 from quality import check, flag, read, result, write
 import shell_net as net
 from shell_plan import _half
+from sheet import FOLD_MM
 
 FIELDS = {
     "line_approval", "object", "root", "nodes", "panels", "stage", "creases", "rows", "sag_mm", "longest_mm",
     "snap_mm", "push_mm", "leave_out", "level", "guide_mm", "base_p95_mm", "check_mm", "check", "max_aspect",
-    "fold_radius_mm", "quad_budget", "design", "section_mm",
+    "fold_radius_mm", "quad_budget", "design", "section_mm", "layout", "names", "drop", "exceptions",
 }  # fmt: skip
 EDGE_ROLES = ("shut", "opening", "assembly", "glass", "hard_edge", "soft_roll", "trim")
 
@@ -27,7 +30,7 @@ class Lines:
         one = [n for n in saved if n.endswith(".direct")]
         y = np.concatenate([np.asarray(saved[n]["points_mm"])[:, 1] for n in one]) if one else np.ones(1)
         self.side = float(np.sign(np.median(y))) or 1.0
-        self.curves, self.short, self.roles = {}, {}, {}
+        self.curves, self.short, self.roles, self.parts = {}, {}, {}, {}
         for n, c in saved.items():
             if n.endswith(".opposite"):
                 continue
@@ -37,6 +40,29 @@ class Lines:
             self.curves[n] = p
             self.short[n.removesuffix(".direct")] = n
             self.roles[n] = bindings.get(n, {}).get("role")
+
+    def rename(self, names):
+        """A layout speaks of HoodSide. This car may draw it as three curves, so they are joined here."""
+        for alias, parts in names.items():
+            parts = [self.name(k) for k in (parts if isinstance(parts, list) else [parts])]
+            if len(parts) == 1:
+                self.short[alias] = parts[0]
+                continue
+            left = [self.curves[k].p for k in parts]
+            check(not any(self.curves[k].closed for k in parts), f"{alias}: join open curves only")
+            run = left.pop(0)
+            while left:
+                gaps = [(np.linalg.norm(e[0] - e[1]), i, a, b) for i, q in enumerate(left)
+                        for a, b, e in ((0, 0, (run[0], q[0])), (0, 1, (run[0], q[-1])), (1, 0, (run[-1], q[0])), (1, 1, (run[-1], q[-1])))]
+                gap, i, a, b = min(gaps, key=lambda g: g[0])
+                check(gap < 25, f"{alias}: {gap:.0f} mm between its parts")
+                q = left.pop(i)
+                q = q if b == 0 else q[::-1]
+                run = np.vstack([run, q[1:]]) if a else np.vstack([q[::-1], run[1:]])
+            self.curves[alias] = net.Path(alias, run)
+            self.short[alias] = alias
+            self.roles[alias] = self.roles[parts[0]]
+            self.parts[alias] = parts
 
     def name(self, text):
         text = text.strip()
@@ -69,6 +95,18 @@ def locate(text, lines, nodes):
     c = lines[name]
     if where in ("start", "end"):
         return c.at(float(where == "end"))
+    m = re.fullmatch(r"(front|rear|upper|lower|outer|inner)(?:\+(0?\.\d+))?", where)
+    if m:
+        # Names an end by where it lies on the car, so a layout does not depend on the drawing direction.
+        a, b = c.at(0.0), c.at(1.0)
+        axis, sign = dict(front=(0, -1), rear=(0, 1), upper=(2, 1), lower=(2, -1), outer=(1, 1), inner=(1, -1))[m[1]]
+        va, vb = (abs(q[1]) if axis == 1 else q[axis] for q in (a, b))
+        first = sign * va >= sign * vb
+        t = float(m[2] or 0)
+        return c.at(t if first else 1 - t)
+    if where == "top":
+        p = c.at(np.linspace(0, 1, 4001))
+        return p[int(p[:, 2].argmax())]
     if where == "center":
         i = int(np.abs(c.p[:, 1]).argmin())
         return c.p[i] * [1, 0, 1] if abs(c.p[i, 1]) < 5 else c.p[i]
@@ -85,14 +123,32 @@ def locate(text, lines, nodes):
     try:
         return c.at(float(where))
     except ValueError:
-        raise ValueError(f"{text}: use start, end, center, 0..1, x=, y=, z= or a node name") from None
+        raise ValueError(f"{text}: use start, end, front, rear, upper, lower, outer, inner, top, center, 0..1, x=, y=, z= or a node name") from None
+
+
+def copy_bend(like, a, b, lines, nodes, snap, where):
+    """A free edge that bends like a neighbouring line. Where nobody drew a line, the panel still has the crown of the car."""
+    run = []
+    for item in like:
+        for q in piece(item, lines, nodes, snap, where):
+            check("curve" in q, f"{where}: like follows drawn lines")
+            run.append(lines.curves[q["curve"]].at(np.linspace(*q["span"], 200)))
+    run = np.vstack(run)
+    s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(run, axis=0), axis=1))]
+    u = np.array([0.15, 0.3, 0.45, 0.6, 0.75, 0.88])
+    q = np.stack([np.interp(u, s / s[-1], c) for c in run.T], 1)
+    chord = run[0] + (run[-1] - run[0]) * u[:, None]
+    scale = np.linalg.norm(b - a) / max(np.linalg.norm(run[-1] - run[0]), 1e-6)
+    return (a + (b - a) * u[:, None] + (q - chord) * min(scale, 1.0)).tolist()
 
 
 def piece(text, lines, nodes, snap, where):
     """Curve: a > b follows a line. a > b alone is a free edge where no line exists."""
     if isinstance(text, dict):
-        check(set(text) == {"free", "via_mm"}, f"{where}: a curved free edge needs free and via_mm")
+        check(set(text) in ({"free", "via_mm"}, {"free", "like"}), f"{where}: a curved free edge needs free and via_mm or like")
         a, b = (locate(k, lines, nodes) for k in text["free"].split(">"))
+        if "like" in text:
+            return [dict(bridge=[a.tolist(), b.tolist()], via_mm=copy_bend(text["like"], a, b, lines, nodes, snap, where))]
         return [dict(bridge=[a.tolist(), b.tolist()], via_mm=text["via_mm"])]
     curve, _, path = text.rpartition(":")
     stops = [locate(k, lines, nodes) for k in path.split(">")]
@@ -106,6 +162,60 @@ def piece(text, lines, nodes, snap, where):
         check(max(ga, gb) <= snap, f"{where}: {curve} passes {max(ga, gb):.0f} mm from its end point")
         out.append(dict(curve=c.name, span=[ta, tb]))
     return out
+
+
+def strings(side):
+    if isinstance(side, str):
+        yield side
+    elif isinstance(side, dict):
+        yield side["free"]
+        yield from (side.get("like") or [])
+    else:
+        for k in side:
+            yield from strings(k)
+
+
+def merge(spec, folder):
+    """A ready layout for a common body, with this car's own changes on top."""
+    if not spec.get("layout"):
+        check(not spec.get("drop"), "drop belongs to a layout")
+        return spec
+    path = (folder / spec["layout"]).resolve()
+    if not path.is_file():
+        path = Path(__file__).resolve().parents[1] / "references" / "layouts" / (spec["layout"].removesuffix(".json") + ".json")
+    check(path.is_file(), "layout is a file beside this one or a name from references/layouts")
+    base = read(path)
+    check(set(base) <= {"about", "nodes", "panels"}, "A layout file holds about, nodes and panels")
+    out = dict(spec)
+    for want in spec.get("drop", []):
+        check(any(fnmatchcase(k, want) for k in base["panels"]), f"drop {want} matches no panel of the layout")
+    kept = {k: v for k, v in base["panels"].items() if not any(fnmatchcase(k, w) for w in spec.get("drop", []))}
+    out["nodes"] = {**base["nodes"], **spec.get("nodes", {})}
+    out["panels"] = {**kept, **spec.get("panels", {})}
+    # Points nobody uses any more may speak of lines this car does not have.
+    text = " ".join(t for p in out["panels"].values() for s in p for t in strings(s))
+    seen, grow = set(), set(re.findall(r"[^\s:>*@]+", text))
+    while grow - seen:
+        seen |= grow
+        grow = {w for k in seen & set(out["nodes"]) if isinstance(out["nodes"][k], str)
+                for w in re.findall(r"[^\s:>*@]+", out["nodes"][k])}  # fmt: skip
+    out["nodes"] = {k: v for k, v in out["nodes"].items() if k in seen}
+    return out
+
+
+def complete(spec, lines):
+    """Say everything that is missing at once, with the panels that need it."""
+    need = defaultdict(set)
+    node = {k: set(re.findall(r"([^\s@*]+)(?=[@*])|(?<=\*)([^\s@*]+)", v)) for k, v in spec["nodes"].items() if isinstance(v, str)}
+    node = {k: {x for pair in v for x in pair if x} for k, v in node.items()}
+    for pid, sides in spec["panels"].items():
+        for t in (t for s in sides for t in strings(s)):
+            curve, _, path = t.rpartition(":")
+            for n in ({curve.strip()} if curve else set()) | {x for k in path.split(">") for x in node.get(k.strip(), ())}:
+                if n not in lines.curves and n not in lines.short:
+                    need[n].add(pid)
+    check(not need, "The layout needs lines this car does not have under that name. Map them in names, or drop the panels: "
+          + "; ".join(f"{n} ({', '.join(sorted(p)[:4])})" for n, p in sorted(need.items())))  # fmt: skip
 
 
 def layout(spec, lines):
@@ -125,31 +235,153 @@ def layout(spec, lines):
     return patches, nodes, snap
 
 
+def angles(p):
+    """Pieces of the outline in order, each with the panel angle where it starts and whether that is a named corner."""
+    flat = [(q, k == 0) for side in p["sides"] for k, q in enumerate(side)]
+    ring = [q["path"].at(np.linspace(q["a"], q["b"], 9)) for q, _ in flat]
+    loop = np.vstack([r[:-1] for r in ring])
+    c = loop.mean(0)
+    n = np.cross(loop - c, np.roll(loop, -1, 0) - c).sum(0)
+    n /= max(np.linalg.norm(n), 1e-9)
+    out = []
+    for k, r in enumerate(ring):
+        before = ring[k - 1]
+        u, v = before[-1] - before[-3], r[2] - r[0]
+        u, v = u - n * (u @ n), v - n * (v @ n)
+        turn = np.degrees(np.arctan2(np.cross(u, v) @ n, u @ v)) if min(np.linalg.norm(u), np.linalg.norm(v)) > 1 else 0.0
+        out.append((flat[k][0], float(180 - turn), flat[k][1]))
+    return out
+
+
+def net_normal(ring):
+    loop = np.vstack([q["path"].at(np.linspace(q["a"], q["b"], 9))[:-1] for q, _, _ in ring])
+    c = loop.mean(0)
+    n = np.cross(loop - c, np.roll(loop, -1, 0) - c).sum(0)
+    return n / max(np.linalg.norm(n), 1e-9)
+
+
+def kinks(path, a, b, least=32.0, reach=22.0):
+    """Places where one drawn line turns a corner. A lamp outline is often drawn in a single stroke."""
+    size = abs(b - a) * path.length
+    if size < 6 * reach:
+        return []
+    t = np.linspace(a, b, int(size / 4) + 1)
+    p = path.at(t)
+    k = max(1, int(round(reach / (size / (len(t) - 1)))))
+    u, v = p[k:-k] - p[: -2 * k], p[2 * k :] - p[k:-k]
+    cos = (u * v).sum(1) / np.maximum(np.linalg.norm(u, axis=1) * np.linalg.norm(v, axis=1), 1e-9)
+    turn = np.degrees(np.arccos(np.clip(cos, -1, 1)))
+    out = []
+    for i in np.argsort(-turn):
+        if turn[i] < least:
+            break
+        if min(i, len(turn) - 1 - i) >= k and all(abs(i - j) > 3 * k for j in out):
+            out.append(int(i))
+    return [float(t[i + k]) for i in sorted(out)]
+
+
+def pin(patches):
+    """Put a cage point on every such corner, so the rhythm of the quads cannot step over it."""
+    found = {}
+    for p in patches:
+        for n, side in enumerate(p["sides"]):
+            made = []
+            for q in side:
+                marks = [q["a"], *([] if q["bridge"] else kinks(q["path"], q["a"], q["b"])), q["b"]]
+                for m in marks[1:-1]:
+                    found.setdefault(q["path"].name, set()).add(round(m, 2))
+                made += [dict(q, a=a, b=b) for a, b in zip(marks[:-1], marks[1:])]
+            p["sides"][n] = made
+    return {k: len(v) for k, v in found.items()}
+
+
+def halve(side):
+    """Cut one side in the middle. An existing point near the middle is used before a new one is made."""
+    size = np.array([abs(q["b"] - q["a"]) * q["path"].length for q in side])
+    at = np.r_[0, np.cumsum(size)] / size.sum()
+    k = int(np.abs(at - 0.5).argmin())
+    if 0 < k < len(side) and abs(at[k] - 0.5) < 0.2:
+        return side[:k], side[k:]
+    k = int(np.searchsorted(at, 0.5) - 1)
+    q = side[k]
+    m = q["a"] + (q["b"] - q["a"]) * (0.5 - at[k]) / (at[k + 1] - at[k])
+    return [*side[:k], dict(q, b=m)], [dict(q, a=m), *side[k + 1 :]]
+
+
+def spoke(a, b, lift, label):
+    u = np.linspace(0, 1, 33)[:, None]
+    path = net.Path("bridge:" + label, a + (b - a) * u + lift * (u - u * u))
+    return dict(path=path, a=0.0, b=1.0, bridge=True, free=False)
+
+
+def true_corners(patches):
+    """Count the corners the outline really has. Most lamp, fender and bumper panels have five.
+    Pretending they have four is what folds the quads, so three and five corners get one pole in the calm middle
+    and six become two panels."""
+    out, notes = [], []
+    for p in patches:
+        ring = angles(p)
+        mark = [named for _, _, named in ring]
+        extra = [k for k, (_, a, named) in enumerate(ring) if not named and 12 < a < 122]
+        soft = [k for k, (_, a, named) in enumerate(ring) if named and 158 < a < 202]
+        # A triangle written with a fourth corner on a straight side leaves one flat, pinched quad there.
+        three = not extra and len(soft) == 1 and all(a < 125 for _, a, named in ring if named and not 158 < a < 202)
+        if not extra and not three:
+            out.append(p)
+            continue
+        if three:
+            mark[soft[0]] = False
+        for k in extra:
+            mark[k] = True
+        flat = sorted((k for k, (_, a, named) in enumerate(ring) if named and 145 < a < 215), key=lambda k: abs(ring[k][1] - 180))
+        while sum(mark) > 4 and flat:
+            mark[flat.pop(0)] = False
+        n = sum(mark)
+        if n > 6:
+            out.append(p)
+            continue
+        first = mark.index(True)
+        order = [*range(first, len(ring)), *range(first)]
+        sides = []
+        for k in order:
+            if mark[k]:
+                sides.append([])
+            sides[-1].append(ring[k][0])
+        notes.append(dict(panel=p["id"], corners=n))
+        if n == 4:
+            out.append(dict(p, sides=sides))
+            continue
+        at = lambda q, end: q["path"].at(q[end])
+        corner = np.array([at(side[0], "a") for side in sides])
+        cut = [halve(side) for side in sides]
+        mid = np.array([at(b[0], "a") for _, b in cut])
+        n_ = net_normal(ring)
+        lift = 2 * n_ * ((mid.mean(0) - corner.mean(0)) @ n_)  # crown of the panel, without sliding sideways
+        if n == 6:
+            i = int(np.argmin([np.linalg.norm(corner[k] - corner[k + 3]) for k in range(3)]))
+            line = spoke(corner[i], corner[i + 3], lift, p["id"])
+            back = dict(line, a=1.0, b=0.0)
+            out.append(dict(p, id=p["id"] + ".1", sides=[*sides[i : i + 3], [back]]))
+            out.append(dict(p, id=p["id"] + ".2", sides=[*[sides[(i + k) % 6] for k in (3, 4, 5)], [line]]))
+            continue
+        middle = mid.mean(0) + lift / 2
+        rays = [spoke(m, middle, lift, f"{p['id']}:{k}") for k, m in enumerate(mid)]
+        for k in range(n):
+            j = (k - 1) % n
+            made = [cut[j][1], cut[k][0], [rays[k]], [dict(rays[j], a=1.0, b=0.0)]]
+            out.append(dict(p, id=f"{p['id']}.{k + 1}", sides=[[dict(q) for q in side] for side in made]))
+    return out, notes
+
+
 def corner_faults(patches):
     """A panel that turns back on itself in the middle of a side always folds its quads there."""
     out = []
     for p in patches:
-        ring, corner = [], []
-        for side in p["sides"]:
-            for k, q in enumerate(side):
-                ring.append(q["path"].at(np.linspace(q["a"], q["b"], 9)))
-                corner.append(k == 0)
-        loop = np.vstack([r[:-1] for r in ring])
-        c = loop.mean(0)
-        n = np.cross(loop - c, np.roll(loop, -1, 0) - c).sum(0)
-        n /= max(np.linalg.norm(n), 1e-9)
-        for k, r in enumerate(ring):
-            before = ring[k - 1]
-            u, v = before[-1] - before[-3], r[2] - r[0]
-            u, v = u - n * (u @ n), v - n * (v @ n)
-            if min(np.linalg.norm(u), np.linalg.norm(v)) < 1:
-                continue
-            turn = np.degrees(np.arctan2(np.cross(u, v) @ n, u @ v))
-            inside = 180 - turn
-            if corner[k] and not 12 < inside < 200:
-                out.append((p["id"], r[0], inside, "This panel corner is folded over. Move it or split the panel."))
-            if not corner[k] and not 110 < inside < 235:
-                out.append((p["id"], r[0], inside, "The outline turns sharply inside one side. Make this point a panel corner."))
+        for q, inside, named in angles(p):
+            if named and not 12 < inside < 200:
+                out.append((p["id"], q["path"].at(q["a"]), inside, "This panel corner is folded over. Move it or split the panel."))
+            if not named and not 110 < inside < 235:
+                out.append((p["id"], q["path"].at(q["a"]), inside, "The outline turns sharply inside one side. Make this point a panel corner."))
     return out
 
 
@@ -164,11 +396,80 @@ def rhythm(path, a, b, sag, longest):
     h = even[1]
     d = np.gradient(q, h, axis=0)
     k = np.linalg.norm(np.gradient(d, h, axis=0), axis=1)
-    wide = max(3, int(40 / max(h, 1e-6)) | 1)
+    wide = max(3, int(110 / max(h, 1e-6)) | 1)  # shorter bends are drawing noise or a radius, not a reason for more rows
     k = np.convolve(np.pad(k, wide // 2, "edge"), np.ones(wide) / wide, "valid")[: len(q)]
     need = np.maximum(1 / longest, np.sqrt(k / (8 * sag)))
     total = np.r_[0, np.cumsum((need[1:] + need[:-1]) / 2 * h)]
     return float(total[-1]), even / s[-1], total / total[-1]
+
+
+def flow(patches, rows, counts, x, rounds=8, share=0.6):
+    """Let opposite sides agree on their rhythm. Without this a long plain edge ignores the corners it faces
+    and the quads between them lean over."""
+    x = [v.copy() for v in x]
+    size = [r["path"].length * abs(r["span"][1] - r["span"][0]) for r in rows]
+    for _ in range(rounds):
+        want = [[] for _ in rows]
+        for p in patches:
+            place = []
+            for side in p["sides"]:
+                at, made = 0.0, []
+                for q in side:
+                    k = q["edge"]
+                    same = rows[k]["ends"][0] == q["ends"][0]
+                    t = x[k] if same else 1 - x[k][::-1]
+                    made.append((k, same, at + t * size[k]))
+                    at += size[k]
+                place.append([(k, same, t / at) for k, same, t in made])
+            for i in range(4):
+                other = np.concatenate([t if j == 0 else t[1:] for j, (_, _, t) in enumerate(place[(i + 2) % 4])])
+                other, at = 1 - other[::-1], 0
+                for k, same, t in place[i]:
+                    part = other[at : at + len(t)]
+                    at += len(t) - 1
+                    if len(part) == len(t) and part[-1] - part[0] > 1e-6:
+                        g = (part - part[0]) / (part[-1] - part[0])
+                        want[k].append(g if same else 1 - g[::-1])
+        x = [(1 - share) * v + share * np.mean(w, 0) if w else v for v, w in zip(x, want)]
+    return x
+
+
+def cuts_across(row, x):
+    """Largest distance between a drawn line and the straight edges that stand for it."""
+    a, b = row["span"]
+    p = row["path"].at(a + (b - a) * np.linspace(0, 1, 241))
+    q = row["path"].at(a + (b - a) * x)
+    u, w = q[:-1], np.diff(q, axis=0)
+    t = np.clip(((p[:, None] - u) * w).sum(2) / np.maximum((w * w).sum(1), 1e-9), 0, 1)
+    return float(np.linalg.norm(u + t[..., None] * w - p[:, None], axis=2).min(1).max())
+
+
+def settle(rows, smooth, own, sag):
+    """Even flow is worth having until it steps over a bend. Then the line keeps its own rhythm."""
+    out = []
+    for r, a, b in zip(rows, smooth, own):
+        if r["bridge"] or len(a) < 3 or cuts_across(r, a) <= 1.5 * sag:
+            out.append(a)
+            continue
+        tries = [a, (a + b) / 2, b]
+        size = [cuts_across(r, x) for x in tries]
+        # Slide single points toward the bend when neither rhythm reaches it.
+        best = tries[int(np.argmin(size))].copy()
+        now = min(size)
+        for step in (0.08, 0.04, 0.02):
+            for _ in range(6):
+                before = now
+                for k in range(1, len(best) - 1):
+                    for d in (-step, step):
+                        x = best.copy()
+                        x[k] = np.clip(x[k] + d, x[k - 1] + 0.03, max(x[k - 1] + 0.03, x[k + 1] - 0.03))
+                        got = cuts_across(r, x)
+                        if got < now - 1e-6:
+                            best, now = x, got
+                if now > before - 0.05:
+                    break
+        out.append(best)
+    return out
 
 
 def spacing(rows, counts, sag, longest):
@@ -197,7 +498,10 @@ def allocate(patches, rows, sag, longest, asked):
         for k in (0, 1):
             if pair[k]:
                 fixed[pid, k] = int(pair[k])
-    return net.allocate(patches, rows, 1.0, np.array(ideal), fixed)
+    # A panel may give a line fewer points than it wants, never so few that the edge cuts across its bend.
+    ideal = np.array(ideal)
+    least = np.where([r["bridge"] for r in rows], 1, np.maximum(1, np.ceil(ideal / 2 - 0.05)))
+    return net.allocate(patches, rows, 1.0, ideal, fixed, None if fixed else least)
 
 
 def push(topo, target, limit, on_line):
@@ -239,11 +543,15 @@ def build(spec, lines, sag):
     raw, nodes, snap = layout(spec, lines)
     patches = net.resolve(raw, lines.curves)
     gap = max(net.orient(p, snap) for p in patches)
+    pins = pin(patches)
+    patches, poles = true_corners(patches)
     faults = corner_faults(patches)
     corners = net.split(patches, snap)
     rows = net.edges(patches, snap)
     counts = allocate(patches, rows, sag, longest, spec.get("rows", {}))
-    pts, quads, chain, owner = net.mesh(patches, rows, counts, corners, spacing(rows, counts, sag, longest))
+    own = spacing(rows, counts, sag, longest)
+    rhythm_of = settle(rows, flow(patches, rows, counts, own), own, sag)
+    pts, quads, chain, owner = net.mesh(patches, rows, counts, corners, rhythm_of)
     quads = net.unify(quads)
     on_line = defaultdict(set)
     for r, ids in zip(rows, chain):
@@ -258,7 +566,11 @@ def build(spec, lines, sag):
     check(stage in ("lines", "surface"), "stage is lines or surface")
     center = {n for n, c in lines.curves.items() if np.abs(c.p[:, 1]).max() < 5}
     names = {n for s in on_line.values() for n in s}
-    hard = names - center if stage == "lines" else {lines.name(k) for k in spec.get("creases", [])}
+    folds = spec.get("creases", {})
+    folds = {k: {} for k in folds} if isinstance(folds, list) else folds
+    check(all(set(v) <= {"radius_mm", "fade_mm"} for v in folds.values()), "creases: use radius_mm and fade_mm")
+    folds = {lines.name(k): v for k, v in folds.items()}
+    hard = names - center if stage == "lines" else set(folds)
     check(hard <= names, "creases: these lines are not edges of the cage: " + ", ".join(sorted(hard - names)))
     sharp = [e for e, n in on_line.items() if n & hard]
     topo = net.Topology(quads, len(pts), sharp)
@@ -280,22 +592,56 @@ def build(spec, lines, sag):
         corner = topo.corner
         topo = net.Topology(quads, len(pts), sharp)
         topo.corner = corner
+    if stage == "surface":
+        strength, radius = temper(sorted(topo.sharp - topo.border), on_line, folds, lines, pts, float(spec.get("fold_radius_mm", FOLD_MM)))
+        topo.strength = {tuple(e): float(w) for e, w in zip(sorted(topo.sharp - topo.border), strength)}
+    else:
+        strength = radius = None
     limit = float(spec.get("push_mm", 12))
     check(0 <= limit <= 25, "Use push_mm from 0 to 25")
     control, target = push(topo, pts, limit, {v for e in on_line for v in e}) if limit else (pts, net.limit_matrix(topo) @ pts)
-    half = len(patches)
-    return dict(points=pts, control=control, target=target, quads=quads, owner=owner, topo=topo, on_line=on_line,
+    half = len(raw)
+    return dict(strength=strength, radius=radius, points=pts, control=control, target=target, quads=quads, owner=owner, topo=topo, on_line=on_line,
                 names=names, center=center, sharp=sorted(topo.sharp - topo.border), corners=sorted(topo.corner),
-                faults=faults, snap_mm=gap, center_shift_mm=shift, panels=half, stage=stage, rows=rows,
+                faults=faults, poles=poles, pins=pins, snap_mm=gap, center_shift_mm=shift, panels=half, stage=stage, rows=rows,
                 counts=counts, patches=patches, chain=chain,
                 free=sum(1 for r in rows if r["bridge"]))  # fmt: skip
+
+
+def temper(sharp, on_line, folds, lines, pts, usual):
+    """How strong each folded edge is. A ridge that fades loses its angle gradually instead of stopping."""
+    strength, radius = [], []
+    for e in sharp:
+        best, r = 0.0, usual
+        for n in on_line.get(tuple(e), set()) & set(folds):
+            row = folds[n]
+            q = (pts[e[0]] + pts[e[1]]) / 2 * [1, lines.side if (pts[e[0], 1] + pts[e[1], 1]) * lines.side < 0 else 1, 1]
+            q[1] = abs(q[1]) * lines.side
+            c = lines.curves[n]
+            t = c.near(q)[0] * c.length
+            w = 1.0
+            fade = row.get("fade_mm")
+            if fade is not None:
+                a, b = (fade, fade) if isinstance(fade, (int, float)) else fade
+                front_first = c.p[0, 0] <= c.p[-1, 0]
+                a, b = (a, b) if front_first else (b, a)
+                for near, length in ((t, a), (c.length - t, b)):
+                    if length:
+                        x = min(1.0, near / length)
+                        w = min(w, x * x * (3 - 2 * x))
+            if w >= best:
+                best, r = w, float(row.get("radius_mm", usual))
+        strength.append(best)
+        radius.append(r)
+    return np.array(strength), np.array(radius)
 
 
 def unused(lines, made, leave):
     """Approved lines that never became an edge. A car whose gaps float over the mesh cannot be cut or edited."""
     out = []
+    inside = {k for n in made["names"] for k in lines.parts.get(n, [])}
     for n in lines.curves:
-        if n in made["names"] or lines.roles.get(n) not in EDGE_ROLES:
+        if n in made["names"] or n in inside or n in lines.parts or lines.roles.get(n) not in EDGE_ROLES:
             continue
         if any(fnmatchcase(n, k) or fnmatchcase(n.removesuffix(".direct"), k) for k in leave):
             continue
@@ -371,7 +717,8 @@ def describe(spec, lines, made, file, intent):
     np.savez(file, control=made["control"], target=made["target"], quads=made["quads"],
              sharp=np.array(made["sharp"], int).reshape(-1, 2), corners=np.array(made["corners"], int),
              border=np.array(sorted(made["topo"].border), int).reshape(-1, 2), owner=np.array(made["owner"]),
-             fold=h["fold"], aspect=h["aspect"])  # fmt: skip
+             fold=h["fold"], aspect=h["aspect"], rounds=6,
+             **({} if made["strength"] is None else dict(strength=made["strength"], radius=made["radius"])))  # fmt: skip
     groups = defaultdict(set)
     for e, names in made["on_line"].items():
         for n in names:
@@ -396,25 +743,29 @@ def describe(spec, lines, made, file, intent):
 def run(src, dst, blend, background, trial):
     spec = read(src)
     check(not set(spec) - FIELDS, "Unexpected field: " + ", ".join(sorted(set(spec) - FIELDS)))
-    check(spec.get("object") and spec.get("panels"), "Supply object and panels")
+    check(spec.get("object") and (spec.get("panels") or spec.get("layout")), "Supply object and panels, or a layout")
     check(spec.get("design"), "Read the car first. design.json says what each line and panel is for, see design.md")
     import design
 
+    whole = merge(spec, src.parent)
     intent = design.load((src.parent / spec["design"]).resolve(strict=True))
     receipt = read(src.parent / spec["line_approval"])
     bindings = read(receipt["report"])["bindings"]
     background("line_export.py", [dst / "native.json"], blend)
     saved = {n: c for n, c in read(dst / "native.json")["curves"].items() if n in bindings}
     lines = Lines(saved, bindings)
+    lines.rename(spec.get("names", {}))
+    if spec.get("layout"):
+        complete(whole, lines)
     tries = spec.get("sag_mm", [4, 3, 2])
     tries = tries if isinstance(tries, list) else [tries]
     check(1 <= len(tries) <= 5 and tries == sorted(tries, reverse=True), "List sag_mm from coarse to fine")
     # Coarse first. The first cage that keeps its lines wins, so nobody adds polygons one by one afterwards.
     files, notes = [], []
     for i, sag in enumerate(tries):
-        made = build(spec, lines, float(sag))
+        made = build(whole, lines, float(sag))
         file = dst / f"plan-{i}.npz"
-        note = describe(spec, lines, made, file, intent)
+        note = describe(whole, lines, made, file, intent)
         files.append(file.name)
         notes.append(dict(note, sag_mm=sag))
         if i and notes[-1]["quads"] == notes[-2]["quads"]:
@@ -452,6 +803,19 @@ def run(src, dst, blend, background, trial):
     if torn:
         flag(out["issues"], "TORN_CORNER", torn[0]["where"], "The skin folds back on itself. Move the panel corner or the line end there.",
              places=torn[:12])  # fmt: skip
+        out["status"] = "FAIL"
+        out["trial"] = None
+        (dst / "Trial.blend").unlink(missing_ok=True)
+    # Nothing on a real car looks nibbled. Only a place with its reason and picture may stay.
+    waived = spec.get("exceptions", [])
+    for r in waived:
+        check(isinstance(r, dict) and len(r.get("xyz_mm", [])) == 3 and len(str(r.get("reason", "")).strip()) >= 10 and r.get("seen_in"),
+              "exceptions: give xyz_mm, radius_mm, reason and seen_in")  # fmt: skip
+    ugly = [r for r in small if r["kind"] in ("folded skin", "dent", "lump", "wavy line")
+            and not any(np.linalg.norm(np.abs(r["xyz_mm"]) - np.abs(e["xyz_mm"])) < float(e.get("radius_mm", 120)) for e in waived)]  # fmt: skip
+    if ugly and made["stage"] == "surface":
+        flag(out["issues"], "NIBBLED_SURFACE", spec["object"], "Dents, lumps, folds or wavy edges remain. Fix the line or panel that causes each one. "
+             "Never smooth them over and never call them detail.", count=len(ugly), places=ugly[:20])  # fmt: skip
         out["status"] = "FAIL"
         out["trial"] = None
         (dst / "Trial.blend").unlink(missing_ok=True)

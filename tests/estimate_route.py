@@ -8,6 +8,7 @@ import numpy as np
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "blender-car-modeling/scripts"))
 from quality import project, projection
+from hunt import CHECKLIST
 from vehicle_plan import template
 
 work = Path(sys.argv[1]).resolve()
@@ -139,7 +140,7 @@ base = dict(
     variant="benchmark",
     draft="draft",
     held="check/report.json",
-    absent=dict(front_duct="No opening", side_duct="No opening", rear_opening="No opening"),
+    absent=dict(roof_rail="No rack", roof_parts="Nothing fitted", front_duct="No opening", side_duct="No opening", rear_opening="No opening"),
     deferred=dict(
         front_lip="Hidden below the bumper",
         front_fold="Reflection and ridge not separable",
@@ -147,6 +148,7 @@ base = dict(
         roof_fold="No overhead photo",
     ),
     unknown=["Roof crown between the rails"],
+    found={k: "Invented car, looked at every rendered view" for k in CHECKLIST},
 )
 r = car("estimate", put("estimate.json", base), "ask", code=2)
 rep = json.loads((work / "ask/report.json").read_text(encoding="utf8"))

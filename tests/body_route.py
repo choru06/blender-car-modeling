@@ -9,6 +9,7 @@ from scipy.spatial import cKDTree
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "blender-car-modeling/scripts"))
 from quality import project, projection
+from hunt import CHECKLIST
 from vehicle_plan import template
 
 work = Path(sys.argv[1]).resolve()
@@ -163,8 +164,9 @@ for key in ("H1", "H2"):
 car("spotcheck", put("held.json", dict(photos=photos)), "check", "--blend", blend, code=2)
 car("estimate", put("estimate.json", dict(
     vehicle="Analytic body", variant="benchmark", car=size, draft="draft", held="check/report.json",
-    absent={k: "Smooth test body" for k in ("grille", "front_duct", "front_lip", "front_fold", "side_duct",
+    absent={k: "Smooth test body" for k in ("roof_rail", "roof_parts", "grille", "front_duct", "front_lip", "front_fold", "side_duct",
                                             "side_fold", "rear_opening", "rear_fold", "roof_fold")},
+    found={k: "Smooth test body, looked at every rendered view" for k in CHECKLIST} | dict(shoulder=["Shoulder"], roof_edge=["Rail"]),
 )), "ask", code=2)  # fmt: skip
 rep = json.loads((work / "ask/report.json").read_text(encoding="utf8"))
 need(rep["approval_state"] == "AWAITING_ESTIMATE", [i for i in rep["issues"] if i["severity"] == "FAIL"])
@@ -253,6 +255,11 @@ need(r["status"] == "ESTIMATE" and "Trial.blend" in r["artifacts"], r)
 made = json.loads((work / "polygon/report.json").read_text(encoding="utf8"))
 need(max(v["maximum"] for v in made["measured"]["held"].values()) < 6, made["measured"]["held"])
 need(made["how_made"]["panels_named_by_hand"] == len(panels), made["how_made"])
+# A ridge that dies away inside the panels. Blender must land exactly where the plan says, or SUBD_MISMATCH stops it.
+r = car("cage", put("fading.json", dict(mesh, stage="surface", creases=dict(Shoulder=dict(radius_mm=12, fade_mm=[600, 900])), check=held_out)),
+        "fading", "--blend", blend, "--trial", code=0)  # fmt: skip
+with np.load(work / "fading/plan-0.npz") as f:
+    need(((f["strength"] > 0.02) & (f["strength"] < 0.98)).any(), "No partly creased edge was made")
 unread = {k: v for k, v in mesh.items() if k != "design"}
 need(car("cage", put("unread.json", unread), "unread", "--blend", blend)["status"] in ("ERROR", "FAIL"), "The car must be read first")
 car("seams", put("cageseams.json", dict(line_approval="approved/approval.json", master="Body", lines=dict(Door="DoorLoop.direct"))),

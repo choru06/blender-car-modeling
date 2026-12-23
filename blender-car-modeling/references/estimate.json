@@ -1,10 +1,44 @@
 {
   "vehicle": "Make and model",
   "variant": "year, market, trim",
-  "car": { "length": 4255, "width": 1810, "height": 1620, "source": "manufacturer catalogue" },
+  "car": {
+    "length": 4255,
+    "width": 1810,
+    "height": 1620,
+    "source": "manufacturer catalogue"
+  },
   "draft": "runs/r00003",
-  "absent": { "side_duct": "사진 두 장에서 막힌 면을 확인함" },
-  "deferred": { "roof_fold": "위에서 찍은 사진이 없음" },
-  "exclude_box": ["Mirror*", "Antenna*", "RoofRail*"],
-  "unknown": ["그릴 안쪽 깊이", "루프 가운데 볼록한 정도"]
+  "absent": {
+    "side_duct": "사진 두 장에서 막힌 면을 확인함"
+  },
+  "deferred": {
+    "roof_fold": "위에서 찍은 사진이 없음"
+  },
+  "exclude_box": [
+    "Mirror*",
+    "Antenna*",
+    "RoofRail*"
+  ],
+  "unknown": [
+    "그릴 안쪽 깊이",
+    "루프 가운데 볼록한 정도"
+  ],
+  "found": {
+    "shoulder": [
+      "Shoulder"
+    ],
+    "hood_ribs": "none, looked at pictures 02 04 10 and at the detailing film",
+    "roof_rack": [
+      "RailTop",
+      "RailBase"
+    ]
+  },
+  "exceptions": {
+    "Grille_Zigzag": {
+      "reason": "The upper grille bar really has teeth on this trim",
+      "seen_in": [
+        "front.jpg"
+      ]
+    }
+  }
 }

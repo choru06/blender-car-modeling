@@ -268,7 +268,7 @@ def edges(patches, tol):
 STARVE = 4.0
 
 
-def allocate(patches, rows, size, ideal=None, fixed=None):
+def allocate(patches, rows, size, ideal=None, fixed=None, least=None):
     """Smallest change from the ideal spacing that gives every patch equal opposite sides."""
     n = len(rows)
     ideal = np.array([max(1.0, r["length"] / size) for r in rows]) if ideal is None else ideal
@@ -304,7 +304,7 @@ def allocate(patches, rows, size, ideal=None, fixed=None):
         np.r_[np.zeros(n), 1 / ideal],
         constraints=LinearConstraint(sparse.csr_matrix(np.array(A)), lo, hi),
         integrality=np.r_[np.ones(n), np.zeros(n)],
-        bounds=Bounds(np.r_[np.ones(n), np.zeros(n)], np.r_[np.full(n, 400), np.full(n, np.inf)]),
+        bounds=Bounds(np.r_[np.ones(n) if least is None else least, np.zeros(n)], np.r_[np.full(n, 400), np.full(n, np.inf)]),
         options=dict(time_limit=20),
     )
     check(found.x is not None, "Opposite patch sides cannot be matched. Split a triangular patch into quads or change rows.")
@@ -473,6 +473,7 @@ class Topology:
         for f, q in enumerate(quads):
             for v in q:
                 self.vf[int(v)].append(f)
+        self.strength = {}  # edges missing here are fully sharp
         self.line = defaultdict(list)
         for a, b in self.sharp:
             self.line[a].append(b)
@@ -686,12 +687,73 @@ def _step(E, g, free):
     return x
 
 
+def _fading(topo, v):
+    """Limit of one vertex when some of its edges are only partly creased.
+    Each round of subdivision uses up one unit of sharpness, so the ring is followed until none is left."""
+    ring, fs = topo.nbr[v], topo.vf[v]
+    ids = {v: 0}
+    faces = []
+    for f in fs:
+        q = [int(x) for x in topo.quads[f]]
+        k = q.index(v)
+        faces.append((q[(k + 1) % 4], q[(k + 2) % 4], q[(k + 3) % 4]))
+    for x in [*ring, *(d for _, d, _ in faces)]:
+        ids.setdefault(int(x), len(ids))
+    unit = np.eye(len(ids))
+    centre, rim, far = unit[0], {x: unit[ids[x]] for x in ring}, [unit[ids[d]] for _, d, _ in faces]
+    sharp = {}
+    for x in ring:
+        e = tuple(sorted((v, int(x))))
+        w = topo.strength.get(e, 1.0) if e in topo.sharp else 0.0
+        sharp[x] = np.inf if w >= 1 or e in topo.border else 10 * w * w  # Blender's own scale
+    n = len(ring)
+
+    def rule(line, plain):
+        if len(line) < 2:
+            return plain
+        return (6 * centre + rim[line[0]] + rim[line[1]]) / 8 if len(line) == 2 else centre
+
+    # The end of a crease inside a panel has no closed formula either. It settles after a few rounds.
+    left = 24 if sum(s > 0 for s in sharp.values()) == 1 else 0
+    while left > 0 or any(0 < s < np.inf for s in sharp.values()):
+        left -= 1
+        mid = [(centre + rim[a] + d + rim[b]) / 4 for (a, _, b), d in zip(faces, far)]
+        plain = centre
+        if len(faces) == n:
+            plain = ((n - 2) * centre + sum(rim.values()) / n + sum(mid) / n) / n
+        after = {x: max(s - 1, 0) for x, s in sharp.items()}
+        now, later = [x for x in ring if sharp[x] > 0], [x for x in ring if after[x] > 0]
+        point = rule(now, plain)
+        if len(now) != len(later):
+            part = min(1.0, np.mean([sharp[x] for x in now if after[x] <= 0]))
+            point = part * point + (1 - part) * rule(later, plain)
+        edge = {}
+        for x in ring:
+            touch = [m for (a, _, b), m in zip(faces, mid) if x in (a, b)]
+            middle = (centre + rim[x]) / 2
+            smooth = (centre + rim[x] + sum(touch)) / 4 if len(touch) == 2 else middle
+            part = min(1.0, sharp[x])
+            edge[x] = part * middle + (1 - part) * smooth
+        centre, rim, far, sharp = point, edge, mid, after
+    line = [x for x in ring if sharp[x] > 0]
+    if len(line) == 2:
+        out = (4 * centre + rim[line[0]] + rim[line[1]]) / 6
+    elif len(line) > 2:
+        out = centre
+    else:
+        out = (n * n * centre + 4 * sum(rim.values()) + sum(far)) / (n * (n + 5))
+    return {k: float(out[i]) for k, i in ids.items() if out[i]}
+
+
 def limit_matrix(topo):
     """Catmull-Clark limit positions of the control vertices, with smooth creases and borders."""
     r, c, w = [], [], []
+    soft = {v for e, s in topo.strength.items() if 0 < s < 1 for v in e}
     for v in range(topo.n):
         ring, fs, line = topo.nbr[v], topo.vf[v], topo.line[v]
-        if len(line) == 2 and not (v in topo.corner):
+        if (v in soft or len(line) == 1) and v not in topo.corner:
+            row = _fading(topo, v)
+        elif len(line) == 2 and not (v in topo.corner):
             row = {v: 4 / 6, line[0]: 1 / 6, line[1]: 1 / 6}
         elif line and len(line) != 1:
             row = {v: 1.0}

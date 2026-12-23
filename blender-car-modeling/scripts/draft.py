@@ -260,6 +260,9 @@ def run(src, request, dest, blend, proof, previous, background, blender, *, prep
                 issues, "DRAFT_UNASSIGNED", name, "Classify the feature before detail fitting.", "REVIEW"
             )
     shapes = audit_shape(geo["curves"], bindings, issues)
+    from flowline import audit
+
+    audit({n: (c["points_mm"], c["cyclic"]) for n, c in geo["curves"].items() if bindings.get(n, {}).get("role") != "section"}, issues)
     from corner_watch import candidates, focus_rows
 
     local = candidates(geo["curves"], generated, bindings, issues)
