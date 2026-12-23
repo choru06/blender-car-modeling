@@ -199,6 +199,17 @@ LOOK = {  # colour, metal, roughness. A material border is a line, so it has to 
 }  # fmt: skip
 
 
+def paint_of(n):
+    mat = bpy.data.materials.new(n)
+    mat.use_nodes = True
+    colour, metal, rough = LOOK.get(n, LOOK["paint"])
+    b = mat.node_tree.nodes["Principled BSDF"].inputs
+    b["Base Color"].default_value = (*colour, 1)
+    b["Metallic"].default_value, b["Roughness"].default_value = metal, rough
+    mat.diffuse_color, mat.metallic, mat.roughness = (*colour, 1), metal, rough
+    return mat
+
+
 def dress(me, owner, look):
     """look: [[panel pattern, material], ...], the first match counts"""
     used = []
@@ -207,14 +218,7 @@ def dress(me, owner, look):
         used.append(next((m for p, m in look if fnmatchcase(o, p)), "paint"))
     names = sorted(set(used))
     for n in names:
-        mat = bpy.data.materials.new(n)
-        mat.use_nodes = True
-        colour, metal, rough = LOOK.get(n, LOOK["paint"])
-        b = mat.node_tree.nodes["Principled BSDF"].inputs
-        b["Base Color"].default_value = (*colour, 1)
-        b["Metallic"].default_value, b["Roughness"].default_value = metal, rough
-        mat.diffuse_color, mat.metallic, mat.roughness = (*colour, 1), metal, rough
-        me.materials.append(mat)
+        me.materials.append(paint_of(n))
     me.polygons.foreach_set("material_index", [names.index(m) for m in used])
 
 
@@ -260,8 +264,18 @@ def body(plan, lines, mm, level, name="Body"):
     if len(plan.get("part", ())):
         ix = {tuple(sorted(e.vertices)): e.index for e in me.edges}
         at = me.attributes.new("part_mm", "FLOAT", "EDGE")
-        for (a, b), w in zip(plan["part"], plan["part_mm"]):
+        roll = np.zeros(n)
+        for (a, b), w in zip(plan["sharp"], plan.get("bevel", ())):
+            if w > 0.05:
+                roll[int(a)] = roll[int(b)] = 1
+        me.attributes.new("roll_at", "FLOAT", "POINT").data.foreach_set("value", roll.tolist())
+        flag, wide, deep = np.zeros(n), np.zeros(n), np.full(n, 99.0)
+        for (a, b), w, d in zip(plan["part"], plan["part_mm"], plan["part_deep"]):
             at.data[ix[tuple(sorted((int(a), int(b))))]].value = float(w)
+            for v in (int(a), int(b)):
+                flag[v], wide[v], deep[v] = 1, max(wide[v], w), min(deep[v], d)
+        for k, x in (("part_at", flag), ("part_pt", wide), ("part_deep", deep)):
+            me.attributes.new(k, "FLOAT", "POINT").data.foreach_set("value", x.tolist())
     ob = bpy.data.objects.new(name, me)
     scene.collection.objects.link(ob)
     mod = ob.modifiers.new("Follow the lines", "NODES")
@@ -276,6 +290,18 @@ def body(plan, lines, mm, level, name="Body"):
     sub = ob.modifiers.new("Round", "SUBSURF")
     sub.levels = sub.render_levels = level
     sub.boundary_smooth = "PRESERVE_CORNERS"
+    if len(plan.get("bevel", ())) and np.max(plan["bevel"]) > 0.05:
+        # Real faces, not shading: every character line is planed off to its own width and rolled.
+        wide = float(np.max(plan["bevel"]))
+        ix = {tuple(sorted(e.vertices)): e.index for e in me.edges}
+        at = me.attributes.new("bevel_weight_edge", "FLOAT", "EDGE")
+        for (a, b), w in zip(plan["sharp"], plan["bevel"]):
+            at.data[ix[tuple(sorted((int(a), int(b))))]].value = float(w / wide)
+        roll = ob.modifiers.new("Character lines", "BEVEL")
+        roll.limit_method, roll.offset_type, roll.width, roll.segments, roll.profile = "WEIGHT", "OFFSET", wide / mm, 3, 0.5
+        roll.harden_normals = True
+        roll.use_clamp_overlap = False  # widths are already held within their own row
+        roll.miter_outer = "MITER_SHARP"
     if len(plan.get("part", ())):
         cut = ob.modifiers.new("Parting lines", "NODES")
         cut.node_group = parting(mm=mm)
@@ -283,7 +309,57 @@ def body(plan, lines, mm, level, name="Body"):
     return ob, group, index
 
 
-def parting(gap=3.5, bevel=0.8, depth=16.0, mm=1000.0):
+def seal():
+    mat = bpy.data.materials.get("seal") or bpy.data.materials.new("seal")
+    mat.use_nodes = True
+    b = mat.node_tree.nodes["Principled BSDF"].inputs
+    b["Base Color"].default_value, b["Roughness"].default_value = (0.004, 0.004, 0.004, 1), 0.9
+    mat.diffuse_color = (0.004, 0.004, 0.004, 1)
+    return mat
+
+
+def sweep(name, r, mm):
+    """A rail between two lines: a closed bar with rolled edges, its ends run down onto the base. Mirrored."""
+    even = lambda X, n: np.stack([np.interp(np.linspace(0, 1, n), np.r_[0, np.cumsum(np.linalg.norm(np.diff(X, axis=0), axis=1))] / np.linalg.norm(np.diff(X, axis=0), axis=1).sum(), c) for c in X.T], 1)
+    A, B = np.asarray(r["top"], float), np.asarray(r["base"], float)
+    if (A[-1] - A[0]) @ (B[-1] - B[0]) < 0:
+        B = B[::-1]
+    n = max(12, int(np.linalg.norm(np.diff(A, axis=0), axis=1).sum() / 45))
+    A = even(A, n)
+    lo = np.array([B[np.argmin(np.linalg.norm((B - a)[:, [0]], axis=1))] for a in A])
+    t = np.gradient(A, axis=0)
+    t /= np.linalg.norm(t, axis=1)[:, None]
+    up = A - lo
+    up[:, :2] = 0
+    high = np.maximum(up[:, 2], 12.0)
+    end = np.minimum(np.arange(n), np.arange(n)[::-1])
+    high = high * np.clip(0.25 + 0.75 * end / 2.0, 0.25, 1)
+    side = np.cross(t, [0, 0, 1.0])
+    side /= np.linalg.norm(side, axis=1)[:, None]
+    w = r["width_mm"] / 2 * np.clip(0.55 + 0.45 * end / 2.0, 0.55, 1)
+    foot = np.c_[A[:, :2], lo[:, 2] - 6]  # stands in the sheet, no slot below it
+    V = np.concatenate([np.stack([foot[i] - side[i] * w[i], foot[i] + side[i] * w[i], foot[i] + side[i] * w[i] * 0.82 + [0, 0, high[i] + 6], foot[i] - side[i] * w[i] * 0.82 + [0, 0, high[i] + 6]]) for i in range(n)])
+    F = [(4 * i + k, 4 * i + (k + 1) % 4, 4 * i + 4 + (k + 1) % 4, 4 * i + 4 + k) for i in range(n - 1) for k in range(4)] + [(3, 2, 1, 0), tuple(4 * n - 4 + k for k in range(4))]
+    me = bpy.data.meshes.new(name)
+    me.from_pydata((V / mm).tolist(), [], F)
+    me.update()
+    me.polygons.foreach_set("use_smooth", [True] * len(me.polygons))
+    c = me.attributes.new("crease_edge", "FLOAT", "EDGE")
+    for e in me.edges:
+        if e.vertices[0] % 4 == e.vertices[1] % 4:
+            c.data[e.index].value = 0.62
+    ob = bpy.data.objects.new(name, me)
+    bpy.context.scene.collection.objects.link(ob)
+    m = ob.modifiers.new("Mirror", "MIRROR")
+    m.use_axis = (False, True, False)
+    sub = ob.modifiers.new("Round", "SUBSURF")
+    sub.levels = sub.render_levels = 3
+    mat = bpy.data.materials.get(r["material"]) or paint_of(r["material"])
+    me.materials.append(mat)
+    return ob
+
+
+def parting(gap=3.5, bevel=1.2, depth=28.0, mm=1000.0):
     """Shut lines as a last step of the live body: the sheet opens along marked edges and both lips roll inwards.
 
     The body below stays one piece. Switch the modifier off and it is whole again."""
@@ -349,6 +425,17 @@ def parting(gap=3.5, bevel=0.8, depth=16.0, mm=1000.0):
     factor, r_mm, depth_mm = i.outputs[1], i.outputs[2], i.outputs[3]
     normal, place = new("GeometryNodeInputNormal").outputs[0], new("GeometryNodeInputPosition").outputs[0]
     geo = store(i.outputs[0], "skin_normal", normal, "FLOAT_VECTOR")  # before opening, so both lips still shine as one sheet
+    # A bevel that crosses a shut line puts new short edges into it. They lie between two points of the line and belong to it.
+    ends = new("GeometryNodeInputMeshEdgeVertices")
+    whole = lambda k: new("GeometryNodeFieldAtIndex", data_type="FLOAT", domain="POINT")
+    tips = []
+    for k in (0, 1):
+        n = whole(k)
+        L.new(ends.outputs[k], n.inputs["Index"]), L.new(num("MULTIPLY", attr("part_at"), attr("roll_at")), n.inputs["Value"])
+        tips.append(n.outputs[0])
+    size = vec("LENGTH", vec("SUBTRACT", ends.outputs[3], ends.outputs[2]))
+    between = num("MULTIPLY", num("MULTIPLY", compare(num("MINIMUM", *tips), 0.9), num("LESS_THAN", size, 0.012 * 1000 / mm)), attr("part_pt"))
+    geo = store(geo, "part_mm", num("MAXIMUM", attr("part_mm"), between), domain="EDGE")
     split = new("GeometryNodeSplitEdges")
     L.new(geo, split.inputs[0]), L.new(compare(attr("part_mm"), 0.01), split.inputs["Selection"])
     # Width at a point is the mean over its marked edges, points without any stay where they are.
@@ -356,17 +443,20 @@ def parting(gap=3.5, bevel=0.8, depth=16.0, mm=1000.0):
     marked.inputs["Name"].default_value = "part_mm"
     rim = compare(marked.outputs[0], 0.01)
     width = num("DIVIDE", on(marked.outputs[0], "EDGE", "FLOAT"), 1.0)
-    share = new("ShaderNodeMapRange")
-    L.new(rim, share.inputs[0])
-    half = num("DIVIDE", num("DIVIDE", width, num("MAXIMUM", share.outputs[0], 0.001)), 2.0)
+    counted = num("MULTIPLY", on(num("MULTIPLY", rim, 1.0), "EDGE", "FLOAT"), 1.0)  # share of the marked edges, or the gap comes out a third too narrow
+    half = num("DIVIDE", num("DIVIDE", width, num("MAXIMUM", counted, 0.001)), 2.0)
     n0 = attr("skin_normal", "FLOAT_VECTOR")
-    inward = vec("SUBTRACT", on(place, "FACE"), place)
-    inward = vec("SUBTRACT", inward, vec("SCALE", n0, scale=vec("DOT_PRODUCT", inward, n0)))
-    long = vec("LENGTH", inward)
-    inward = vec("SCALE", vec("NORMALIZE", inward), scale=num("MINIMUM", 1.0, num("MULTIPLY", long, 400.0)))
+    # The lip steps back square to the line. Towards the middle of its quad it would step askew, and the gap would worm.
+    span = vec("SUBTRACT", ends.outputs[3], ends.outputs[2])
+    square = vec("NORMALIZE", vec("CROSS_PRODUCT", n0, span))
+    centre = vec("SUBTRACT", on(place, "FACE"), vec("SCALE", vec("ADD", ends.outputs[2], ends.outputs[3]), scale=0.5))
+    sign = num("SIGN", vec("DOT_PRODUCT", square, centre))
+    lone_edge = new("GeometryNodeInputMeshEdgeNeighbors").outputs[0]
+    square = vec("SCALE", square, scale=num("MULTIPLY", sign, num("MULTIPLY", rim, num("LESS_THAN", lone_edge, 1.5))))
+    inward = vec("NORMALIZE", on(square, "EDGE"))
     geo = store(split.outputs[0], "lip_way", inward, "FLOAT_VECTOR")
     geo = store(geo, "lip_mm", half)
-    touch = compare(share.outputs[0], 0.001)
+    touch = compare(counted, 0.001)
     move = new("GeometryNodeSetPosition")
     L.new(geo, move.inputs["Geometry"]), L.new(touch, move.inputs["Selection"])
     back = num("DIVIDE", num("ADD", num("MULTIPLY", attr("lip_mm"), factor), r_mm), mm)
@@ -389,9 +479,18 @@ def parting(gap=3.5, bevel=0.8, depth=16.0, mm=1000.0):
         L.new(geo, ex.inputs["Mesh"]), L.new(pick, ex.inputs["Selection"]), L.new(way, ex.inputs["Offset"]), L.new(num("DIVIDE", r_mm, mm), ex.inputs["Offset Scale"])
         geo, pick = ex.outputs["Mesh"], ex.outputs["Top"]
     ex = new("GeometryNodeExtrudeMesh", mode="EDGES")
-    L.new(geo, ex.inputs["Mesh"]), L.new(pick, ex.inputs["Selection"]), L.new(vec("SCALE", n0, scale=-1.0), ex.inputs["Offset"]), L.new(num("DIVIDE", num("MINIMUM", depth_mm, num("MULTIPLY", attr("lip_mm"), 9.0)), mm), ex.inputs["Offset Scale"])  # a tight joint is shallow, or its flange comes out through a thin neighbour
+    L.new(geo, ex.inputs["Mesh"]), L.new(pick, ex.inputs["Selection"]), L.new(vec("SCALE", n0, scale=-1.0), ex.inputs["Offset"]), L.new(num("DIVIDE", num("MINIMUM", num("MINIMUM", depth_mm, attr("part_deep")), num("MAXIMUM", num("MULTIPLY", attr("lip_mm"), 9.0), num("SUBTRACT", num("MULTIPLY", attr("lip_mm"), 23.0), 14.0))), mm), ex.inputs["Offset Scale"])  # a tight joint is shallow, or its flange comes out through a thin neighbour
+    # A shut line is dark because a black seal closes it below. Both sides carry half of it, as a strip of its own faces.
+    deep = new("FunctionNodeBooleanMath", operation="AND")
+    L.new(ex.outputs["Top"], deep.inputs[0]), L.new(compare(attr("lip_mm"), 1.0), deep.inputs[1])
+    floor = new("GeometryNodeExtrudeMesh", mode="EDGES")
+    L.new(ex.outputs["Mesh"], floor.inputs["Mesh"]), L.new(deep.outputs[0], floor.inputs["Selection"]), L.new(vec("SCALE", attr("lip_way", "FLOAT_VECTOR"), scale=-1.0), floor.inputs["Offset"])
+    L.new(num("DIVIDE", num("ADD", num("ADD", attr("lip_mm"), 0.4), r_mm), mm), floor.inputs["Offset Scale"])
+    dark = new("GeometryNodeSetMaterial")
+    dark.inputs["Material"].default_value = seal()
+    L.new(floor.outputs["Mesh"], dark.inputs["Geometry"]), L.new(floor.outputs["Side"], dark.inputs["Selection"])
     smooth = new("GeometryNodeSetShadeSmooth")
-    L.new(ex.outputs["Mesh"], smooth.inputs[0])
+    L.new(dark.outputs[0], smooth.inputs[0])
     L.new(smooth.outputs[0], o.inputs[0])
     for k, n in enumerate(N):
         n.location = (200 * (k % 10), -230 * (k // 10))
@@ -452,10 +551,10 @@ def measure(ob, lines, mm=1000.0):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("plan"), p.add_argument("lines"), p.add_argument("out"), p.add_argument("--look"), p.add_argument("--details"), p.add_argument("--report"), p.add_argument("--skin"), p.add_argument("--level", type=int, default=3)
+    p.add_argument("plan"), p.add_argument("lines"), p.add_argument("out"), p.add_argument("--look"), p.add_argument("--details"), p.add_argument("--sweeps"), p.add_argument("--report"), p.add_argument("--skin"), p.add_argument("--level", type=int, default=3)
     a = p.parse_args(sys.argv[sys.argv.index("--") + 1 :])
     z = np.load(a.plan, allow_pickle=False)
-    plan = {k: z[k] for k in ("points", "control", "quads", "sharp", "strength", "side", "owner", "part", "part_mm", "pin", "pin_steps")}
+    plan = {k: z[k] for k in ("points", "control", "quads", "sharp", "strength", "side", "owner", "part", "part_mm", "part_deep", "pin", "pin_steps", "bevel")}
     plan["pairs"] = [(int(v), str(n), float(t)) for v, n, t in zip(z["pair_v"], z["pair_line"], z["pair_t"])]
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.context.scene.unit_settings.system = "METRIC"
@@ -467,6 +566,8 @@ def main():
     found = show(group, found, 1000.0, ob)
     if a.details:
         Path(a.details).write_text(json.dumps(found), encoding="utf-8")
+    for n, r in (json.loads(Path(a.sweeps).read_text(encoding="utf-8")) if a.sweeps else {}).items():
+        sweep(n, r, 1000.0)
     opened = ob.modifiers.get("Parting lines")
     if opened:
         opened.show_viewport = True

@@ -79,7 +79,8 @@ need(kept["off_skin_mm"] < 25 and kept["side"] == "paired", kept["off_skin_mm"])
 r = car("parted", dict(spec, look=[["*", "paint"]], folds={"Belt": dict(radius_mm=30, hold=0.9), "Edge": "crisp"}, gaps=dict(Belt=4, Nothing=3)), (2,))
 need("GAP_NOT_CUT" in r["codes"], r["codes"])
 rows = {x["line"]: x for x in json.loads((work / "parted/report.json").read_text(encoding="utf8"))["character_lines"]}
-need(rows["Edge"]["radius_mm"] == 4 and rows["Edge"]["sharp_steps"] > rows["Belt"]["sharp_steps"], rows)
+need(rows["Edge"]["kind"] == "bevel" and 3 < rows["Edge"]["radius_mm"] <= 4.1 and rows["Edge"]["bevel_mm"] > 0.5, rows)
+need(rows["Belt"]["kind"] == "shut line", rows["Belt"])  # its lips roll in, a bevel would tear them
 (work / "open.py").write_text(f"""
 import bpy
 import numpy as np
@@ -102,13 +103,48 @@ def shells():
 P, one = shells()
 opened = len(set(one))
 ob.modifiers["Parting lines"].show_viewport = False
-_, whole = shells()
+P, whole = shells()
 assert len(set(whole)) == 1, "Below the modifier the paint is one piece"
 assert opened >= 3, "The belt separates the roof from both sides"
+roll = ob.modifiers["Character lines"]
+faces = lambda: len(ob.evaluated_get(bpy.context.evaluated_depsgraph_get()).to_mesh().polygons)
+with_edges = faces()
+roll.show_viewport = False
+assert with_edges > faces() + 200, "A bevel is made of faces"
+roll.show_viewport = True
+ob.modifiers["Parting lines"].show_viewport = True
+bpy.context.view_layer.update()
+me = ob.evaluated_get(bpy.context.evaluated_depsgraph_get()).to_mesh()
+names = [m.name for m in ob.data.materials] + [m.name for m in bpy.data.materials]
+P2 = np.array([v.co for v in me.vertices]) * 1000
+from mathutils.kdtree import KDTree
+near = KDTree(len(P))
+for i, p in enumerate(P):
+    near.insert(p, i)
+near.balance()
+deep = max(near.find(p)[2] for p in P2)
+assert 20 < deep < 45, deep  # the flange goes down about 28 mm
+lip = np.array([d.value for d in me.attributes["lip_mm"].data])
+mid = lip[(np.abs(P2[:, 0]) < 300) & (np.abs(P2[:, 2] - 920) < 40) & (P2[:, 1] > 780) & (lip > 0.1)]
+assert len(mid) and np.abs(mid - 2).max() < 0.05, f"A gap of 4 mm is 4 mm wide: {{mid.min()}} {{mid.max()}}"
+ob.modifiers["Parting lines"].show_viewport = False
 print("PARTS", opened)
 """, encoding="utf8")
 p = subprocess.run([exe, "-b", "--factory-startup", "--python-exit-code", "1", "-P", str(work / "open.py")], capture_output=True, text=True)
 need("PARTS" in p.stdout, p.stdout[-1200:], p.stderr[-800:])
+# A closed line inside a panel becomes a panel and is cut. A bar stands between two lines.
+a = np.linspace(0, 2 * np.pi, 49)
+door = np.c_[-50 + 80 * np.cos(a), np.full(49, 850.0), 620 + 80 * np.sin(a)].tolist()
+(work / "round.json").write_text(json.dumps(dict(Cap=door, RailT=arc([-600, 480, 1440], [600, 480, 1440], [0, 0, 40]), RailB=arc([-600, 480, 1385], [600, 480, 1385], [0, 0, 40]))), encoding="utf8")
+r = car("cap", dict(spec, details="round.json", inset=dict(Cap="Door"), gaps={"Cap_*": 3}, sweeps=dict(Rail=dict(top="RailT", base="RailB", width_mm=30)), fades={k + e: "stands on the roof" for k in ("RailT", "RailB") for e in ("@start", "@end")}), (0, 2))
+got = json.loads((work / "cap/report.json").read_text(encoding="utf8"))
+need(any("Cap" in p["panels"] for p in got["parts"]) and "GAP_NOT_CUT" not in r["codes"], got["parts"], r["codes"])
+need(got["brief"]["finished"] is False and any("light in photos" in x for x in got["missing"]), got["missing"])
+need(not any("shut line" in x for x in got["missing"]), got["missing"])
+with np.load(work / "cap/skin.npz") as z:
+    P = z["points"]
+ring = P[(np.abs(np.hypot(P[:, 0] + 50, P[:, 2] - 620) - 80) < 6) & (P[:, 1] > 0)]
+need(len(ring) > 30, "the cap keeps its round edge", len(ring))
 # Even squares, whatever the lines do. Paint needs photos that are kept back, or nobody can tell whether it helped.
 even = car("even", dict(spec, even_mm=100), (0, 2))
 with np.load(work / "even/plan.npz") as z:

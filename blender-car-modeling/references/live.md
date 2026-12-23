@@ -15,7 +15,7 @@ python -B $T live live.json body
  "layout": "hatch", "names": {"Belt": ["BeltFront", "BeltLow"]}, "drop": ["Nose*"],
  "nodes": {"b": "Belt*DoorGap"}, "panels": {"DoorUpper": ["Belt: a > b", "DoorGap: b > c", "Shoulder: c > d", "DoorFront: d > a"]},
  "folds": {"Shoulder": {"radius_mm": 40, "hold": 0.8, "fade_mm": [250, 250]}, "Fog_*": "crisp", "Belt": 12},
- "gaps": {"DoorGap": 4, "HoodSide*": 3.5}, "joint_mm": 1, "strips": ["FogLip*"], "fair": 1, "even_mm": 100,
+ "gaps": {"DoorGap": 4, "HoodSide*": 3.5, "Sill": [5, 10], "FuelDoor_*": 3}, "inset": {"FuelDoor": "Quarter"}, "joint_mm": 1, "strips": ["FogLip*"], "fair": 1, "even_mm": 100,
  "paint": {"images": "traced/request.json", "hold_out": ["P7", "P8"], "skip": ["Roof*", "Plate"], "hide": ["Handle*", "Badge*"]},
  "look": [["Glass*", "glass"], ["Clad*", "plastic"], ["Guard*", "silver"], ["*", "paint"]]}
 ~~~
@@ -25,7 +25,7 @@ python -B $T live live.json body
 1. Run `live`. Read brief and open views.jpg: six sides, body with its materials, orange lines that shape it, cyan details on it, red circles on every loose end.
 2. Write what is wrong as edits, all of them in one go. Run again. A run takes about ten seconds, so work in many small rounds.
 3. Compare photo_shift_px_per_1000 of each edit. An edit that moves a traced line by more than 2 contradicts a photo. Correct the reading in `trace` or `wire` instead.
-4. Stop when loose_ends is 0, no SKIN_OFF_LINE is left unexplained and the views show no dent.
+4. Stop when missing is empty and large renders show no dent. missing names in plain words what was [agreed for every car](agreed.md) and is not there yet.
 
 ## Commands
 
@@ -54,7 +54,7 @@ Both are drawn on both halves from one curve, so the sides cannot drift apart.
 
 ## How crisp each character line is
 
-Give every line in folds its own edge: a word (knife 1.5, crisp 4, firm 10, soft 25, gentle 60 mm), a radius in mm, or radius_mm with hold (0 to 1, how much of the angle is held) and fade_mm at both ends. The radius is real: from the angle of the fold and the spacing of the net `live` works out how many subdivision steps the edge stays sharp. character_lines in the report shows radius, angle and steps of every line. A border between two materials always folds, because glass, plastic and paint are separate meshes.
+Give every line in folds its own edge: a word (knife 1.5, crisp 4, firm 10, soft 25, gentle 60 mm), a radius in mm, or radius_mm with hold (0 to 1, how much of the angle is held) and fade_mm at both ends. The radius is real, see below. A border between two materials always folds, because glass, plastic and paint are separate meshes.
 
 ## A mesh for every material
 
@@ -93,9 +93,23 @@ Read paint in report.json:
 - line_depth_mm lists how far each line may still move in depth. A level line seen from eye level is open by 10 mm or more, however many photos there are. A photo from higher up or lower down helps, more side views do not.
 - END_STANDS_OUT: the last stretch of a line comes out of the sheet, which makes a pit beside it. Compare with a photo from the side. Most often the crease ends earlier and softer than it was drawn.
 
+## Character lines are bevelled
+
+A crease alone only makes a corner that blurs into the next squares. Every line in folds with a radius up to 32 mm is therefore cut again after subdivision: the modifier Character lines planes the edge off to real faces and rolls them. Its width follows from the radius you ask for and the angle the finished sheet really has there.
+
+- character_lines in the report shows for each line the angle, the bevel in mm and the radius that came out. Use 5 to 9 mm for the crisp edges of a door recess or a tailgate, 9 to 16 for the main crease, 20 to 30 for a soft shoulder. Above 32 mm the line stays a wide soft roll.
+- LINE_IS_FLAT means the sheet does not turn there. No bevel helps, the depth of the lines is wrong. paint usually finds it.
+- Two folds closer than about 30 mm scratch each other near their ends. A photo mostly shows one crisp line and a soft surface beside it: fold only the crisp one.
+
+## Panels inside a panel
+
+inset {"FuelDoor": "Quarter"} takes a closed detail line, makes it a panel of its own and lays a ring of four panels around it. Add FuelDoor_* to gaps and it is cut like a door.
+
+sweeps {"RoofRail": {"top": "RailTop", "base": "RailBase", "width_mm": 30, "material": "plastic"}} makes a closed bar between two lines, mirrored, with ends that run down.
+
 ## Parting lines come with the sheet
 
-gaps opens shut lines in the same run. The last modifier of the body, Parting lines, splits the skin along these edges, sets the gap width in mm, rolls both lips and adds the flange. The paint below stays one piece: switch the modifier off and it is whole. Only lines that are panel edges can open. GAP_NOT_CUT names the others.
+gaps opens shut lines in the same run. The last modifier of the body, Parting lines, splits the skin along these edges, sets the gap width in mm, rolls both lips and adds the flange. The paint below stays one piece: switch the modifier off and it is whole. A black seal closes the gap at the bottom, so it looks as dark as on a car. A shut line follows its own curve, whatever the squares beside it do. Where little room lies behind, as above a bumper or a sill, give [mm, depth_mm], or the flange comes out on the other side. Only lines that are panel edges can open. GAP_NOT_CUT names the others.
 
 ## How the body is made
 

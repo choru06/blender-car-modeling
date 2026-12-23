@@ -1,4 +1,4 @@
-# Blender 자동차 모델링 스킬 2.18
+# Blender 자동차 모델링 스킬 2.19
 
 ## 사용법
 
@@ -41,6 +41,8 @@
 | wire | 사진 한 장에 두 번에서 네 번 찍어 선 하나를 딴다. 경계 추적과 깊이 계산은 자동이다. [빠른 선 따기](blender-car-modeling/references/wire.md) |
 | gloss | 사진 속 반사와 모델 위 반사를 비교해 면 굴곡이 다른 패널을 알려 준다. [반사 비교](blender-car-modeling/references/gloss.md) |
 | live의 paint | 사진 속 도장 반사로 면 굴곡과 모호한 선 깊이를 맞춘다. 빼 둔 사진에서 나아지지 않으면 결과를 버린다. [면 맞추기](blender-car-modeling/references/live.md) |
+| live의 folds, gaps | 캐릭터라인은 선마다 반경을 정해 실제 면으로 베벨을 깎고, 파팅라인은 노드로 실제 틈을 판다. 텍스처는 쓰지 않는다 |
+| live의 missing | [항상 지킬 것](blender-car-modeling/references/agreed.md) 가운데 빠진 것을 말로 알려 준다. 남아 있으면 완성이 아니다 |
 | live의 look | 재질과 색이 다른 부분은 메쉬를 따로 만든다. 경계선만 함께 쓰고 점은 공유하지 않는다 |
 | live의 even_mm | 폴리곤 크기를 고르게 하고, 줄이 패널을 끝까지 지나가게 한다 |
 | live | AI 에이전트용 캐드. 선으로 차체를 만들고 명령으로 고친다. 떠 있는 선 끝을 찾아 준다. 승인을 기다리지 않는다. [명령식 작업](blender-car-modeling/references/live.md) |

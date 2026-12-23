@@ -10,7 +10,7 @@ A Codex skill and local Blender tools for reconstructing car proportions from ph
 
 ## 작업 순서
 
-버전 2.18은 입력에 따라 두 경로를 제공한다. [사진](blender-car-modeling/references/first-pass.md)은 바퀴 후보와 공통 기준점으로 전체 비율부터 확인한다. [정투상 도면](blender-car-modeling/references/ortho.md)은 키프리스 등에서 받은 PDF나 이미지의 기준점으로 축척과 위치를 계산한다. [모서리 및 사진 검증](blender-car-modeling/references/corner-review.md)은 형상 수정과 측정점 변경을 따로 평가한다.
+버전 2.19은 입력에 따라 두 경로를 제공한다. [사진](blender-car-modeling/references/first-pass.md)은 바퀴 후보와 공통 기준점으로 전체 비율부터 확인한다. [정투상 도면](blender-car-modeling/references/ortho.md)은 키프리스 등에서 받은 PDF나 이미지의 기준점으로 축척과 위치를 계산한다. [모서리 및 사진 검증](blender-car-modeling/references/corner-review.md)은 형상 수정과 측정점 변경을 따로 평가한다.
 
 1. **사진 정합** — 휠베이스, 윤거, 림, 타이어와 독립 기준점으로 사진마다 카메라를 추정한다. 크롭, 왜곡, 트림과 조향 상태를 점검한다.
 2. **차 읽기와 전체 선 초안** — 선을 따기 전에 비율, 덩어리, 선의 역할과 서열을 [디자인 기준](blender-car-modeling/references/design.md)으로 적는다. 선끼리 깊이가 어긋난 곳도 여기서 찾는다. 보닛, 도어, 유리, 램프 조립 경계, 흡기구의 입구와 안쪽 턱을 구분한다. 반사띠를 실제 능선으로 오인하지 않도록 여러 시점과 단면을 대조한다.
