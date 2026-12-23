@@ -23,8 +23,8 @@ python -B $T live live.json body
 ## The loop
 
 1. Run `live`. Read brief and open views.jpg: six sides, body with its materials, orange lines that shape it, cyan details on it, red circles on every loose end.
-2. Write what is wrong as edits, all of them in one go. Run again. A run takes about ten seconds, so work in many small rounds.
-3. Compare photo_shift_px_per_1000 of each edit. An edit that moves a traced line by more than 2 contradicts a photo. Correct the reading in `trace` or `wire` instead.
+2. Write what is wrong as edits, all of them in one go. Run again. A draft takes seconds, a whole car with light from photos about three minutes.
+3. Put the result back into the photos with [critique](loop.md) and compare photo_shift_px_per_1000 of each edit. An edit that moves a traced line by more than 2 contradicts a photo. Correct the reading in `trace` or `wire` instead.
 4. Stop when missing is empty and large renders show no dent. missing names in plain words what was [agreed for every car](agreed.md) and is not there yet.
 
 When the drawing is complete and nothing is loose, let [polish](polish.md) do the rounds.
@@ -67,9 +67,13 @@ Glass, lamps, plastic, silver trim, grille mesh and paint are separate parts on 
 - Only paint has to be one calm sheet. parts in the report lists material, panels and quads of every part.
 - strips names narrow panels that run around an opening, like the painted lip of a lamp or fog opening. They stay one strip although they bend. Without it such a lip is taken for a triangle and gets far too many rows.
 
+## The sheets behind the net
+
+The body is made from a few large sheets that cross in the drawn edges, see [sheets](sheets.md). Nothing has to be set for that. When a corner is lumpy or a line is pushed off its place, name the panels that belong together in surface.sheets.
+
 ## Density and flow of the net
 
-- even_mm (40 to 300) makes squares of one size, finer only where a line bends. 90 to 110 suits a car body. Without it the net follows sag_mm: few points on flat metal, many in corners, and squares of very different size next to each other. Waves start at such jumps.
+- even_mm (40 to 300) makes squares of one size, finer only where a line bends. 60 with "level": 2 suits a finished car body, 90 to 110 with level 3 a draft. Without it the net follows sag_mm: few points on flat metal, many in corners, and squares of very different size next to each other. Waves start at such jumps.
 - Rows run through. Where a character line dies out inside a panel, go on with a free row from its tip to the next gap (a line whose name starts with F_), and let the panels above and below end on it. A row that stops in the middle of a door leaves a star of edges and a dent.
 - Let panels follow the design: long strips between the belt, the shoulder, the crease and the sill, not blocks between door gaps.
 - Corners shaped like an L are pinned by themselves where two folds meet at more than 28 degrees, so an edge does not swing out around the corner of a window or lamp.
@@ -105,7 +109,7 @@ A crease alone only makes a corner that blurs into the next squares. Every line 
 
 ## Panels inside a panel
 
-inset {"FuelDoor": "Quarter"} takes a closed detail line, makes it a panel of its own and lays a ring of four panels around it. Add FuelDoor_* to gaps and it is cut like a door.
+inset {"FuelDoor": "Quarter"} takes a closed detail line, makes it a panel of its own and lays a ring of four panels around it. Add FuelDoor_* to gaps and it is cut like a door. one_side {"FuelDoor_*": "left"} opens it on one side of the car only, left as the driver sees it.
 
 sweeps {"RoofRail": {"top": "RailTop", "base": "RailBase", "width_mm": 30, "material": "plastic"}} makes a closed bar between two lines, mirrored, with ends that run down.
 
@@ -118,7 +122,7 @@ gaps opens shut lines in the same run. The last modifier of the body, Parting li
 1. Edits run in their order. Ends that meet within weld_mm become one point.
 2. Lines turn into edge chains with few points. Facing chains get the same number.
 3. Points between the lines settle like a bent sheet. Folds work as hinges. Points on lines never move.
-4. Lines and sheet are made fair together. A line point stays where its photos fix it and may give way where they are vague, that is in depth. Points between lines only rise or sink a few mm. The bend of the sheet may be anything, but it changes slowly, and ten times slower along the lines than across them. So a crown stays and highlights run straight from end to end. fair sets the strength, 0 keeps all lines rigid. More is not better: compare with [gloss](gloss.md) before raising it.
+4. Large sheets and whole lines are solved together, then the net is set down on them. A line stays where its photos show it and gives way in depth. Where several lines meet, all of them meet in one point. fair 0 keeps all lines rigid.
 5. Subdivision rounds the result.
 
 Panels, nodes and layouts work as in [cage](cage.md). Runs of a line with corners are called Line_0, Line_1 and so on. folds accepts patterns. look gives each panel a material: paint, glass, gloss black, plastic, silver, lamp, red, mesh, chrome. Only the panel plan is laid out by hand. Say so when asked.

@@ -1,0 +1,84 @@
+"""Enlarged cut-outs of photos with rulers in photo pixels, so an agent can read off where an edge runs. On request with the drawing (red) and
+what the model made of it (green) on top: one look tells whether a line was drawn wrong or bent afterwards."""
+
+import re
+import cv2 as cv
+import numpy as np
+from fnmatch import fnmatchcase
+from quality import check, read, write
+
+
+def ruled(im, box, k, step=10):
+    x0, y0, x1, y1 = box
+    im = cv.resize(im[y0:y1, x0:x1], None, fx=k, fy=k, interpolation=cv.INTER_CUBIC)
+    lab = cv.cvtColor(im, cv.COLOR_BGR2LAB)
+    lab[..., 0] = cv.createCLAHE(2.0, (4, 4)).apply(lab[..., 0])  # edges in black plastic and in bright paint have to be seen alike
+    im = cv.cvtColor(lab, cv.COLOR_LAB2BGR)
+    for axis, (a, b) in enumerate(((x0, x1), (y0, y1))):
+        for v in range(-(-a // step) * step, b, step):
+            p, long = int((v - a) * k), v % (5 * step) == 0
+            q = ((p, 0), (p, im.shape[0] if long else 6)) if axis == 0 else ((0, p), (im.shape[1] if long else 6, p))
+            cv.line(im, *q, (0, 255, 255), 1)
+            if long:
+                cv.putText(im, str(v), (p + 2, 13) if axis == 0 else (2, p - 2), 0, 0.42, (0, 0, 255), 1, cv.LINE_AA)
+    return im
+
+
+def on_top(im, box, k, view, sets, names):
+    for lines, colour in sets:
+        for n, X in lines.items():
+            if n.startswith(("F_", "C_")) or not any(fnmatchcase(n, p) for p in names):
+                continue
+            q = (view.px(np.asarray(X, float)) - box[:2]) * k
+            if (q.max(0) < 0).any() or (q.min(0) > [im.shape[1], im.shape[0]]).any():
+                continue
+            cv.polylines(im, [np.round(q * 8).astype(np.int32)], False, colour, 1, cv.LINE_AA, 3)
+            if colour == sets[-1][1]:
+                i = q[np.argmin(np.linalg.norm(q - [im.shape[1] / 2, im.shape[0] / 2], axis=1))]
+                cv.putText(im, n, (int(i[0]) + 3, int(i[1]) - 3), 0, 0.4, (255, 60, 0), 1, cv.LINE_AA)
+    return im
+
+
+def polylines(file):
+    d = read(file)
+    d = d.get("lines", d)
+    return {n: np.asarray(v["points_mm"] if isinstance(v, dict) else v, float) for n, v in d.items()}
+
+
+def run(src, dst):
+    from stroke import View
+
+    spec = read(src)
+    check(set(spec) <= {"images", "cameras", "cuts", "drawn", "body", "lines", "folder"} and spec.get("cuts"), "zoom.json holds images, cuts and, to see lines, cameras, drawn, body, lines")
+    base, at = src.parent, src.parent
+    images = spec["images"]
+    if isinstance(images, str):
+        at = (base / images).resolve(strict=True).parent
+        images = read(base / images)
+        images = images.get("images", images)
+    cams = read(base / spec["cameras"]) if spec.get("cameras") else {}
+    cams = cams.get("cameras", cams)
+    sets = [(polylines(base / spec[k]), c) for k, c in (("drawn", (0, 0, 255)),) if spec.get(k)]
+    if spec.get("body"):
+        sets.append((polylines(base / spec["body"] / "used.json"), (0, 220, 0)))
+    check(not sets or cams, "zoom: lines can only be shown with cameras")
+    files = []
+    for i, c in enumerate(spec["cuts"]):
+        check(c.get("photo") in images and len(c.get("box", ())) == 4, "zoom: a cut needs photo and box [x0, y0, x1, y1] in photo pixels")
+        im = cv.imread(str((at / images[c["photo"]]).resolve(strict=True)))
+        h, w = im.shape[:2]
+        x0, y0, x1, y1 = [int(v) for v in c["box"]]
+        box = [max(0, x0), max(0, y0), min(w, x1), min(h, y1)]
+        check(box[2] - box[0] > 8 and box[3] - box[1] > 8, f"zoom: box of cut {i + 1} lies outside {c['photo']} ({w} x {h})")
+        k = float(c.get("scale", np.clip(1500 / max(box[2] - box[0], box[3] - box[1]), 1, 8)))
+        out = ruled(im, box, k, int(c.get("ruler", 10)))
+        if sets:
+            cam = cams[c["photo"]]
+            side = {"right": 1, "left": -1}.get(c.get("side"), 1 if cam["matrix_world"][1][3] > 0 else -1)
+            on_top(out, box, k, View(cam, side), sets, spec.get("lines", ["*"]))
+        name = f"{i + 1:02d}-{re.sub('[^A-Za-z0-9]+', '-', str(c.get('name', c['photo'])))}.jpg"
+        cv.imwrite(str(dst / name), out, [cv.IMWRITE_JPEG_QUALITY, 90])
+        files.append(name)
+    report = dict(status="PASS", scope="Pictures to look at. Red is what was drawn, green what the model made of it", issues=[], brief=dict(look_at=files))
+    write(dst / "report.json", report)
+    return report

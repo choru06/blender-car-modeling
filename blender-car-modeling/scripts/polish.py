@@ -217,6 +217,10 @@ def cures(spec, r, lines, middle, strong):
                     add("rows", f"{why}, {pair}", set=[(["rows", q], pair)])
         if not any(fnmatchcase(q, k) for k in spec.get("strips", [])):
             add("strip", why, add=dict(strips=[q]))
+    for n, form in (spec.get("forms") or {}).items():
+        now = float(form.get("stiff", 0.1))
+        add("calmer form", f"{n}: one sheet, calmer", set=[(["forms", n, "stiff"], round(now * (1 + strong), 4))])
+        add("form follows more", f"{n}: one sheet, closer to lines and light", set=[(["forms", n, "stiff"], round(now / (1 + strong), 4))])
     if strong > 0.6:
         add("fair", "whole body calmer", times=[(["fair"], 1.6)])
         add("fair", "whole body closer to its lines", times=[(["fair"], 0.6)])

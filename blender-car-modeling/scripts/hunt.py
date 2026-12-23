@@ -35,7 +35,7 @@ CHECKLIST = {
 
 
 def answered(have, names, issues, severity="REVIEW"):
-    """have: {"shoulder": ["Shoulder"], "hood_ribs": "none, looked at V02 V04 V10"}"""
+    """have: {"shoulder": ["Shoulder"], "hood_ribs": "none, looked at P2 P4 P10"}"""
     check(isinstance(have, dict) and not set(have) - set(CHECKLIST), "found uses: " + ", ".join(CHECKLIST))
     gaps = []
     for k, text in CHECKLIST.items():

@@ -62,7 +62,7 @@ class Paint:
         self.eye = eye
         self.co = None
 
-    def fit(self, X, N, seed=1):
+    def fit(self, X, N):
         d = X[self.at] - self.eye
         d /= np.linalg.norm(d, axis=1)[:, None]
         n = N[self.at]
@@ -147,6 +147,8 @@ def solve(P, start, quads, folds, on, middle, W, paint_at, views, alpha=0.2, tru
     I, J, V, col = [], [], [], 0
     flip = np.array([1.0, -1.0, 1.0])
     for v, t in zip(right, twin):
+        if v in (knobs or {}).get("still", ()):  # its place is settled
+            continue
         way = np.eye(3)[[0, 2]] if v in middle or t == v else np.eye(3) if v in W else N0[v][None]
         for w in way:
             for x, d in {v: w, t: w * flip}.items():
@@ -287,6 +289,13 @@ class Sheet:
         use = self.paint_at(X, self.q, self.parent)
         use[self.creased] = False
         return X, [p for p in (Paint(n, im, c, size, X, self.q, use) for n, im, c, size in views) if len(p.at) > 400]
+
+    def face_of(self):
+        """The square of the cage each fine point belongs to"""
+        of = np.zeros(self.S.shape[0], int)
+        for i in range(4):
+            of[self.q[:, i]] = self.parent
+        return of
 
     def score(self, V, views):
         """How well light on this shape explains each photo: likeness, and the typical error in grey levels"""
@@ -445,7 +454,20 @@ def refine(sheet, views, held, strength=1.0, trust=4.0, seconds=90.0, hints=None
     if known is not None:  # a trial of the polish loop: the search was done before, only the sheet is solved again
         lines = Lines(sheet)
         by = lines.shift({k: a for k, a in known.items() if k in lines.lines})
+        mould = sheet.mold(P + by, W) if getattr(sheet, "mold", None) else None
+        if mould:  # the big sheets first, then everything small between them
+            Q, held_ = mould.fit().place()
+            V0 = fairing.lay(Q, start + by, quads, folds, held_, mould.onto)
+            for _ in range(2):
+                X0, seen = sheet.look_at(V0, views)
+                Q, held_ = mould.fit(seen, X0, sheet.face_of(), net.normals(X0, sheet.q), trust=sheet.form_trust).place()
+                V0 = fairing.lay(Q, V0, quads, folds, held_, mould.onto)
+            by = Q - P
+            sheet.knobs["still"], start = held_, V0 - by
         V, X, info = solve(P + by, start + by, quads, folds, on, middle, W, sheet.paint_at, views, alpha=20.0 * strength, trust=trust, keep=15.0, along=sheet.along, rounds=9, knobs=sheet.knobs)
+        if mould:
+            V = fairing.lay(P + by, V, quads, folds, held_, mould.onto)
+            X = fairing.skin(V, quads, folds)
         sheet.by, proof = by, {}
         if prove and held:  # photos that took no part, asked once at the very end
             plain = fairing.solve(P, start, quads, folds, on, middle, W, 2.0 * strength, along=sheet.along, knobs=sheet.knobs)[0]

@@ -1,0 +1,43 @@
+# Sheets
+
+The skin of a car is a few large, calm sheets that cross in the drawn edges. `live` makes them by itself:
+
+1. Panels with no crease between them are one sheet, across door gaps too. Sheets that meet in a fold stay apart.
+2. Each sheet is one stiff function with few numbers. Around the corners of the car it gets more of them, along the flank few.
+3. All sheets and all lines are solved together. A line stays where the photos show it (photo_mm) and gives way in depth (depth_mm), as a whole and calmly.
+4. The sheets hold on to the entire line, not only to the points of the net.
+5. With paint, the light in the photos bends the sheets as well.
+6. A sheet too stiff for its lines gets more numbers. If that does not help it gets them taken away again, because then the lines contradict each other and more numbers would only make waves.
+7. The net is set down on the result: points between lines on their sheet, points of an edge where two sheets cross.
+
+Usually nothing has to be set. When something is wrong:
+
+~~~json
+"surface": {"sheets": {
+   "Flank": ["Wing2", "DoorF2", "DoorR2", "Quarter3"],
+   "Rear corner": {"panels": ["Side3", "Tail1"], "over": "belt", "step_mm": [450, 350], "light": 0.15}},
+  "photo_mm": 0.4, "camera_mm": 1.5, "depth_mm": 7, "step_mm": [700, 350], "stiff": 0.05, "light": 0.5},
+"even_mm": 60, "level": 2
+~~~
+
+| Field | Meaning |
+| --- | --- |
+| sheets | Name the panels that are one surface, when `live` put them together wrongly. The names are free |
+| over | What a sheet is a height over: side, top, flat, or belt, a ring around the car for sheets that turn a corner |
+| step_mm | Distance of its numbers, along and up. Smaller only for small, strongly curved parts |
+| light | How much photos may bend it, 0 to 1. Low for small sheets: they mirror their neighbours |
+| photo_mm | How firmly lines stay in the photos |
+| camera_mm | How far the cameras may disagree about depth |
+| depth_mm | How far a line may move in depth |
+| stiff, steady | Calm of all sheets, and how evenly the section changes along the car |
+| finer | Rounds of step 6, 0 to switch off |
+
+"surface": false or forms go back to the older solver.
+
+## Read the report
+
+- lines_against_sheets: across_mm is how far a line had to leave its place in the photos. Above 5 mm, look with `zoom`. Usual causes: one sheet holds two surfaces, a crease is not in folds, a line has the wrong depth in one stretch.
+- sheets: numbers, miss_mm (distance to its lines) and lines_moved_mm (mostly depth).
+- A bump in a corner where three sheets meet: one of the lines there ends at the wrong place, or a crease runs on although the photo shows it fading out. Take it out of folds or give fade_mm.
+- A wave along the flank with more than about 80 numbers: something drawn on it is a reflection.
+- Judge with held out photos. A setting that lowers their error is right, one that only looks calmer may have ironed out the design.

@@ -31,6 +31,11 @@ Use a new output directory each time except for iterate, which manages numbered 
 | hunt hunt.json seen | [Character lines](lines.md). Numbers strong edges no drawn line explains and keeps the checklist of line types. |
 | trace trace.json traced | Solve all cameras and lines together from rough clicks. Runs meet in corners whose rounding is read from the photos. |
 | wire wire.json more | [Fast lines](wire.md). Two to four clicks in one photo give a whole line on the body. Proposes edges nobody drew yet. |
+| zoom zoom.json cuts | [Enlargements](strokes.md) with rulers in photo pixels, on request with the drawing in red and the built line in green. |
+| stroke strokes.json drawn | [Lines from typed pixels](strokes.md) in two or more photos, no matching points. Gives each line as a calm rule and says how sure its depth is. |
+| critique critique.json seen | [The loop](loop.md). Model against every photo: outline, sheets, lines, edges nobody drew, parts. Names the stage, the worst places and whether the last change helped. |
+| parts parts.json car | [Parts](parts.md): wheels, lamps, grille, mirrors, handles, interior as real geometry on the body. |
+| asset asset.json out | [Hand over](asset.md): doors, bonnet and gate on hinges, UVs, several densities, glb, fbx, usd. |
 | gloss gloss.json light | [Reflections](gloss.md). Compares how light runs over the paint in the photos and over the model, panel by panel. |
 | live live.json body | [CAD for agents](live.md). Body bound to its lines, changed by commands, answered with numbers and views.jpg. No approval needed. |
 | polish live.json round1 --minutes 40 [--tries tries.json] | [Round after round](polish.md). Judges the body, tries cures for the worst places side by side, keeps what helps. Go on from round1/best.json until finished is true. |

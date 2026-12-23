@@ -1,0 +1,303 @@
+"""Runs in Blender. car.blend, ask.json, folder"""
+
+import json
+import re
+import sys
+from fnmatch import fnmatchcase
+from pathlib import Path
+import bpy
+import bmesh
+import numpy as np
+from mathutils import Matrix, Vector
+
+src, ask, out = sys.argv[sys.argv.index("--") + 1 :][:3]
+out = Path(out)
+ask = json.loads(Path(ask).read_text(encoding="utf8"))
+bpy.ops.wm.open_mainfile(filepath=src)
+scene = bpy.context.scene
+body = bpy.data.objects["Body"]
+panels = json.loads(body.data.get("panels", "[]"))
+
+
+def like(n, pats):
+    return any(fnmatchcase(n.lower(), p.lower()) for p in (pats if isinstance(pats, list) else [pats])) if pats else False
+
+
+def at_level(k):
+    for ob in [body, *parts]:
+        for m in ob.modifiers:
+            if m.type == "SUBSURF":
+                m.levels = min(k, m.render_levels) if ob is not body else k
+            elif m.type == "BEVEL" and ob is not body:
+                m.show_viewport = k > 0
+    cut = body.modifiers.get("Parting lines")
+    if cut:
+        cut.show_viewport = True
+    bpy.context.view_layer.update()
+
+
+def frozen(ob):
+    ev = ob.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    me = bpy.data.meshes.new_from_object(ev, preserve_all_data_layers=True, depsgraph=bpy.context.evaluated_depsgraph_get())
+    me.transform(ob.matrix_world)
+    return me
+
+
+def only(me, keep):
+    b = bmesh.new()
+    b.from_mesh(me)
+    b.faces.ensure_lookup_table()
+    bmesh.ops.delete(b, geom=[f for f in b.faces if not keep[f.index]], context="FACES")
+    used = {f.material_index for f in b.faces}
+    b.to_mesh(me)
+    b.free()
+    return used
+
+
+def thin(me):
+    """Only the materials that are used, and nothing that helped to build it"""
+    if not len(me.polygons):
+        return
+    ix = np.empty(len(me.polygons), "i")
+    me.polygons.foreach_get("material_index", ix)
+    ix = np.clip(ix, 0, max(0, len(me.materials) - 1))
+    used = sorted(set(ix.tolist()))
+    mats = [me.materials[i] for i in used] if len(me.materials) else []
+    me.materials.clear()
+    for m in mats:
+        me.materials.append(m)
+    me.polygons.foreach_set("material_index", [used.index(i) for i in ix.tolist()])
+    for a in [a.name for a in me.attributes if not a.is_internal and not a.is_required and a.name not in ("sharp_face", "sharp_edge", "material_index", "UVMap", "custom_normal")]:
+        if a in me.attributes:
+            me.attributes.remove(me.attributes[a])
+
+
+parts = [o for o in scene.objects if o.type == "MESH" and o is not body and not o.hide_render]
+groups, wheels = ask["groups"], ask["wheels"]
+
+
+def home(name, y):
+    for n, g in groups.items():
+        if like(name, g.get("parts") if isinstance(g.get("parts"), list) else (g.get("parts") or "").split("|") if g.get("parts") else None):
+            return (n, ("left" if y > 0 else "right") if g.get("sides") else "")
+    for n, p in wheels.items():
+        if like(name, p):
+            return (n, "left" if y > 0 else "right")
+    return ("Body", "")
+
+
+def build(level):
+    """{(group, side): [(mesh, name)]}"""
+    at_level(level)
+    bags = {}
+    me = frozen(body)
+    at = me.attributes.get("panel")
+    own = np.zeros(len(me.polygons), "i")
+    if at:
+        at.data.foreach_get("value", own)
+    own = np.array([panels[i] if 0 <= i < len(panels) else "" for i in own], object)
+    y = np.array([p.center.y for p in me.polygons])
+    kind = np.empty(len(me.polygons), object)
+    for i, n in enumerate(own):
+        kind[i] = ("Body", "")
+        for g, spec in groups.items():
+            if spec.get("only") and (y[i] > 0) == (spec["only"] == "left"):
+                continue
+            if any(fnmatchcase(n, p) for p in str(spec.get("panels", "")).split()):
+                kind[i] = (g, ("left" if y[i] > 0 else "right") if spec.get("sides") else "")
+                break
+    glass = {i for i, m in enumerate(me.materials) if m and re.search("glass|privacy|lamp|red", m.name)}
+    mat = np.empty(len(me.polygons), "i")
+    me.polygons.foreach_get("material_index", mat)
+    for k in sorted(set(kind)):
+        for clear in (False, True):  # panes are parts of their own, so they can go down or break
+            keep = np.array([q == k for q in kind]) & (np.isin(mat, list(glass)) == clear)
+            if keep.any():
+                m = me.copy()
+                only(m, keep)
+                bags.setdefault(k, []).append((m, "panes" if clear else "skin"))
+    for ob in parts:
+        m = frozen(ob)
+        if not len(m.polygons):
+            continue
+        y = np.array([p.center.y for p in m.polygons])
+        for side in (y > 0, y <= 0):
+            if not side.any():
+                continue
+            k = home(ob.name, y[side].mean())
+            if k[1] == "" and side.sum() < len(side):
+                bags.setdefault(k, []).append((m, ob.name))
+                break
+            c = m.copy()
+            only(c, side)
+            bags.setdefault(k, []).append((c, ob.name))
+    return bags
+
+
+def box(meshes):
+    return np.vstack([np.array([v.co for v in m.vertices]) for m, _ in meshes if len(m.vertices)])
+
+
+def pivot(P, how, side):
+    if isinstance(how, list):
+        return np.array(how, float) / 1000 * [1, -1 if side == "right" else 1, 1]
+    lo, hi = P.min(0), P.max(0)
+    mid = (lo + hi) / 2
+    if how == "front":
+        q = P[P[:, 0] < lo[0] + 0.04]
+        return np.array([lo[0], np.median(q[:, 1]), mid[2]])
+    if how == "rear":
+        return np.array([hi[0], 0 if not side else mid[1], np.median(P[P[:, 0] > hi[0] - 0.04][:, 2])])
+    if how == "top":
+        q = P[P[:, 2] > hi[2] - 0.03]
+        return np.array([q[:, 0].min(), 0 if not side else mid[1], hi[2]])
+    if how == "bottom":
+        return np.array([mid[0], mid[1], lo[2]])
+    if how == "centre":
+        return mid
+    return np.zeros(3)
+
+
+def tidy_name(*w):
+    return "_".join(re.sub(r"[^A-Za-z0-9]+", "_", x).strip("_") for x in w if x)
+
+
+# the size of the data sheet. Wheels move along but stay round
+at_level(1)
+P0 = box([(frozen(body), "")])
+stretch, stretched = np.ones(3), {}
+for i, k in enumerate(("length", "width", "height")):
+    if ask["true_mm"].get(k):
+        was = float(np.ptp(P0[:, i]) if k != "height" else P0[:, 2].max()) * 1000
+        stretch[i] = ask["true_mm"][k] / was
+        stretched[k] = dict(was_mm=round(was), true_mm=ask["true_mm"][k], by=round(float(stretch[i]), 4))
+zero = np.array([(P0[:, 0].min() + P0[:, 0].max()) / 2, 0, 0])
+
+
+def sized(me):
+    if stretched and len(me.vertices):
+        P = np.array([v.co for v in me.vertices])
+        me.vertices.foreach_set("co", (zero + (P - zero) * stretch).ravel())
+        me.update()
+
+
+made, pivots, densities, spots = [], {}, {}, {}
+home_scene = {}
+for n, level in enumerate(ask["levels"]):
+    bags = build(level)
+    for k, meshes in bags.items():
+        centre = box(meshes) if k[0] in wheels and stretched else None
+        for m, _ in meshes:
+            if centre is None:
+                sized(m)
+            else:  # all pieces of one wheel move by the same way
+                c = (centre.min(0) + centre.max(0)) / 2
+                m.transform(Matrix.Translation(Vector((c - zero) * (stretch - 1) * [1, 1, 0])))
+    col = bpy.data.collections.new(f"{ask['name']}_LOD{n}")
+    scene.collection.children.link(col)
+    root = bpy.data.objects.new(f"{ask['name']}_LOD{n}", None)
+    col.objects.link(root)
+    count = 0
+    for k, meshes in sorted(bags.items()):
+        if k not in spots:
+            how = groups.get(k[0], {}).get("hinge", "centre" if k[0] in wheels else "none")
+            spots[k] = pivot(box(meshes), how, k[1])
+            if how != "none":
+                pivots[tidy_name(*k)] = [round(float(x) * 1000, 1) for x in spots[k]]
+        at = spots[k]
+        node = root
+        if k[0] != "Body":
+            node = bpy.data.objects.new(tidy_name(*k) + (f"_LOD{n}" if n else ""), None)
+            node.empty_display_size = 0.1
+            node.location, node.parent = at, root
+            col.objects.link(node)
+        by = {}
+        for m, name in meshes:  # one object for each material, so nothing of another colour hangs on to it
+            thin(m)
+            for i, mat in enumerate(m.materials):
+                ix = np.empty(len(m.polygons), "i")
+                m.polygons.foreach_get("material_index", ix)
+                c = m
+                if len(m.materials) > 1:
+                    c = m.copy()
+                    only(c, ix == i)
+                    thin(c)
+                if len(c.polygons):
+                    by.setdefault(mat.name if mat else "none", []).append(c)
+        for mat, ms in sorted(by.items()):
+            b = bmesh.new()
+            for m in ms:
+                m.polygons.foreach_set("material_index", [0] * len(m.polygons))
+                b.from_mesh(m)
+            bmesh.ops.dissolve_degenerate(b, dist=1e-6, edges=b.edges)
+            loose = [v for v in b.verts if not v.link_faces]
+            bmesh.ops.delete(b, geom=loose, context="VERTS")
+            me = bpy.data.meshes.new(tidy_name(*k, mat) + (f"_LOD{n}" if n else ""))
+            b.to_mesh(me)
+            over = sum(len(e.link_faces) > 2 for e in b.edges)
+            bad = sum(f.calc_area() < 1e-10 for f in b.faces)
+            b.free()
+            me.transform(Matrix.Translation(-Vector(at)))
+            me.materials.append(bpy.data.materials.get(mat))
+            ob = bpy.data.objects.new(me.name, me)
+            ob.parent = node
+            col.objects.link(ob)
+            quads = sum(len(p.vertices) == 4 for p in me.polygons)
+            tri = sum(len(p.vertices) - 2 for p in me.polygons)
+            count += tri
+            if n == 0:
+                made.append(dict(name=ob.name, material=mat, faces=len(me.polygons), quads=quads, triangles=tri, bad_faces=bad, edges_over_two=over, unwrapped=False))
+            ob["lod"] = n
+    densities[f"LOD{n}"] = dict(triangles=count, subdivision=level)
+    home_scene[n] = (col, root)
+
+size = np.ptp(np.vstack([box(v) for v in build(ask["levels"][-1]).values()]), axis=0) * stretch
+# what built the car is not part of what is handed over
+keep = {o for c, _ in home_scene.values() for o in c.objects}
+for o in [o for o in bpy.data.objects if o not in keep]:
+    bpy.data.objects.remove(o, do_unlink=True)
+for c in [c for c in bpy.data.collections if c not in {c for c, _ in home_scene.values()}]:
+    bpy.data.collections.remove(c)
+if ask["unwrap"]:
+    for ob in [o for o in keep if o.type == "MESH"]:
+        for o in bpy.context.selected_objects:
+            o.select_set(False)
+        bpy.context.view_layer.objects.active = ob
+        ob.select_set(True)
+        bpy.ops.object.mode_set(mode="EDIT")
+        bpy.ops.mesh.select_all(action="SELECT")
+        bpy.ops.uv.smart_project(angle_limit=1.15, island_margin=0.004, area_weight=0.6)
+        bpy.ops.object.mode_set(mode="OBJECT")
+        ob.select_set(False)
+names = {o.name: o for o in keep if o.type == "MESH"}
+for r in made:
+    r["unwrapped"] = bool(len(names[r["name"]].data.uv_layers))
+for n, (c, _) in home_scene.items():
+    lay = bpy.context.view_layer.layer_collection.children.get(c.name)
+    if lay:
+        lay.exclude = n > 0
+bpy.data.orphans_purge(do_recursive=True)
+bpy.ops.wm.save_as_mainfile(filepath=str(out / f"{ask['name']}.blend"), compress=True)
+files, not_written = [f"{ask['name']}.blend"], {}
+for n, (c, root) in home_scene.items():
+    for m, (d, _) in home_scene.items():
+        lay = bpy.context.view_layer.layer_collection.children.get(d.name)
+        lay.exclude = m != n
+    bpy.context.view_layer.update()
+    for o in bpy.context.view_layer.objects:
+        o.select_set(True)
+    for f in ask["formats"]:
+        file = out / f"{ask['name']}_LOD{n}.{f}"
+        try:
+            if f == "glb":
+                bpy.ops.export_scene.gltf(filepath=str(file), export_format="GLB", use_selection=True, export_apply=False, export_yup=True)
+            elif f == "fbx":
+                bpy.ops.export_scene.fbx(filepath=str(file), use_selection=True, object_types={"EMPTY", "MESH"}, mesh_smooth_type="FACE", axis_forward="-Z", axis_up="Y", apply_unit_scale=True, use_custom_props=False)
+            else:
+                file = file.with_suffix(".usdc")
+                bpy.ops.wm.usd_export(filepath=str(file), selected_objects_only=True)
+            files.append(file.name)
+        except Exception as e:
+            not_written[file.name] = str(e)[:200]
+json.dump(dict(stretched=stretched, objects=made, pivots=pivots, densities=densities, files=files, not_written=not_written, empty_groups=[g for g in [*groups, *wheels] if not any(k[0] == g for k in spots)], size_mm=[round(float(x) * 1000) for x in size]), open(out / "made.json", "w", encoding="utf8"))
+print("ASSET", len(made), "objects")

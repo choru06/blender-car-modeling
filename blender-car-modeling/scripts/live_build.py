@@ -220,6 +220,10 @@ def dress(me, owner, look):
     for n in names:
         me.materials.append(paint_of(n))
     me.polygons.foreach_set("material_index", [names.index(m) for m in used])
+    own = [str(o).split("~")[0].split(".")[0] for o in owner]  # every face remembers its panel, so doors and bumpers can be taken apart later
+    panels = sorted(set(own))
+    me.attributes.new("panel", "INT", "FACE").data.foreach_set("value", [panels.index(o) for o in own])
+    me["panels"] = json.dumps(panels)
 
 
 def body(plan, lines, mm, level, name="Body"):

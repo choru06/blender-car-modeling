@@ -10,16 +10,19 @@ A Codex skill and local Blender tools for reconstructing car proportions from ph
 
 ## 작업 순서
 
-버전 2.20은 입력에 따라 두 경로를 제공한다. [사진](blender-car-modeling/references/first-pass.md)은 바퀴 후보와 공통 기준점으로 전체 비율부터 확인한다. [정투상 도면](blender-car-modeling/references/ortho.md)은 키프리스 등에서 받은 PDF나 이미지의 기준점으로 축척과 위치를 계산한다. [모서리 및 사진 검증](blender-car-modeling/references/corner-review.md)은 형상 수정과 측정점 변경을 따로 평가한다.
+버전 2.21은 큰 것부터 작은 것으로 내려가는 한 가지 길을 따른다. 단계마다 [`critique`](blender-car-modeling/references/loop.md)가 모델을 모든 사진의 같은 시점에 다시 겹쳐 보고, 가장 틀린 곳과 지금 해야 할 단계를 알려 준다. 앞 단계가 맞지 않으면 다음 단계로 넘어가지 않는다.
 
-1. **사진 정합** — 휠베이스, 윤거, 림, 타이어와 독립 기준점으로 사진마다 카메라를 추정한다. 크롭, 왜곡, 트림과 조향 상태를 점검한다.
-2. **차 읽기와 전체 선 초안** — 선을 따기 전에 비율, 덩어리, 선의 역할과 서열을 [디자인 기준](blender-car-modeling/references/design.md)으로 적는다. 선끼리 깊이가 어긋난 곳도 여기서 찾는다. 보닛, 도어, 유리, 램프 조립 경계, 흡기구의 입구와 안쪽 턱을 구분한다. 반사띠를 실제 능선으로 오인하지 않도록 여러 시점과 단면을 대조한다.
-   선은 [캐릭터라인 규칙](blender-car-modeling/references/lines.md)을 따른다. 직선이나 완만한 곡선에서 시작하고 좌우 대칭으로 만들며, `hunt`로 사진에 보이지만 아직 따지 않은 경계를 찾고 `snap`으로 실제 경계에 붙인다. 물결치거나 뜯긴 선은 통과하지 못한다. 자료가 부족하면 `gather`가 다음에 찾을 각도와 검색어를 알려 주고, `frames`가 시승기나 워크어라운드 영상에서 쓸 만한 장면을 골라낸다. [자료 찾기](blender-car-modeling/references/gather.md)
-3. **사용자 검토** — 로컬 HTML에서 선을 돌려 보고 사진에 투영한다. 선을 선택하면 이름과 3D 좌표로 수정 의견을 남길 수 있다. 사진으로 확인할 수 없는 부분은 [추정 목록](blender-car-modeling/references/estimate.md)으로 공개한다. `live` 차체는 선이 계속 열려 있어 승인이 필요 없다. 패널을 실제로 나누려고 형태를 고정할 때만 같은 버전에 대한 명시적인 승인을 받는다.
-4. **선을 고치면 따라오는 차체** — [`trace`](blender-car-modeling/references/trace.md)가 모든 사진의 화각·구도와 선을 한꺼번에 맞춘다. 재질과 색이 바뀌는 곳, 조금이라도 각이 진 곳은 전부 선이고, 둥근 ㄱ자는 모서리마다 라운딩을 따로 잰다. [`live`](blender-car-modeling/references/live.md)가 그 선으로 차체를 만들고 선에 묶어 둔다. `live`는 AI 에이전트용 캐드다. 에이전트가 선 잇기, 옮기기, 자르기를 명령으로 내리면 숫자와 여섯 방향 그림이 돌아온다. 떠 있는 선 끝은 전부 찾아서 알려 준다. 폴리곤은 건드리지 않고, 사람이 핸들을 만질 일도 없으며, 면을 만들기 전에 승인을 기다리지 않는다.
-   캐릭터라인마다 반경(mm)과 세기를 따로 정하고, 파팅라인은 면을 만들 때 노드로 함께 벌어진다. [`gloss`](blender-car-modeling/references/gloss.md)는 사진 속 도장 반사와 모델의 반사를 패널별로 비교해 굴곡이 다른 곳을 짚는다. `live`의 paint는 그 반사로 면을 실제로 맞추고, 맞추는 데 쓰지 않은 사진으로 결과를 검증한다. [`polish`](blender-car-modeling/references/polish.md)는 물결과 선을 채점하고 처방을 시험해 좋아진 것만 남기는 일을 완성 기준에 닿을 때까지 반복한다.
-   나머지 세부 선은 [`wire`](blender-car-modeling/references/wire.md)로 딴다. 사진 한 장에 두 번에서 네 번만 찍으면 경계를 따라가고, 깊이는 지금 차체에서 얻어 다른 사진으로 바로잡는다. 아직 따지 않은 선도 사진들에서 찾아 후보로 올린다.
-5. **차체와 패널** — [`cage`](blender-car-modeling/references/cage.md)가 승인된 선을 실제 엣지로 이어 폴리곤 케이지를 만들고 섭디비전을 얹는다. 능선이 없는 단순한 형태는 [`shell`](blender-car-modeling/references/shell.md)로도 만든다. 작은 흠집은 번호를 붙인 확대 사진으로 보여 준다. 통짜 차체의 기본 제어망과 Catmull–Clark 결과를 비교한다. 중간 단면과 노말을 검증한 뒤 마지막에 패널을 분리하고, 유리·램프·지붕 몰딩을 [끼워 넣는다](blender-car-modeling/references/dress.md).
+1. **자료와 차 읽기** — 여러 각도의 사진과 제원을 모으고, 비율·덩어리·선의 역할을 [디자인 기준](blender-car-modeling/references/design.md)으로 먼저 읽는다. [`gather`](blender-car-modeling/references/gather.md)가 빠진 각도를 알려 주고 `frames`가 영상에서 쓸 장면을 고른다.
+2. **화각과 구도** — [`trace`](blender-car-modeling/references/trace.md)가 모든 사진의 카메라와 첫 선을 함께 푼다. 이 카메라는 선을 딸 때만이 아니라 면, 부품, 재질을 만질 때도 계속 기준이 된다.
+3. **초안** — 큰 선 몇 개로 차 전체를 먼저 세운다. 카메라가 풀린 뒤 15분 안에 거칠어도 전체 모습을 보는 것이 목표다.
+4. **큰 덩어리** — 외곽선과 큰 면부터 맞춘다. 차체는 크고 차분한 [면 몇 장](blender-car-modeling/references/sheets.md)이 선에서 만나는 구조다.
+5. **선** — 눈금이 있는 확대 사진에서 읽은 점으로 [선을 딴다](blender-car-modeling/references/strokes.md). 선은 직선, 완만한 곡선, 둥근 모서리라는 규칙으로만 저장되므로 손떨림이 남지 않는다. 사진에는 있는데 아무도 따지 않은 선은 누락 장부가 찾아낸다. 반사는 시점마다 움직이므로 걸러진다.
+6. **부품** — 램프 속, 휠, 미러, 그릴, 손잡이, 실내를 실제 형상으로 [붙인다](blender-car-modeling/references/parts.md).
+7. **납품** — [`asset`](blender-car-modeling/references/asset.md)이 문, 보닛, 트렁크를 경첩에 달린 별도 물체로 나누고 바퀴 축, UV, 단계별 밀도를 만들어 glb, fbx, usd로 내보낸다.
+
+파팅라인은 실제로 벌어진 틈이고 캐릭터라인은 실제 면으로 깎은 베벨이다. 텍스처로 흉내 내지 않는다. 재질이 다르면 메쉬도 다르다. 폴리곤과 섭디비전으로 만들며 스컬핑은 쓰지 않는다.
+
+정투상 도면은 [`ortho`](blender-car-modeling/references/ortho.md)에서 시작한다. 승인된 선으로 고정한 차체에서 패널을 자르는 예전 방식은 [별도 문서](blender-car-modeling/references/frozen.md)에 있다.
 
 ## 설치
 

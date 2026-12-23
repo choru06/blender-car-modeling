@@ -172,7 +172,7 @@ def meeting(p, X, paths):
 
 
 def numbered(clicks, edges):
-    """Clicks may also be numbers from the hunt pictures: "V02": ["#4", "#11 0.2-0.8"]. The range takes a part."""
+    """Clicks may also be numbers from the hunt pictures: "P2": ["#4", "#11 0.2-0.8"]. The range takes a part."""
     out = {}
     for key, pts in clicks.items():
         made = []

@@ -285,7 +285,7 @@ def job(a, folder):
         from shell import run
 
         return run(src, folder, a.blend, background, a.trial)
-    if tool in ("frames", "gather", "snap", "hunt", "wire", "gloss"):
+    if tool in ("frames", "gather", "snap", "hunt", "wire", "stroke", "zoom", "gloss"):
         if any((a.blend, a.trial, a.registration, a.request, a.controls)):
             raise ValueError(tool + " takes one JSON and a fresh output folder")
         from importlib import import_module
@@ -301,6 +301,24 @@ def job(a, folder):
         if any((a.blend, a.trial, a.registration, a.request, a.controls)):
             raise ValueError("live takes one JSON and a fresh output folder")
         from live import run
+
+        return run(src, folder, background)
+    if tool == "parts":
+        if any((a.blend, a.trial, a.registration, a.request, a.controls)):
+            raise ValueError("parts takes one JSON and a fresh output folder")
+        from parts import run
+
+        return run(src, folder, background)
+    if tool == "asset":
+        if any((a.blend, a.trial, a.registration, a.request, a.controls)):
+            raise ValueError("asset takes one JSON and a fresh output folder")
+        from asset import run
+
+        return run(src, folder, background)
+    if tool == "critique":
+        if any((a.blend, a.trial, a.registration, a.request, a.controls)):
+            raise ValueError("critique takes one JSON and a fresh output folder")
+        from critique import run
 
         return run(src, folder, background)
     if tool == "polish":
@@ -470,6 +488,11 @@ def main():
             "gloss",
             "live",
             "polish",
+            "critique",
+            "asset",
+            "stroke",
+            "zoom",
+            "parts",
             "hunt",
             "confirm",
             "photos",

@@ -509,6 +509,8 @@ def solve(P, start, quads, folds, on, middle, W, alpha=60.0, rounds=5, along=Non
     # A point inside a sheet only rises or sinks, so nothing can slide or fold. A point on a line moves as its photos allow.
     I, J, B, col = [], [], [], 0
     for v in range(n):
+        if v in knobs.get("still", ()):
+            continue
         way = np.eye(3)[[0, 2]] if v in middle else np.eye(3) if v in W else N[v][None]
         for w in way:
             I += [3 * v, 3 * v + 1, 3 * v + 2]
@@ -546,6 +548,51 @@ def solve(P, start, quads, folds, on, middle, W, alpha=60.0, rounds=5, along=Non
         for v, w in W.items():  # nothing leaves what its photos allow, however much calmer it would be
             firm[v] *= 1 + max(0.0, np.sqrt(d[v] @ w @ d[v]) / 1.5 - 1) ** 2
     return V, np.asarray(own @ V), dict(fine=count, sheet_points=len(owner))
+
+
+def finished(n, quads, folds, levels=2):
+    """The finished skin at the points of the cage, as a matrix"""
+    S, q, at, count = None, quads, dict(folds[0]), n
+    for _ in range(levels):
+        M, q, at, *_e = subdivide(q, count, at)
+        S, count = M if S is None else M @ S, M.shape[0]
+    return S[:n].tocsr()
+
+
+def skin(V, quads, folds):
+    return np.asarray(finished(len(V), quads, folds) @ V)
+
+
+def lay(T, V, quads, folds, held, onto, given=(), rounds=3):
+    """Control points so that the whole finished skin lies on the sheet, not only the corners of the squares.
+
+    T: where the corners belong. onto: fine points, parent square -> where they belong and the way across"""
+    n, h = len(V), np.array(sorted(held))
+    S, q, at, count, parent = None, quads, dict(folds[0]), n, np.arange(len(quads))
+    for _ in range(2):
+        M, q, at, *_e = subdivide(q, count, at)
+        S, count, parent = M if S is None else M @ S, M.shape[0], np.repeat(parent, 4)
+    S = S.tocsr()
+    rest = np.setdiff1d(np.arange(n), h)
+    V = V.copy()
+    own = S[:n]
+    V[h] = splu(own[h][:, h].tocsc()).solve(np.asarray(T[h] - own[h][:, rest] @ V[rest]))
+    of = np.zeros(count, int)
+    for i in range(4):
+        of[q[:, i]] = parent
+    fine = np.arange(n, count)
+    A3 = kron(own[h][:, h], identity(3), "csr")
+    firm = diags(np.repeat(np.where(np.isin(h, list(given)), 400.0, 0.5), 3))  # rims another part has settled are not touched
+    for _ in range(rounds):
+        X = np.asarray(S @ V)
+        Y, N = onto(X[fine], of[fine])
+        ok = ~np.isnan(Y[:, 0])
+        i, N, r = fine[ok], N[ok], ((Y - X[fine])[ok] * N[ok]).sum(1)
+        D = across(N) @ kron(S[i][:, h], identity(3), "csr")
+        K = D.T @ D + A3.T @ firm @ A3 + identity(3 * len(h)) * 1e-6
+        b = D.T @ r + A3.T @ (firm @ (T[h] - X[h]).ravel())
+        V[h] += splu(K.tocsc()).solve(b).reshape(-1, 3)
+    return V
 
 
 def settle(P, V, quads, folds, lines, middle, rounds=6):

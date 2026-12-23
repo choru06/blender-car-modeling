@@ -145,6 +145,42 @@ with np.load(work / "cap/skin.npz") as z:
     P = z["points"]
 ring = P[(np.abs(np.hypot(P[:, 0] + 50, P[:, 2] - 620) - 80) < 6) & (P[:, 1] > 0)]
 need(len(ring) > 30, "the cap keeps its round edge", len(ring))
+# One calm function per side: the net is set down on it, and rims of other materials still meet it.
+r = car("formed", dict(spec, forms=dict(Side=dict(over="side", panels=["Door"], stiff=0.05), Roof=dict(over="top", panels=["Top"]), Pane=dict(over="flat", panels=["Glass"]))), (0, 2))
+need(r["brief"]["skin_to_line_mm"] < 6, "skin follows the lines on a form", r["brief"])
+need("forms" in car("no form", dict(spec, forms=dict(Side=dict(panels=["Door"]))), (1,))["reason"], "a form says over what it lies")
+# Parts are bolted on: real geometry, a mesh each, an opening where a handle is let in.
+ring = lambda x, z, a, b: [[x + a * np.cos(k), 850.0, z + b * np.sin(k)] for k in np.linspace(0, 2 * np.pi, 40, endpoint=False)]
+parts = [dict(type="wheel", name="Wheel", centre_mm=[-500, 760, 320], tyre="205/55R16"), dict(type="well", name="Well", line=[[-900 + 20 * k, 840.0, 350 + 400 * np.sin(k / 40 * np.pi)] for k in range(41)], to_mm=500),
+         dict(type="slab", name="Badge", line=ring(300, 700, 60, 25), material="chrome"), dict(type="tube", name="Trim", line="Belt", material="chrome"), dict(type="recess", name="Window well", panel="Glass", deep_mm=30, material="liner"),
+         dict(type="bar", name="Blade", between=[[[-200, 850, 600], [0, 850, 600], [200, 850, 600]], [[-200, 850, 580], [0, 850, 580], [200, 850, 580]]], material="plastic"), dict(type="box", name="Plate", centre_mm=[0, 0, 300], size_mm=[400, 300, 20], material="liner"),
+         dict(type="handle", name="Handle", dish=ring(0, 720, 110, 40), grip=[[[-95, 850, 738], [0, 850, 738], [95, 850, 738]], [[-95, 850, 712], [0, 850, 712], [95, 850, 712]]]), dict(type="mirror", name="Mirror", outline=[[850 + 100 + 95 * np.cos(k), 1000 + 65 * np.sin(k)] for k in np.linspace(0, 2 * np.pi, 24, endpoint=False)], glass_x_mm=-560, foot_mm=[-650, 800, 930])]
+(work / "parts.json").write_text(json.dumps(dict(body="body", parts=parts)), encoding="utf8")
+p = subprocess.run([sys.executable, "-B", str(code / "car.py"), "parts", str(work / "parts.json"), str(work / "fitted"), "--full"], capture_output=True, text=True)
+r = json.loads(p.stdout.strip().splitlines()[-1])
+need(p.returncode == 0 and r["brief"]["parts"] == 9 and r["brief"]["quads_percent"] > 90, r)
+(work / "look.py").write_text(f"""
+import bpy
+bpy.ops.wm.open_mainfile(filepath={str(work / 'fitted/Car.blend')!r})
+d = bpy.context.evaluated_depsgraph_get()
+body = bpy.data.objects["Body"].evaluated_get(d).to_mesh()
+at = lambda x, z: sum(1 for f in body.polygons if abs(f.center.x - x) < 0.05 and abs(f.center.z - z) < 0.015 and f.center.y > 0.7)
+assert at(0.0, 0.72) == 0 and at(0.4, 0.72) > 0, "The door is open where the handle goes in"
+tyre = bpy.data.objects["Wheel tyre"].evaluated_get(d)
+assert abs(tyre.dimensions.z - 0.632) < 0.01 and tyre.dimensions.y > 1.6, "Both wheels, true size"
+assert all(len(o.data.materials) == 1 for o in bpy.data.collections["Parts"].all_objects), "One material per part"
+print("FITTED")
+""", encoding="utf8")
+p = subprocess.run([exe, "-b", "--factory-startup", "--python-exit-code", "1", "-P", str(work / "look.py")], capture_output=True, text=True)
+need("FITTED" in p.stdout, p.stdout[-1500:], p.stderr[-800:])
+# Taken apart for use elsewhere: a door of its own on each side with its hinge in front, wheels that turn about their centre, unwrapped, in two densities.
+(work / "asset.json").write_text(json.dumps(dict(car="fitted/Car.blend", name="Demo", groups={"Door": dict(panels="Door Glass", parts="Handle*|Mirror*", sides=True, hinge="front")}, wheels=dict(Wheel=["wheel*"]), formats=["glb"], levels=[1, 0], true_mm=dict(length=1818))), encoding="utf8")
+p = subprocess.run([sys.executable, "-B", str(code / "car.py"), "asset", str(work / "asset.json"), str(work / "asset"), "--full"], capture_output=True, text=True)
+need(p.returncode in (0, 2), p.stdout[-800:], p.stderr[-400:])
+r = json.loads((work / "asset/report.json").read_text(encoding="utf8"))
+need({"Door_left", "Door_right", "Wheel_left", "Wheel_right"} <= set(r["pivots"]) and r["pivots"]["Door_left"][0] < -850 and abs(r["pivots"]["Wheel_left"][2] - 320) < 5 and -506 < r["pivots"]["Wheel_left"][0] < -503 and "STRETCHED" in {i["code"] for i in r["issues"]}, r["pivots"])
+need(all(o["unwrapped"] for o in r["objects"]) and r["densities"]["LOD0"]["triangles"] > 1.4 * r["densities"]["LOD1"]["triangles"], r["densities"])
+need((work / "asset/Demo_LOD0.glb").stat().st_size > 20000 and {o["name"] for o in r["objects"]} >= {"Door_left_paint", "Door_left_glass"}, [o["name"] for o in r["objects"]])
 # Even squares, whatever the lines do. Paint needs photos that are kept back, or nobody can tell whether it helped.
 even = car("even", dict(spec, even_mm=100), (0, 2))
 with np.load(work / "even/plan.npz") as z:
