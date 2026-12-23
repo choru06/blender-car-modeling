@@ -43,6 +43,7 @@
 !/blender-car-modeling/assets/plates/*.json
 !/blender-car-modeling/assets/validation/Reference.glb
 !/blender-car-modeling/references/*.json
+!/blender-car-modeling/references/layouts/*.json
 
 # Temporary files
 __pycache__/
