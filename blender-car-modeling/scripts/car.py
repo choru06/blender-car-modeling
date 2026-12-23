@@ -291,6 +291,18 @@ def job(a, folder):
         from importlib import import_module
 
         return import_module(tool).run(src, folder)
+    if tool == "trace":
+        if any((a.blend, a.trial, a.registration, a.request, a.controls)):
+            raise ValueError("trace takes one JSON and a fresh output folder")
+        from tracer import run
+
+        return run(src, folder)
+    if tool == "live":
+        if any((a.blend, a.trial, a.registration, a.request, a.controls)):
+            raise ValueError("live takes one JSON and a fresh output folder")
+        from live import run
+
+        return run(src, folder, background)
     if tool == "design":
         from design import run
 
@@ -447,6 +459,8 @@ def main():
             "frames",
             "gather",
             "snap",
+            "trace",
+            "live",
             "hunt",
             "confirm",
             "photos",

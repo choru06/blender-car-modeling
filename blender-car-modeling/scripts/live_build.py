@@ -1,0 +1,309 @@
+"""A body that follows its lines. Drag a curve handle and the skin moves with it, no polygon is touched.
+
+Reads a plan (cage points, quads, which line each edge lies on) and the line drawing, writes one .blend with
+the lines as named Bezier curves and a body bound to them by geometry nodes.
+"""
+
+import argparse
+import json
+import sys
+from fnmatch import fnmatchcase
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bpy
+import numpy as np
+
+LINES, HELP = "Lines", "Helper lines"
+ROUNDS = 48
+
+
+def bezier(P, tol):
+    """Fewest cubic pieces that keep a polyline. Few handles are what makes a line easy to move."""
+    d = np.linalg.norm(np.diff(P, axis=0), axis=1)
+    P = P[np.r_[True, d > 1e-6]]
+
+    def tangent(i, a, b):
+        lo, hi = max(a, i - 2), min(b, i + 2)
+        t = P[hi] - P[lo]
+        return t / (np.linalg.norm(t) + 1e-12)
+
+    def fit(a, b, ta, tb):
+        q = P[a : b + 1]
+        s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(q, axis=0), axis=1))]
+        u, long = s / s[-1], s[-1]
+        for _ in range(6):
+            B = np.stack([(1 - u) ** 3, 3 * u * (1 - u) ** 2, 3 * u * u * (1 - u), u**3], 1)
+            A = np.stack([B[:, 1:2] * ta, B[:, 2:3] * -tb], 2).reshape(-1, 2)
+            y = (q - (B[:, :2].sum(1)[:, None] * q[0] + B[:, 2:].sum(1)[:, None] * q[-1])).ravel()
+            h = np.linalg.lstsq(A, y, rcond=None)[0]
+            h = np.where((h > 0.05 * long) & (h < 1.2 * long), h, long / 3)
+            c = np.array([q[0], q[0] + ta * h[0], q[-1] - tb * h[1], q[-1]])
+            r = B @ c - q
+            d1 = 3 * ((1 - u) ** 2)[:, None] * (c[1] - c[0]) + 6 * (u * (1 - u))[:, None] * (c[2] - c[1]) + 3 * (u * u)[:, None] * (c[3] - c[2])
+            u = np.clip(u - (r * d1).sum(1) / ((d1 * d1).sum(1) + 1e-9), 0, 1)
+        e = np.linalg.norm(r, axis=1)
+        return c, float(e.max()), a + int(np.clip(e.argmax(), 2, max(2, len(q) - 3)))
+
+    out, todo = [], [(0, len(P) - 1, tangent(0, 0, len(P) - 1), tangent(len(P) - 1, 0, len(P) - 1))]
+    while todo:
+        a, b, ta, tb = todo.pop()
+        c, e, k = fit(a, b, ta, tb)
+        if e <= tol or b - a < 6:
+            out.append((a, c))
+        else:
+            t = tangent(k, a, b)
+            todo += [(a, k, ta, t), (k, b, t, tb)]
+    return [c for _, c in sorted(out, key=lambda x: x[0])]
+
+
+def curve(name, P, mm, where, colour):
+    c = bezier(P, 0.6)
+    data = bpy.data.curves.new(name, "CURVE")
+    data.dimensions, data.resolution_u = "3D", 24  # no bevel: a thick curve reaches the nodes as a mesh and cannot be sampled
+    sp = data.splines.new("BEZIER")
+    sp.bezier_points.add(len(c))
+    for i, p in enumerate(sp.bezier_points):
+        p.handle_left_type = p.handle_right_type = "ALIGNED" if 0 < i < len(c) else "FREE"
+        at = c[i][0] if i < len(c) else c[-1][3]
+        right = c[i][1] if i < len(c) else 2 * at - c[-1][2]
+        left = c[i - 1][2] if i else 2 * at - c[0][1]
+        p.co, p.handle_right, p.handle_left = at / mm, right / mm, left / mm
+    ob = bpy.data.objects.new(name, data)
+    ob.color, ob.show_in_front = colour, True
+    where.objects.link(ob)
+    mat = bpy.data.materials.get("Line " + where.name) or bpy.data.materials.new("Line " + where.name)
+    mat.diffuse_color = colour
+    data.materials.append(mat)
+    return ob
+
+
+def nodes(where):
+    """Every point on a line takes the shift of its line. The points between share the shifts of their neighbours."""
+    g = bpy.data.node_groups.new("Follow the lines", "GeometryNodeTree")
+    g.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    g.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    s = g.interface.new_socket("Reach", in_out="INPUT", socket_type="NodeSocketInt")
+    s.default_value, s.min_value, s.max_value = ROUNDS, 0, 200
+    s.description = "How far a moved line carries its neighbourhood along"
+    N, L = g.nodes, g.links
+
+    def new(kind, **kw):
+        n = N.new(kind)
+        for k, v in kw.items():
+            setattr(n, k, v)
+        return n
+
+    def attr(name, kind):
+        n = new("GeometryNodeInputNamedAttribute", data_type=kind)
+        n.inputs["Name"].default_value = name
+        return n.outputs["Attribute"]
+
+    def vec(op, a, b=None, scale=None):
+        n = new("ShaderNodeVectorMath", operation=op)
+        L.new(a, n.inputs[0])
+        if b is not None:
+            L.new(b, n.inputs[1])
+        if scale is not None:
+            L.new(scale, n.inputs["Scale"])
+        return n.outputs["Value" if op == "LENGTH" else "Vector"]
+
+    i, o = new("NodeGroupInput"), new("NodeGroupOutput")
+    info = new("GeometryNodeCollectionInfo", transform_space="RELATIVE")
+    info.inputs["Collection"].default_value = where
+    info.inputs["Separate Children"].default_value = True
+    info.inputs["Reset Children"].default_value = False
+    real = new("GeometryNodeRealizeInstances")
+    L.new(info.outputs[0], real.inputs[0])
+    shifts, sizes, hits = [], [], []
+    for k in "ab":
+        q = new("GeometryNodeSampleCurve", mode="FACTOR", data_type="FLOAT_VECTOR", use_all_curves=False)
+        L.new(real.outputs[0], q.inputs["Curves"])
+        L.new(attr("line_" + k, "INT"), q.inputs["Curve Index"])
+        L.new(attr("at_" + k, "FLOAT"), q.inputs["Factor"])
+        keep = new("GeometryNodeStoreNamedAttribute", data_type="FLOAT_VECTOR", domain="POINT")
+        keep.inputs["Name"].default_value = "now_" + k
+        L.new(q.outputs["Position"], keep.inputs["Value"])
+        hits.append(keep)
+        d = vec("SUBTRACT", q.outputs["Position"], attr("rest_" + k, "FLOAT_VECTOR"))
+        d = vec("SCALE", d, scale=attr("has_" + k, "FLOAT"))
+        shifts.append(d)
+        sizes.append(vec("LENGTH", d))
+    # Two lines meet here: the one that was moved wins, both together share.
+    top = vec("ADD", vec("SCALE", shifts[0], scale=sizes[0]), vec("SCALE", shifts[1], scale=sizes[1]))
+    add = new("ShaderNodeMath", operation="ADD")
+    L.new(sizes[0], add.inputs[0]), L.new(sizes[1], add.inputs[1])
+    inv = new("ShaderNodeMath", operation="DIVIDE")
+    inv.inputs[0].default_value = 1.0
+    low = new("ShaderNodeMath", operation="MAXIMUM")
+    low.inputs[1].default_value = 1e-9
+    L.new(add.outputs[0], low.inputs[0]), L.new(low.outputs[0], inv.inputs[1])
+    flip = new("ShaderNodeCombineXYZ")
+    flip.inputs[0].default_value = flip.inputs[2].default_value = 1.0
+    L.new(attr("side", "FLOAT"), flip.inputs[1])
+    own = vec("MULTIPLY", vec("SCALE", top, scale=inv.outputs[0]), flip.outputs[0])
+    first = new("GeometryNodeStoreNamedAttribute", data_type="FLOAT_VECTOR", domain="POINT")
+    first.inputs["Name"].default_value = "shift"
+    L.new(i.outputs[0], hits[0].inputs["Geometry"])
+    L.new(hits[0].outputs[0], hits[1].inputs["Geometry"])
+    L.new(hits[1].outputs[0], first.inputs["Geometry"])
+    L.new(own, first.inputs["Value"])
+    pin = new("GeometryNodeStoreNamedAttribute", data_type="FLOAT_VECTOR", domain="POINT")
+    pin.inputs["Name"].default_value = "own"
+    L.new(first.outputs[0], pin.inputs["Geometry"]), L.new(attr("shift", "FLOAT_VECTOR"), pin.inputs["Value"])
+    a, b = new("GeometryNodeRepeatInput"), new("GeometryNodeRepeatOutput")
+    a.pair_with_output(b)
+    L.new(i.outputs[1], a.inputs["Iterations"]), L.new(pin.outputs[0], a.inputs["Geometry"])
+    blur = new("GeometryNodeBlurAttribute", data_type="FLOAT_VECTOR")
+    L.new(attr("shift", "FLOAT_VECTOR"), blur.inputs["Value"])
+    pick = new("GeometryNodeSwitch", input_type="VECTOR")
+    L.new(attr("on_line", "BOOLEAN"), pick.inputs["Switch"])
+    L.new(blur.outputs[0], pick.inputs["False"]), L.new(attr("own", "FLOAT_VECTOR"), pick.inputs["True"])
+    put = new("GeometryNodeStoreNamedAttribute", data_type="FLOAT_VECTOR", domain="POINT")
+    put.inputs["Name"].default_value = "shift"
+    L.new(a.outputs["Geometry"], put.inputs["Geometry"]), L.new(pick.outputs[0], put.inputs["Value"])
+    L.new(put.outputs[0], b.inputs["Geometry"])
+    move = new("GeometryNodeSetPosition")
+    L.new(b.outputs["Geometry"], move.inputs["Geometry"]), L.new(attr("shift", "FLOAT_VECTOR"), move.inputs["Offset"])
+    L.new(move.outputs[0], o.inputs[0])
+    for k, n in enumerate(N):
+        n.location = (220 * (k % 9), -240 * (k // 9))
+    return g
+
+
+def first(pairs):
+    out = {}
+    for v, line, _ in pairs:
+        out.setdefault(v, (line, "a"))
+    return out
+
+
+def evaluated(ob, names):
+    dg = bpy.context.evaluated_depsgraph_get()
+    dg.update()
+    ev = ob.evaluated_get(dg)
+    me = ev.to_mesh()
+    out = {}
+    for n in names:
+        a = np.empty(len(me.vertices) * 3, "f")
+        (me.attributes[n].data if n != "co" else me.vertices).foreach_get("vector" if n != "co" else "co", a)
+        out[n] = a.reshape(-1, 3).copy()
+    ev.to_mesh_clear()
+    return out
+
+
+LOOK = {  # colour, metal, roughness. A material border is a line, so it has to be visible.
+    "paint": ((0.27, 0.30, 0.34), 0.75, 0.24), "glass": ((0.012, 0.014, 0.017), 0, 0.05), "gloss black": ((0.012, 0.012, 0.013), 0, 0.18),
+    "plastic": ((0.022, 0.022, 0.023), 0, 0.5), "silver": ((0.5, 0.5, 0.5), 0.85, 0.36), "lamp": ((0.35, 0.38, 0.42), 0.3, 0.08),
+    "red": ((0.35, 0.008, 0.008), 0.1, 0.12), "mesh": ((0.008, 0.008, 0.008), 0, 0.7), "chrome": ((0.8, 0.8, 0.8), 1, 0.08),
+}  # fmt: skip
+
+
+def dress(me, owner, look):
+    """look: [[panel pattern, material], ...], the first match counts"""
+    used = []
+    for o in owner:
+        o = str(o).split("~")[0].split(".")[0]
+        used.append(next((m for p, m in look if fnmatchcase(o, p)), "paint"))
+    names = sorted(set(used))
+    for n in names:
+        mat = bpy.data.materials.new(n)
+        mat.use_nodes = True
+        colour, metal, rough = LOOK.get(n, LOOK["paint"])
+        b = mat.node_tree.nodes["Principled BSDF"].inputs
+        b["Base Color"].default_value = (*colour, 1)
+        b["Metallic"].default_value, b["Roughness"].default_value = metal, rough
+        mat.diffuse_color, mat.metallic, mat.roughness = (*colour, 1), metal, rough
+        me.materials.append(mat)
+    me.polygons.foreach_set("material_index", [names.index(m) for m in used])
+
+
+def body(plan, lines, mm, level, name="Body"):
+    """plan: control, quads, owner, sharp, strength, pairs (vertex, line, share of its length), side"""
+    scene = bpy.context.scene
+    group = bpy.data.collections.new(LINES)
+    scene.collection.children.link(group)
+    order = sorted(lines, key=lambda n: (n.startswith(("F_", "C_")), n))
+    index = {}
+    for i, n in enumerate(order):
+        helper = n.startswith(("F_", "C_"))
+        ob = curve(f"{i:03d} {n}", np.asarray(lines[n], float), mm, group, (0.25, 0.6, 1, 1) if helper else (1, 0.55, 0.05, 1))
+        ob["line"], index[n] = n, i
+    me = bpy.data.meshes.new(name)
+    me.from_pydata((plan["control"] / mm).tolist(), [], plan["quads"].tolist())
+    me.update()
+    me.polygons.foreach_set("use_smooth", [True] * len(me.polygons))
+    n = len(me.vertices)
+    store = {k: np.zeros(n) for k in ("line_a", "line_b", "at_a", "at_b", "has_a", "has_b")}
+    seen = np.zeros(n, int)
+    for v, line, t in plan["pairs"]:
+        if seen[v] < 2:
+            k = "ab"[seen[v]]
+            store["line_" + k][v], store["at_" + k][v], store["has_" + k][v] = index[line], t, 1
+            seen[v] += 1
+    for k, a in store.items():
+        kind = "INT" if k.startswith("line") else "FLOAT"
+        me.attributes.new(k, kind, "POINT").data.foreach_set("value", a.astype(int).tolist() if kind == "INT" else a.tolist())
+    me.attributes.new("on_line", "BOOLEAN", "POINT").data.foreach_set("value", (seen > 0).tolist())
+    me.attributes.new("side", "FLOAT", "POINT").data.foreach_set("value", np.asarray(plan["side"], float).tolist())
+    for k in "ab":
+        me.attributes.new("rest_" + k, "FLOAT_VECTOR", "POINT")
+    if len(plan["sharp"]):
+        ix = {tuple(sorted(e.vertices)): e.index for e in me.edges}
+        at = me.attributes.new("crease_edge", "FLOAT", "EDGE")
+        for (a, b), w in zip(plan["sharp"], plan["strength"]):
+            at.data[ix[tuple(sorted((int(a), int(b))))]].value = float(w)
+    ob = bpy.data.objects.new(name, me)
+    scene.collection.objects.link(ob)
+    mod = ob.modifiers.new("Follow the lines", "NODES")
+    mod.node_group = nodes(group)
+    now = evaluated(ob, ["now_a", "now_b"])
+    for k in "ab":  # the drawing as it is now is the resting state
+        me.attributes["rest_" + k].data.foreach_set("vector", now["now_" + k].ravel().tolist())
+    gap = [np.linalg.norm(now["now_" + index_of[1]][v] * [1, plan["side"][v], 1] - np.asarray(plan["points"][v]) / mm) for v, index_of in first(plan["pairs"]).items()]
+    if np.median(gap) * mm > 2:
+        raise RuntimeError(f"The body cannot read its lines, {np.median(gap) * mm:.0f} mm off")
+    me.update()
+    sub = ob.modifiers.new("Round", "SUBSURF")
+    sub.levels = sub.render_levels = level
+    sub.boundary_smooth = "PRESERVE_CORNERS"
+    return ob, group, index
+
+
+def measure(ob, lines, mm=1000.0):
+    """How far the rounded skin stays from the lines"""
+    from mathutils.bvhtree import BVHTree
+
+    tree, rows = BVHTree.FromObject(ob, bpy.context.evaluated_depsgraph_get()), []
+    for n, P in lines.items():
+        if n.startswith(("F_", "C_")):
+            continue
+        P = np.asarray(P, float) / mm
+        s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))]
+        d = [tree.find_nearest(q)[3] * mm for q in np.stack([np.interp(np.linspace(0, s[-1], 80), s, c) for c in P.T], 1)]
+        rows.append((float(np.percentile(d, 90)), float(max(d)), n))
+    return dict(median_mm=round(float(np.median([r[0] for r in rows])), 2), max_mm=round(max(r[1] for r in rows), 1),
+                off_line=[dict(line=n, mm=round(a, 1)) for a, _, n in sorted(rows, reverse=True) if a > 6])  # fmt: skip
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("plan"), p.add_argument("lines"), p.add_argument("out"), p.add_argument("--look"), p.add_argument("--report"), p.add_argument("--level", type=int, default=3)
+    a = p.parse_args(sys.argv[sys.argv.index("--") + 1 :])
+    z = np.load(a.plan, allow_pickle=False)
+    plan = {k: z[k] for k in ("points", "control", "quads", "sharp", "strength", "side", "owner")}
+    plan["pairs"] = [(int(v), str(n), float(t)) for v, n, t in zip(z["pair_v"], z["pair_line"], z["pair_t"])]
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.context.scene.unit_settings.system = "METRIC"
+    look = json.loads(Path(a.look).read_text(encoding="utf-8")) if a.look else []
+    ob, group, _ = body(plan, json.loads(Path(a.lines).read_text(encoding="utf-8")), 1000.0, a.level)
+    dress(ob.data, plan["owner"], look)
+    now = evaluated(ob, ["co"])  # must open exactly as planned
+    bpy.ops.wm.save_as_mainfile(filepath=str(Path(a.out).resolve()))
+    if a.report:
+        Path(a.report).write_text(json.dumps(measure(ob, json.loads(Path(a.lines).read_text(encoding="utf-8")))), encoding="utf-8")
+    print("LIVE", len(ob.data.polygons), "quads", len(group.objects), "lines", len(now["co"]), "points")
+
+
+if __name__ == "__main__":
+    main()

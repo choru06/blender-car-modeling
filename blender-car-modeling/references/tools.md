@@ -29,6 +29,8 @@ Use a new output directory each time except for iterate, which manages numbered 
 | gather gather.json seen | [Reference search](gather.md). Which views are missing, which doubts of other reports need a picture, and what to search. Repeat whenever something is unclear. |
 | frames films.json stills | Sharp stills of every new viewpoint from walkaround, review and POV films, with contact sheets. |
 | hunt hunt.json seen | [Character lines](lines.md). Numbers strong edges no drawn line explains and keeps the checklist of line types. |
+| trace trace.json traced | Solve all cameras and lines together from rough clicks. Runs meet in corners whose rounding is read from the photos. |
+| live live.json body | Body bound to its lines. Move a curve in Live.blend and the skin follows. No approval needed. |
 | snap snap.json fitted | Pull lines onto the real edges in all pictures, simplest curve first, mirrored. Also starts new lines from rough clicks. |
 | iterate intake/project.json runs | [Default survey](first-pass.md). Prepare survey.json once, then repeat after each set of changes. Reuses unchanged results and returns three priority groups. |
 | handoff runs/r00001 local | Package a hash-checked draft, offline review and CSV tables in Line-review.zip. Keeps the original review status. Contains photos. Never publish this archive with the skill. |

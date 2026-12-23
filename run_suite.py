@@ -649,4 +649,5 @@ for action in ("loft", "place", "cut", "align"):
     )
 call("estimated_route", [*python, tests / "estimate_route.py", dst / "estimated"])
 call("body_route", [*python, tests / "body_route.py", dst / "body"])
+call("live_route", [*python, tests / "live_route.py", dst / "live"])
 print("ALL STEPS PASSED", len(stats), flush=True)

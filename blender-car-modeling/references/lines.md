@@ -1,6 +1,6 @@
 # Character lines
 
-A car is made of few lines, and each one is straight or bends calmly. Get all of them, get them smooth, get them mirrored. Only then think about surfaces.
+Each line of a car is straight or bends calmly. Get all of them, get them smooth, get them mirrored. Draw them with [trace](trace.md) and let [live](live.md) make the body from them. `hunt` finds what is still missing. `snap` repairs single lines of an existing drawing.
 
 ~~~powershell
 python -B $T hunt hunt.json seen
@@ -17,6 +17,10 @@ python -B $T draft intake/lineplan.json draft --request fitted/request.json
    A guide that runs from nose to tail over hood, screen, roof and deck changes its bend at every volume. Split it where the volumes meet, or list it in exceptions with that reason. The user sees every exception in the approval question.
 5. **As many as exist.** Before surfaces every kind of character line is either drawn or marked as absent with the pictures that prove it. `estimate` blocks on CHARACTER_LINE_OPEN.
 
+6. **Every material and colour border is a line.** Paint against black plastic, silver trim, chrome, glass, lamp, mesh, reflector. No exception, however short.
+7. **Every angle is a line.** If a surface breaks even slightly, as if an edge had been marked sharp, it gets a line: chamfers, recess rims, the step beside a lamp, both edges of a narrow band.
+8. **Corners shaped like an L are rounded, and each by its own amount.** Lamp tips, fog recesses, grille openings, trim frames, plate recesses and tailgate folds turn in a corner that is neither sharp nor one long curve. Draw two runs that meet in a corner and let `trace` read the rounding from the photos. Never pull one curve around the corner and never use one radius for all.
+
 ## Hunt for missing lines
 
 `hunt` projects all drawn lines into every registered picture and numbers the strong edges that none of them explains. It also keeps the checklist.
@@ -29,7 +33,7 @@ python -B $T draft intake/lineplan.json draft --request fitted/request.json
 
 Look at each number once. A real line stays on the same place of the body in every picture. A reflection slides when the camera moves. Check doubtful ones against a second picture, then `snap` decides: clicks of a reflection do not meet in space and give CLICKS_DISAGREE. When only one picture shows a line, look for more pictures with [gather](gather.md) before giving up.
 
-found uses: shoulder, beltline, side_crease, lower_crease, sill_crease, front_fender, rear_haunch, arch_flare, c_pillar, hood_ribs, hood_edge, brow, bumper_front, intake_frame, skid_front, gate_creases, lamp_shelf, bumper_rear, skid_rear, roof_edge, roof_rack, roof_end, glass_edge. Put the finished found block into estimate.json.
+found uses: shoulder, beltline, side_crease, lower_crease, sill_crease, front_fender, rear_haunch, arch_flare, c_pillar, hood_ribs, hood_edge, brow, bumper_front, intake_frame, skid_front, gate_creases, lamp_shelf, bumper_rear, skid_rear, roof_edge, roof_rack, roof_end, glass_edge, material_border, small_angle. Put the finished found block into estimate.json.
 
 ## Snap to the pictures
 

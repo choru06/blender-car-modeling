@@ -72,7 +72,9 @@ def trace(view, P, spec, wide):
     else:
         R = np.roll(val, -2 * q, 1) - np.roll(val, 2 * q, 1)
         R = R if spec.get("bright") in ("above", "outside") else -R if spec.get("bright") else np.abs(R)
-    R = np.clip(np.where(np.abs(o) <= wide * sc, R, -50), -50, 40) / 40
+    # A strong edge counts little more than a clear one, but its peak has to stay a peak. A flat top would pull the line to one side.
+    R = np.where(R > 40, 40 + 0.15 * (R - 40), R)
+    R = np.maximum(np.where(np.abs(o) <= wide * sc, R, -50), -50) / 40
     D, B = np.zeros_like(R), np.zeros(R.shape, int)
     D[0] = R[0]
     for i in range(1, m):

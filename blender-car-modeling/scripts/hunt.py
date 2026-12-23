@@ -29,6 +29,8 @@ CHECKLIST = {
     "roof_rack": "Rack with its gap and feet",
     "roof_end": "End of the roof sheet, spoiler edges",
     "glass_edge": "Outer edge of windscreen, rear and quarter glass",
+    "material_border": "Every border between two colours or materials: paint and black plastic, silver trim, chrome strips, glass, lamps, mesh, reflectors",
+    "small_angle": "Every edge with any angle at all, also the faint ones that only catch the light: chamfers, recess rims, steps beside lamps",
 }
 
 

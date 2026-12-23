@@ -1,0 +1,83 @@
+"""Lines in, body out, and the body follows a line that is moved afterwards. Needs Blender."""
+
+import json, os, subprocess, sys
+from pathlib import Path
+import numpy as np
+
+work = Path(sys.argv[1])
+work.mkdir(parents=True)
+code = Path(__file__).resolve().parents[1] / "blender-car-modeling/scripts"
+exe = os.environ.get("BLENDER_EXE", "blender")
+
+
+def need(ok, *why):
+    if not ok:
+        raise SystemExit("FAILED " + " ".join(map(str, why)))
+
+
+def car(name, spec, want):
+    (work / f"{name}.json").write_text(json.dumps(spec), encoding="utf8")
+    p = subprocess.run([sys.executable, "-B", str(code / "car.py"), "live", str(work / f"{name}.json"), str(work / name), "--full"], capture_output=True, text=True)
+    r = json.loads(p.stdout.strip().splitlines()[-1])
+    need(p.returncode in want, name, r)
+    return r
+
+
+t = np.linspace(0, 1, 41)
+arc = lambda a, b, lift: (np.array(a) + (np.array(b) - a) * t[:, None] + np.array(lift) * 4 * (t * (1 - t))[:, None]).tolist()
+lines = dict(
+    Roof=arc([-900, 0, 1400], [900, 0, 1400], [0, 0, 40]), Edge=arc([-900, 620, 1330], [900, 620, 1330], [0, 0, 40]),
+    Belt=arc([-900, 800, 900], [900, 800, 900], [0, 25, 20]), Sill=arc([-900, 820, 350], [900, 820, 350], [0, 15, 0]),
+    Front1=arc([-900, 0, 1400], [-900, 620, 1330], [0, 0, 15]), Front2=arc([-900, 620, 1330], [-900, 800, 900], [0, 20, 0]), Front3=arc([-900, 800, 904], [-900, 820, 350], [0, 20, 0]),
+    Rear1=arc([900, 0, 1400], [900, 620, 1330], [0, 0, 15]), Rear2=arc([900, 620, 1330], [900, 800, 900], [0, 20, 0]), Rear3=arc([900, 800, 900], [900, 820, 350], [0, 20, 0]),
+)  # fmt: skip
+panels = dict(
+    Top=["Roof: a > b", "Rear1: b > c", "Edge: c > d", "Front1: d > a"],
+    Glass=["Edge: d > c", "Rear2: c > e", "Belt: e > f", "Front2: f > d"],
+    Door=["Belt: f > e", "Rear3: e > g", "Sill: g > h", "Front3: h > f"],
+)
+nodes = dict(a="Roof@start", b="Roof@end", c="Edge@end", d="Edge@start", e="Belt@end", f="Belt@start", g="Sill@end", h="Sill@start")
+spec = dict(lines="lines.json", panels=panels, nodes=nodes, folds={"Belt": dict(radius_mm=20), "Edge": dict(radius_mm=12)}, look=[["Glass", "glass"], ["*", "paint"]])
+(work / "lines.json").write_text(json.dumps(lines), encoding="utf8")
+r = car("body", spec, (0,))
+need(r["brief"]["lines"] == 10 and r["brief"]["skin_to_line_mm"] < 3 and r["brief"]["welded_ends"] >= 2, r["brief"])
+made = json.loads((work / "body/report.json").read_text(encoding="utf8"))["how_made"]
+need(made["hand_moved_polygons"] == 0, made)
+# A line that shapes nothing is named, a wrong side is refused with a reason.
+(work / "lines.json").write_text(json.dumps(dict(lines, Stray=arc([0, 700, 600], [100, 700, 600], [0, 0, 0]))), encoding="utf8")
+need("LINE_NOT_USED" in car("stray", spec, (2,))["codes"], "stray line")
+need("Unexpected field" in car("typo", dict(spec, pannels={}), (1,))["reason"], "typo")
+
+(work / "move.py").write_text(f"""
+import bpy, sys
+import numpy as np
+sys.path.insert(0, {str(code)!r})
+from live_build import evaluated
+bpy.ops.wm.open_mainfile(filepath={str(work / 'body/Live.blend')!r})
+ob = bpy.data.objects["Body"]
+ob.modifiers["Round"].show_viewport = False
+rest = np.array([v.co for v in ob.data.vertices])
+a = evaluated(ob, ["co"])["co"]
+assert np.abs(a - rest).max() < 1e-5, "The body must open exactly as it was built"
+line = next(o for o in bpy.data.collections["Lines"].objects if o["line"] == "Belt")
+assert len(line.data.splines[0].bezier_points) <= 4, "A calm line needs few handles"
+for p in line.data.splines[0].bezier_points:
+    p.co.y += 0.05; p.handle_left.y += 0.05; p.handle_right.y += 0.05
+line.data.update_tag()
+bpy.context.view_layer.update()
+b = evaluated(ob, ["co"])["co"]
+d = (b - a) * 1000
+at = ob.data.attributes
+index = int(line.name[:3])
+belt = [i for i in range(len(a)) if any(at["has_" + k].data[i].value and at["line_" + k].data[i].value == index for k in "ab")]
+side = np.sign(a[belt, 1])
+assert len(set(side)) == 2 and np.abs(d[belt, 1] * side - 50).max() < 1, "Both halves follow the one line"
+far = np.abs(a[:, 1]) < 1e-6
+assert np.abs(d[far]).max() < 1e-3, "The roof middle stays"
+door = [i for i in range(len(a)) if i not in belt and 0.5 < a[i, 2] < 0.85]
+assert door and 2 < np.abs(d[door, 1]).max() < 50, "The panel beside it bends along"
+print("FOLLOWS")
+""", encoding="utf8")
+p = subprocess.run([exe, "-b", "--factory-startup", "--python-exit-code", "1", "-P", str(work / "move.py")], capture_output=True, text=True)
+need("FOLLOWS" in p.stdout, p.stdout[-1500:], p.stderr[-800:])
+print("Live route passed")
