@@ -127,6 +127,7 @@ call(
         tests / "test_sheet.py",
         tests / "test_trace.py",
         tests / "test_wire.py",
+        tests / "test_judge.py",
         "--tb=short",
     ],
 )

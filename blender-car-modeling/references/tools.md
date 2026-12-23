@@ -33,6 +33,7 @@ Use a new output directory each time except for iterate, which manages numbered 
 | wire wire.json more | [Fast lines](wire.md). Two to four clicks in one photo give a whole line on the body. Proposes edges nobody drew yet. |
 | gloss gloss.json light | [Reflections](gloss.md). Compares how light runs over the paint in the photos and over the model, panel by panel. |
 | live live.json body | [CAD for agents](live.md). Body bound to its lines, changed by commands, answered with numbers and views.jpg. No approval needed. |
+| polish live.json round1 --minutes 40 [--tries tries.json] | [Round after round](polish.md). Judges the body, tries cures for the worst places side by side, keeps what helps. Go on from round1/best.json until finished is true. |
 | snap snap.json fitted | Pull lines onto the real edges in all pictures, simplest curve first, mirrored. Also starts new lines from rough clicks. |
 | iterate intake/project.json runs | [Default survey](first-pass.md). Prepare survey.json once, then repeat after each set of changes. Reuses unchanged results and returns three priority groups. |
 | handoff runs/r00001 local | Package a hash-checked draft, offline review and CSV tables in Line-review.zip. Keeps the original review status. Contains photos. Never publish this archive with the skill. |

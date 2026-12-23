@@ -15,4 +15,6 @@ These points were asked for by users again and again. They hold for every body w
 | No sharp 90 degrees anywhere | radii from [making](making.md) | bevel radius of each line |
 | Polygons and subdivision, never sculpting | the whole route | how_made |
 
+Reach this list by rounds of [polish](polish.md), not by one run.
+
 Before showing a result, render the door, the rear, the nose and the roof large enough that a 4 mm gap is several pixels wide, and look at every line of the table. A view of the whole car hides all of it.

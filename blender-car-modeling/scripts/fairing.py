@@ -6,7 +6,8 @@ lines and dents in the sheet. So every line point gets the certainty its photos 
 from collections import defaultdict
 import cv2 as cv
 import numpy as np
-from scipy.sparse import block_diag, csr_matrix, diags, identity, kron, vstack
+from scipy.sparse import bsr_matrix, csr_matrix, diags, identity, kron, vstack
+from scipy.optimize import isotonic_regression
 from scipy.sparse.linalg import splu
 import shell_net as net
 
@@ -123,6 +124,7 @@ def cut_open(quads, n, fold):
 
 
 ALONG = 10.0  # how much slower a section changes along the lines than across them
+ONE = 300.0  # how strongly the sheet is drawn to a single bend between folds
 RINGS = 4  # fine rows in one quad of the cage, two subdivisions
 LEAN = 0.0  # share of plain bending beside the change of bending
 KEEP = 4.0  # mm a point between the lines may leave the first sheet: enough for waves, too little to change the volume
@@ -135,6 +137,28 @@ def across(N):
     return csr_matrix((N.ravel(), (np.repeat(np.arange(m), 3), np.arange(3 * m))), (m, 3 * m))
 
 
+def remembered(f):
+    """The net stays the same while its points move, so its rows are looked up only once"""
+    known = {}
+
+    def g(Q, edge):
+        k = (hash(np.ascontiguousarray(Q).tobytes()), hash(np.asarray(edge).tobytes()), len(Q))
+        if k not in known:
+            if len(known) >= 6:
+                known.pop(next(iter(known)))
+            known[k] = f(Q, edge)
+        return known[k]
+
+    return g
+
+
+def blocks(H):
+    """3 x 3 matrices down the diagonal"""
+    H = np.ascontiguousarray(H, float)
+    return bsr_matrix((H, np.arange(len(H)), np.arange(len(H) + 1))).tocsr()
+
+
+@remembered
 def rows_through(Q, edge):
     """Straight rows of the fine net: (before, point, after), how many steps the row is from a rim, and which rows lie side by side"""
     step = defaultdict(dict)
@@ -222,11 +246,15 @@ def flow(P, quads, sharp):
     return F / (np.trace(F, axis1=1, axis2=2)[:, None, None] + 1e-12)
 
 
+def spread(S, x):
+    return None if x is None else np.maximum(np.asarray(S @ x), 1e-3)
+
+
 def spread_way(S, F):
     return None if F is None else np.asarray(S @ F.reshape(len(F), 9))
 
 
-def energy(Q, owner, edge, X, reach=160.0, way=None):
+def energy(Q, owner, edge, X, reach=160.0, way=None, calm=None):
     """Minimum variation: along every row of the net the bend may be anything, but it changes slowly. 3n x 3n.
 
     The bend is measured as a number along the normal. As a vector it would turn with the sheet, and the calmest
@@ -259,6 +287,8 @@ def energy(Q, owner, edge, X, reach=160.0, way=None):
         d = (Y[q] - Y[p]) / gap[:, None]
         a = np.clip(np.einsum("ij,ijk,ik->i", d, way[owner[p]].reshape(-1, 3, 3), d), 0, 1)
         w *= 1 + (ALONG - 1) * a**2
+    if calm is not None:  # an agent may ask for more calm in one place, or for less where a real edge was ironed out
+        w *= np.sqrt(calm[owner[p]] * calm[owner[q]])
     j = np.arange(len(k))
     G = diags(reach * np.sqrt(w)) @ csr_matrix((np.r_[np.ones(len(k)), -np.ones(len(k))], (np.r_[j, j], np.r_[k, m])), (len(k), len(A)))
     E = (G @ K).T @ (G @ K)
@@ -268,15 +298,127 @@ def energy(Q, owner, edge, X, reach=160.0, way=None):
     return W.T @ E @ W
 
 
-def wire_energy(A, X, normals, reach=160.0, meant=90.0):
+def one_hump(k, h):
+    """The nearest run with a single hump (or hollow) of the bend, and how far, in radians, the sheet leans off it"""
+    if len(k) < 5:
+        return k.copy(), np.zeros(len(k))
+    best = None
+    for s in (1, -1):
+        y = s * k
+        p = int(np.argmax(y))
+        f = np.concatenate([isotonic_regression(y[: p + 1], weights=h[: p + 1]).x, isotonic_regression(y[p + 1 :], weights=h[p + 1 :], increasing=False).x if p + 1 < len(y) else []])
+        run = np.cumsum(h) / h.sum()
+        ways = [f] if f[0] >= 0 or f[-1] >= 0 else [np.minimum(f, 0.0), np.maximum(f, 0.0)]  # round, hollow, round again is no single bend, however smooth
+        for g in ways:
+            c = np.cumsum((y - g) * h)
+            r = np.abs(c - c[-1] * run)
+            if best is None or (r * h).sum() < (best[1] * h).sum():
+                best = (s * (g + c[-1] / h.sum()), r)  # the crown as a whole is not in question, only how it runs
+    return best
+
+
+def one_bend(k, h):
+    """How far the sheet leans off, in radians, from the calmest run with a single hump (or hollow) of the bend.
+
+    The fit keeps the mean of the bend in every stretch, so the lean comes back to zero after each wave.
+    A car panel without folds is round or hollow, and changes from one to the other at most once."""
+    return one_hump(k, h)[1]
+
+
+def windows(n, s, most=900.0):
+    """A long row is read in pieces: over the whole flank a car may bend more than once. Shorter pieces would let the long waves of a door pass"""
+    long = s[-1] - s[0]
+    if long <= most:
+        return [(0, n)] if n >= 6 else []
+    first = np.linspace(s[0], s[-1] - most, int(np.ceil((long - most) / (most / 2))) + 1)  # half over half, or a wave hides at the seam
+    cut = [(int(np.searchsorted(s, a - 1e-6)), int(np.searchsorted(s, a + most + 1e-6))) for a in first]
+    return [(a, b) for a, b in cut if b - a >= 6]
+
+
+@remembered
+def rows_of(Q, edge):
+    """Straight rows of points from fold to fold"""
+    A, _, _, _ = rows_through(Q, edge)
+    nxt = {}
+    for a, v, b in A.tolist():
+        if not edge[v]:
+            nxt[(a, v)], nxt[(b, v)] = b, a
+    out, seen = [], set()
+    for a, v in list(nxt):
+        if (a, v) in seen or ((nxt[(a, v)], v) in seen):
+            continue
+        back, now = v, a  # walk to one end first
+        guard = 0
+        while (back, now) in nxt and guard < 5000:
+            back, now, guard = now, nxt[(back, now)], guard + 1
+        row, back, now, guard = [now], now, back, 0
+        while guard < 5000:
+            row.append(now)
+            if (back, now) not in nxt:
+                break
+            seen.add((back, now))
+            seen.add((nxt[(back, now)], now))
+            back, now, guard = now, nxt[(back, now)], guard + 1
+        out.append(row)
+    return out
+
+
+def single_bend(Q, owner, edge, X, calm=None):
+    """Pulls the bend of every row towards its nearest run with one hump. (matrix 3n x 3n, right side)
+
+    Slow change alone lets a sheet ring between lines that are a little off: round, hollow, round. This says what a car sheet does instead."""
+    Y = X[owner]
+    N = net.normals(Y, Q)
+    area = np.zeros(len(Y))
+    d1, d2 = Y[Q[:, 2]] - Y[Q[:, 0]], Y[Q[:, 3]] - Y[Q[:, 1]]
+    for i in range(4):
+        np.add.at(area, Q[:, i], np.linalg.norm(np.cross(d1, d2), axis=1) / 8)
+    A, goal = [], []
+    for row in rows_of(Q, edge):
+        r = np.array(row)
+        a = RINGS if edge[r[0]] else 1
+        b = len(r) - (RINGS if edge[r[-1]] else 1)
+        if b - a < 7:
+            continue
+        P = Y[r]
+        h = np.maximum(np.linalg.norm(np.diff(P, axis=0), axis=1), 3.0)
+        l, g = h[:-1], h[1:]
+        k = ((2 / l / (l + g))[:, None] * P[:-2] - (2 / l / g)[:, None] * P[1:-1] + (2 / g / (l + g))[:, None] * P[2:])
+        k = (k * N[r[1:-1]]).sum(1)[a - 1 : b - 1]
+        w = ((l + g) / 2)[a - 1 : b - 1]
+        s = np.cumsum(w)
+        if s[-1] - s[0] < 120:
+            continue
+        total, count = np.zeros(len(k)), np.zeros(len(k))
+        for i, j in windows(len(k), s):
+            total[i:j] += one_hump(k[i:j], w[i:j])[0]
+            count[i:j] += 1
+        ok = count > 0
+        A.append(np.stack([r[a - 1 : b - 1], r[a:b], r[a + 1 : b + 1]], 1)[ok])
+        goal.append((total / np.maximum(count, 1))[ok])
+    if not A:
+        return None, None
+    A, goal = np.vstack(A), np.concatenate(goal)
+    a, v, b = A.T
+    h, g = np.maximum(np.linalg.norm(Y[v] - Y[a], axis=1), 3.0), np.maximum(np.linalg.norm(Y[b] - Y[v], axis=1), 3.0)
+    n = np.arange(len(A))
+    D = csr_matrix((np.r_[2 / h / (h + g), -2 / h / g, 2 / g / (h + g)], (np.r_[n, n, n], np.r_[a, v, b])), (len(A), len(Y)))
+    K = across(N[v]) @ kron(D, identity(3), "csr")
+    w = area[v] * (1.0 if calm is None else calm[owner[v]])
+    W = kron(csr_matrix((np.ones(len(Y)), (np.arange(len(Y)), owner)), (len(Y), len(X))), identity(3), "csr")
+    K = K @ W
+    return K.T @ diags(w) @ K, K.T @ (w * goal)
+
+
+def wire_energy(A, X, normals, reach=160.0, meant=90.0, calm=None):
     """The same for a line on its own: straight or one calm bend, never a worm. 3n x 3n"""
     a, v, b = A.T
     h, g = np.maximum(np.linalg.norm(X[v] - X[a], axis=1), 3.0), np.maximum(np.linalg.norm(X[b] - X[v], axis=1), 3.0)
     r = np.arange(len(A))
     Q = csr_matrix((np.r_[2 / h / (h + g), -2 / h / g, 2 / g / (h + g)], (np.r_[r, r, r], np.r_[a, v, b])), (len(A), len(X)))
-    calm = 1 / (1 + (np.linalg.norm(Q @ X, axis=1) * meant) ** 2)  # a rounded corner of the drawing stays
+    bent = 1 / (1 + (np.linalg.norm(Q @ X, axis=1) * meant) ** 2)  # a rounded corner of the drawing stays
     k = np.flatnonzero((a[1:] == v[:-1]) & (v[1:] == b[:-1]))
-    c = reach * np.sqrt(60.0 / g[k] * np.minimum(calm[k], calm[k + 1]))
+    c = reach * np.sqrt(60.0 / g[k] * np.minimum(bent[k], bent[k + 1]) * (1.0 if calm is None else calm[k]))
     t = X[b] - X[a]
     t /= np.linalg.norm(t, axis=1)[:, None] + 1e-9
     up = normals[v] - (normals[v] * t).sum(1)[:, None] * t
@@ -322,7 +464,23 @@ def sharpness(quads, P, edges, radius):
     return np.array(steps), np.array(turn)
 
 
-def solve(P, start, quads, folds, on, middle, W, alpha=60.0, rounds=5, along=None, levels=2):
+def keeping(n, keep, knobs):
+    """How far, in mm, each point between the lines may rise or sink"""
+    out = np.full(n, float(keep))
+    if knobs.get("lit") is not None:
+        out[~knobs["lit"]] = min(keep, KEEP)
+    if knobs.get("hold") is not None:
+        out = out / knobs["hold"]
+    return out
+
+
+def threads(on, lines=None):
+    """Every line as triples of points, and how calm each has to be"""
+    rows = [((a, v, b), (lines or {}).get(n.rstrip("~"), 1.0)) for n, seq in on.items() for a, v, b in zip(seq[:-2], seq[1:-1], seq[2:]) if len({a, v, b}) == 3]
+    return np.array([r[0] for r in rows], int).reshape(-1, 3), np.array([r[1] for r in rows], float)
+
+
+def solve(P, start, quads, folds, on, middle, W, alpha=60.0, rounds=5, along=None, levels=2, knobs=None):
     """Control points of the subdivision surface. P is where the finished skin should pass at the cage points.
 
     folds: how sharp each edge is in subdivision steps, and which edges separate two sheets. on: line -> its points in order. W: certainty of the points on lines."""
@@ -343,9 +501,10 @@ def solve(P, start, quads, folds, on, middle, W, alpha=60.0, rounds=5, along=Non
         q, count, at, fold = fresh, M.shape[0], child, set(halves)
     Q, owner, edge = cut_open(q, count, fold)
     own = S[:n]  # after two steps the cage points lie within a hair of the finished skin
-    wires = [(a, v, b) for seq in on.values() for a, v, b in zip(seq[:-2], seq[1:-1], seq[2:]) if len({a, v, b}) == 3]
-    wire = np.array(wires, int).reshape(-1, 3)
+    knobs = knobs or {}
+    wire, tame = threads(on, knobs.get("lines"))
     V = start.copy()
+    still = keeping(n, KEEP, dict(knobs, lit=None))
     N = net.normals(P, quads)
     # A point inside a sheet only rises or sinks, so nothing can slide or fold. A point on a line moves as its photos allow.
     I, J, B, col = [], [], [], 0
@@ -361,23 +520,66 @@ def solve(P, start, quads, folds, on, middle, W, alpha=60.0, rounds=5, along=Non
     firm = np.ones(n)
     # Judged once, on the first sheet. Judging again after every round would forgive each new spike and let it grow.
     S3 = kron(S, identity(3), "csr")
-    bend = S3.T @ energy(Q, owner, edge, np.asarray(S @ start), way=spread_way(S, flow(P, quads, sharp))) @ S3 * alpha
+    bend = S3.T @ energy(Q, owner, edge, np.asarray(S @ start), way=spread_way(S, flow(P, quads, sharp)), calm=spread(S, knobs.get("calm"))) @ S3 * alpha
     if len(wire):  # lines on their own, so none of them worms along the sheet
-        bend = bend + O.T @ wire_energy(wire, np.asarray(own @ start), N) @ O * alpha
-    for turn in range(rounds):
+        bend = bend + O.T @ wire_energy(wire, np.asarray(own @ start), N, calm=tame) @ O * alpha
+    soft = spread(S, knobs.get("calm"))
+    pull, push_ = csr_matrix((3 * n, 3 * n)), np.zeros(3 * n)
+    for turn in range(rounds + (3 if ONE else 0)):  # the last rounds only choose the single bends
+        if ONE and turn >= rounds:  # any earlier and it would freeze a crown that has not risen yet
+            E, e = single_bend(Q, owner, edge, np.asarray(S @ V), soft)
+            if E is not None:
+                pull, push_ = S3.T @ E @ S3 * alpha * ONE, S3.T @ e * alpha * ONE
         H = []
         for v in range(n):
             if v in W:
                 A = firm[v] * W[v] + (np.outer(along[v], along[v]) / 4.0 if along is not None and v in along else 0)
             else:
-                A = np.outer(N[v], N[v]) / KEEP**2
-            H.append(csr_matrix(A))
-        H = O.T @ block_diag(H, "csr") 
-        K = bend + H @ O
-        rest = H @ P.ravel() - K @ start.ravel()
+                A = np.outer(N[v], N[v]) / still[v] ** 2
+            H.append(A)
+        H = O.T @ blocks(H)
+        K = bend + pull + H @ O
+        rest = H @ P.ravel() + push_ - K @ start.ravel()
         u = splu((B.T @ K @ B + identity(col) * 1e-9).tocsc()).solve(B.T @ rest)
         V = start + (B @ u).reshape(-1, 3)
         d = np.asarray(own @ V) - P
         for v, w in W.items():  # nothing leaves what its photos allow, however much calmer it would be
             firm[v] *= 1 + max(0.0, np.sqrt(d[v] @ w @ d[v]) / 1.5 - 1) ** 2
     return V, np.asarray(own @ V), dict(fine=count, sheet_points=len(owner))
+
+
+def settle(P, V, quads, folds, lines, middle, rounds=6):
+    """The sheet has its shape, now every line slides along it until it lies where it was drawn.
+
+    Shaping trades a few mm of a line's place for calm. A shut line or a fuel door shows that as a kink, although the metal is smooth.
+    Sliding along the sheet leaves its shape alone. P: where the lines were drawn. Returns control points, skin at the cage points, mm slid"""
+    n = len(P)
+    sharp, fold = folds
+    S, q, at, count = None, quads, dict(sharp), n
+    for _ in range(2):
+        M, q, at, *_e = subdivide(q, count, at)
+        S, count = M if S is None else M @ S, M.shape[0]
+    own = S[:n]
+    way, meets = {}, defaultdict(int)
+    for seq in lines:
+        for a, v, b in zip([seq[0], *seq[:-1]], seq, [*seq[1:], seq[-1]]):
+            t = P[b] - P[a]
+            way[v] = t / (np.linalg.norm(t) + 1e-9)
+            meets[v] += 1
+    V, k = V.copy(), np.array(sorted(way), int)
+    if not len(k):
+        return V, np.asarray(own @ V), 0.0
+    T, node = np.array([way[v] for v in k]), np.array([meets[v] > 1 for v in k])
+    for _ in range(rounds):
+        X = np.asarray(own @ V)
+        N = net.normals(X, quads)[k]
+        d = P[k] - X[k]
+        d -= (d * N).sum(1)[:, None] * N
+        u = T - (T * N).sum(1)[:, None] * N
+        u /= np.linalg.norm(u, axis=1)[:, None] + 1e-9
+        d -= np.where(node, 0.0, (d * u).sum(1))[:, None] * u  # along itself a line may slip
+        V[k] += d
+        mid = [v for v in k if v in middle]
+        V[mid, 1] = 0.0
+    slid = np.linalg.norm(np.asarray(own @ V)[k] - X[k], axis=1)
+    return V, np.asarray(own @ V), float(slid.max())

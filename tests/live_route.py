@@ -153,6 +153,29 @@ size = np.linalg.norm(P[Q] - P[np.roll(Q, -1, 1)], axis=2)
 need(np.percentile(size, 95) < 160 and np.median(size) > 50, "even net", np.percentile(size, [5, 50, 95]))
 (work / "cams.json").write_text(json.dumps(dict(cameras={})), encoding="utf8")
 need("hold_out" in car("proof", dict(spec, cameras="cams.json", paint=dict(images=dict(A="a.jpg", B="b.jpg", C="c.jpg"))), (1,))["reason"], "paint without proof")
+# Round after round: a line drawn a little too deep dents the door. The loop finds a cure, keeps it, and says what is left.
+bad = {k: np.array(v) for k, v in lines.items()}
+x = np.linspace(-900, 900, 41)
+bad["Mid"] = np.c_[x, 822 + 9 * np.sin(x / 1800 * 2 * np.pi * 3) + 16 * (1 - (x / 900) ** 2), np.full(41, 640.0)]
+bad["Front3"] = np.vstack([bad["Front3"][:19], [bad["Mid"][0]], bad["Front3"][20:]])
+bad["Rear3"] = np.vstack([bad["Rear3"][:19], [bad["Mid"][-1]], bad["Rear3"][20:]])
+(work / "bad.json").write_text(json.dumps({k: np.asarray(v).tolist() for k, v in bad.items()}), encoding="utf8")
+two = dict(panels, Door=["Belt: f > e", "Rear3: e > m2", "Mid: m2 > m1", "Front3: m1 > f"], Low=["Mid: m1 > m2", "Rear3: m2 > g", "Sill: g > h", "Front3: h > m1"])
+rough = dict(spec, lines="bad.json", panels=two, nodes=dict(nodes, m1="Mid@start", m2="Mid@end"), even_mm=120, folds={"Belt": dict(radius_mm=20)})
+(work / "rough.json").write_text(json.dumps(rough), encoding="utf8")
+(work / "ideas.json").write_text(json.dumps(dict(tries=[dict(must=True, why="photo A shows the belt edge rolling softer", set=[[["folds", "Belt", "radius_mm"], 24]]), dict(why="the middle line is drawn with a wobble", edit=[dict(op="smooth", line="Mid", points=3)])])), encoding="utf8")
+p = subprocess.run([sys.executable, "-B", str(code / "car.py"), "polish", str(work / "rough.json"), str(work / "better"), "--minutes", "0.7", "--jobs", "1", "--tries", str(work / "ideas.json"), "--full"], capture_output=True, text=True)
+r = json.loads(p.stdout.strip().splitlines()[-1])
+need(p.returncode in (0, 2), r)
+b = r["brief"]
+need(b["accepted"] >= 1 and b["score"][1] < 0.7 * b["score"][0], b)
+idea = json.loads((work / "better/report.json").read_text(encoding="utf8"))["agent_ideas"][0]
+need(idea["gain"] > 0, idea)
+need(json.loads((work / "better/best.json").read_text(encoding="utf8"))["folds"]["Belt"]["radius_mm"] == 24, "what a photo shows stays in")
+need((work / "better/whole.jpg").stat().st_size > 5000, "picture of the whole car")
+need((work / "better/body/Live.blend").is_file() and (work / "better/worst.jpg").stat().st_size > 5000, "body and picture")
+again = car("again", dict(json.loads((work / "better/best.json").read_text(encoding="utf8")), **{k: v for k, v in dict(lines="better/" + json.loads((work / "better/best.json").read_text(encoding="utf8"))["lines"]).items()}), (0, 2))
+need(again["brief"]["quads_per_half"] > 20, "best.json goes on from here")
 need("missing piece" in car("far", dict(spec, details="more.json", edits=[dict(op="connect", line="Crease@end", to="Rear3")]), (1,))["reason"], "wide gap")
 
 (work / "move.py").write_text(f"""

@@ -303,6 +303,12 @@ def job(a, folder):
         from live import run
 
         return run(src, folder, background)
+    if tool == "polish":
+        if any((a.blend, a.trial, a.registration, a.request, a.controls)):
+            raise ValueError("polish takes a live JSON, a fresh output folder, --minutes and --tries")
+        from polish import run
+
+        return run(src, folder, background, a.minutes, a.tries.resolve(strict=True) if a.tries else None, a.jobs)
     if tool == "design":
         from design import run
 
@@ -463,6 +469,7 @@ def main():
             "wire",
             "gloss",
             "live",
+            "polish",
             "hunt",
             "confirm",
             "photos",
@@ -482,6 +489,9 @@ def main():
     parser.add_argument("--full", action="store_true", help="Print the complete result summary")
     parser.add_argument("--controls", type=Path)
     parser.add_argument("--blender", default=os.environ.get("BLENDER_EXE", "blender"))
+    parser.add_argument("--minutes", type=float, default=30.0, help="polish: how long it may go on")
+    parser.add_argument("--tries", type=Path, help="polish: JSON with ideas of the agent")
+    parser.add_argument("--jobs", type=int, help="polish: trials side by side")
     parser.add_argument("--trial", action="store_true")
     parser.add_argument("--hints", action="store_true")
     parser.add_argument("--analysis-only", action="store_true")

@@ -27,6 +27,8 @@ python -B $T live live.json body
 3. Compare photo_shift_px_per_1000 of each edit. An edit that moves a traced line by more than 2 contradicts a photo. Correct the reading in `trace` or `wire` instead.
 4. Stop when missing is empty and large renders show no dent. missing names in plain words what was [agreed for every car](agreed.md) and is not there yet.
 
+When the drawing is complete and nothing is loose, let [polish](polish.md) do the rounds.
+
 ## Commands
 
 | op | What it does |

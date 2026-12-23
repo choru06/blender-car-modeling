@@ -8,7 +8,7 @@ import time
 import cv2 as cv
 import numpy as np
 from scipy.linalg import block_diag as dense
-from scipy.sparse import block_diag, csr_matrix, diags, identity, kron
+from scipy.sparse import csr_matrix, diags, identity, kron
 from scipy.sparse.linalg import splu
 from scipy.spatial import cKDTree
 import fairing
@@ -123,7 +123,7 @@ def halves(P):
     return right, j
 
 
-def solve(P, start, quads, folds, on, middle, W, paint_at, views, alpha=0.2, trust=0.05, rounds=6, keep=10.0, along=None, levels=2, log=None):
+def solve(P, start, quads, folds, on, middle, W, paint_at, views, alpha=0.2, trust=0.05, rounds=6, keep=10.0, along=None, levels=2, log=None, knobs=None):
     """As fairing.solve, with photos. views: list of (name, photo, camera, size). paint_at(fine points, fine quads, parent face) -> mask"""
     n = len(P)
     sharp, fold = folds
@@ -156,10 +156,13 @@ def solve(P, start, quads, folds, on, middle, W, paint_at, views, alpha=0.2, tru
             col += 1
     B = csr_matrix((V, (I, J)), (3 * n, col))
     O, S3 = kron(own, identity(3), "csr"), kron(S, identity(3), "csr")
-    wires = np.array([(a, v, b) for s in on.values() for a, v, b in zip(s[:-2], s[1:-1], s[2:]) if len({a, v, b}) == 3], int).reshape(-1, 3)
-    bend = S3.T @ fairing.energy(Q, owner, edge, np.asarray(S @ start), way=fairing.spread_way(S, fairing.flow(P, quads, sharp))) @ S3 * alpha
+    knobs = knobs or {}
+    wires, tame = fairing.threads(on, knobs.get("lines"))
+    believe = fairing.spread(S, knobs.get("trust"))
+    still = fairing.keeping(n, keep, knobs)
+    bend = S3.T @ fairing.energy(Q, owner, edge, np.asarray(S @ start), way=fairing.spread_way(S, fairing.flow(P, quads, sharp)), calm=fairing.spread(S, knobs.get("calm"))) @ S3 * alpha
     if len(wires):
-        bend = bend + O.T @ fairing.wire_energy(wires, np.asarray(own @ start), N0) @ O * alpha
+        bend = bend + O.T @ fairing.wire_energy(wires, np.asarray(own @ start), N0, calm=tame) @ O * alpha
     firm = np.ones(n)
     X = np.asarray(S @ start)
     creased = {v for e in fold for v in e}
@@ -169,8 +172,13 @@ def solve(P, start, quads, folds, on, middle, W, paint_at, views, alpha=0.2, tru
     seen = [Paint(name, im, c, size, X, q, use) for name, im, c, size in views]
     seen = [s for s in seen if len(s.at) > 400]
     V, fit = start.copy(), []
+    pull, push_, soft = csr_matrix((3 * n, 3 * n)), np.zeros(3 * n), fairing.spread(S, knobs.get("calm"))
     for turn in range(rounds):
         X = np.asarray(S @ V)
+        if fairing.ONE and turn >= 2 and turn % 2 == 0 and turn < rounds - 1:
+            E, e = fairing.single_bend(Q, owner, edge, X, soft)
+            if E is not None:
+                pull, push_ = S3.T @ E @ S3 * alpha * fairing.ONE, S3.T @ e * alpha * fairing.ONE
         T, raw = tipping(X, q)
         size = np.linalg.norm(raw, axis=1) + 1e-9
         N = raw / size[:, None]
@@ -180,11 +188,11 @@ def solve(P, start, quads, folds, on, middle, W, paint_at, views, alpha=0.2, tru
             if v in W:
                 A = firm[v] * W[v] + (np.outer(along[v], along[v]) / 4.0 if along is not None and v in along else 0)
             else:
-                A = np.outer(N0[v], N0[v]) / keep**2
-            H.append(csr_matrix(A))
-        H = O.T @ block_diag(H, "csr")
-        K = bend + H @ O
-        rhs = H @ P.ravel() - K @ V.ravel()
+                A = np.outer(N0[v], N0[v]) / still[v] ** 2
+            H.append(A)
+        H = O.T @ fairing.blocks(H)
+        K = bend + pull + H @ O
+        rhs = H @ P.ravel() + push_ - K @ V.ravel()
         G = (B.T @ K @ B + identity(col) * 1e-9).tocsc()
         rhs = B.T @ rhs
         if turn < rounds - 1 and trust > 0:
@@ -195,7 +203,7 @@ def solve(P, start, quads, folds, on, middle, W, paint_at, views, alpha=0.2, tru
                 m = len(s.at)
                 D = csr_matrix((g.ravel(), (np.repeat(np.arange(m), 3), (s.at[:, None] * 3 + [0, 1, 2]).ravel())), (m, 3 * count))
                 L = (D @ T @ S3 @ B).tocsr()
-                w = trust * s.k / max(s.s, 4.0) ** 2
+                w = trust * s.k / max(s.s, 4.0) ** 2 * (1.0 if believe is None else believe[s.at])
                 G = G + (L.T @ diags(w) @ L).tocsc()
                 rhs = rhs + L.T @ (w * s.r)
                 side.append(np.asarray(L.T @ (s.A * w[:, None])))
@@ -237,9 +245,9 @@ def edge_points(q, rows=2):
 class Sheet:
     """The fine sheet of a cage, the photos on it, and what one photo says about a shape"""
 
-    def __init__(self, P, start, quads, folds, on, middle, W, along, owner, look, skip=(), hide=None):
+    def __init__(self, P, start, quads, folds, on, middle, W, along, owner, look, skip=(), hide=None, knobs=None):
         self.a = (P, start, quads, folds, on, middle, W)
-        self.along = along
+        self.along, self.knobs = along, knobs or {}
         S, q, at, count, fold, parent = None, quads, dict(folds[0]), len(P), folds[1], np.arange(len(quads))
         for _ in range(2):
             M, q2, at, edges, _o = fairing.subdivide(q, count, at)
@@ -262,6 +270,9 @@ class Sheet:
                 self.skipped.add(o)
         paint = [next((c for p, c in look if fnmatchcase(o, p)), "paint") == "paint" for o in self.own]
         self.kind = np.array([a and o not in self.skipped for a, o in zip(paint, self.own)])
+        lit = np.zeros(len(P), bool)
+        lit[np.unique(np.asarray(quads)[self.kind])] = True
+        self.knobs = {**self.knobs, "lit": lit}  # only where light speaks may the sheet leave its first shape by more than a few mm
         self.hide = cKDTree(np.vstack([hide, hide * [1, -1, 1]])) if hide is not None and len(hide) else None
 
     def paint_at(self, X, q, parent):
@@ -287,18 +298,13 @@ class Sheet:
         return out
 
 
-class Search:
-    """Whole lines move out or in, one by one and in pairs, and the sheet between them follows.
+class Lines:
+    """Whole lines that may move in depth, and how the sheet between them follows"""
 
-    The solver only walks downhill. Whether a groove goes in or stands out is another valley, so that is tried here first."""
-
-    def __init__(self, sheet, views, seed=3):
+    def __init__(self, sheet):
         P, start, quads, folds, on, middle, W = sheet.a
         self.sheet, self.P, n = sheet, P, len(P)
         self.N = net.normals(P, quads)
-        self.X0, self.seen = sheet.look_at(start, views)
-        rng = np.random.default_rng(seed)
-        self.pick = [rng.permutation(len(o.g))[:1500] for o in self.seen]
         E = np.unique(np.sort(np.stack([quads, np.roll(quads, -1, 1)], 2).reshape(-1, 2), 1), axis=0)
         A = csr_matrix((np.ones(2 * len(E)), (np.r_[E[:, 0], E[:, 1]], np.r_[E[:, 1], E[:, 0]])), (n, n))
         self.L = (diags(np.asarray(A.sum(1)).ravel()) - A).tocsr()
@@ -324,11 +330,6 @@ class Search:
                 if name == k or len(here) > 12:
                     self.lines[name] = (set(here), self.field(weight, fixed))
                     self.open[name] = self.open[k] * (1 if name == k else 0.7)
-        self.fine = {k: np.asarray(sheet.S @ f) for k, (_, f) in self.lines.items()}
-        faces = [set(map(int, f)) for f in quads]
-        touch = {k: {i for i, f in enumerate(faces) if f & s} for k, (s, _) in self.lines.items()}
-        ks = list(self.lines)
-        self.pairs = [(a, b) for i, a in enumerate(ks) for b in ks[i + 1 :] if a.endswith("|tilt") == b.endswith("|tilt") and touch[a] & touch[b]]
 
     def field(self, weight, fixed):
         u = np.zeros(len(self.P))
@@ -338,6 +339,31 @@ class Search:
         if len(rest):
             u[rest] = splu(self.L[rest][:, rest].tocsc()).solve(-(self.L[rest][:, held] @ u[held]))
         return u[:, None] * self.N
+
+    def find(self, name):
+        """Which chain holds a line of this name"""
+        return next((k for k in self.lines if not k.endswith("|tilt") and name in k.split("+")), None)
+
+    def shift(self, amp):
+        return sum((a * self.lines[k][1] for k, a in amp.items() if a), np.zeros_like(self.P))
+
+
+class Search(Lines):
+    """Whole lines move out or in, one by one and in pairs, and the sheet between them follows.
+
+    The solver only walks downhill. Whether a groove goes in or stands out is another valley, so that is tried here first."""
+
+    def __init__(self, sheet, views, seed=3):
+        super().__init__(sheet)
+        quads = sheet.a[2]
+        self.X0, self.seen = sheet.look_at(sheet.a[1], views)
+        rng = np.random.default_rng(seed)
+        self.pick = [rng.permutation(len(o.g))[:1500] for o in self.seen]
+        self.fine = {k: np.asarray(sheet.S @ f) for k, (_, f) in self.lines.items()}
+        faces = [set(map(int, f)) for f in quads]
+        touch = {k: {i for i, f in enumerate(faces) if f & s} for k, (s, _) in self.lines.items()}
+        ks = list(self.lines)
+        self.pairs = [(a, b) for i, a in enumerate(ks) for b in ks[i + 1 :] if a.endswith("|tilt") == b.endswith("|tilt") and touch[a] & touch[b]]
 
     def cost(self, X):
         N, out = net.normals(X, self.sheet.q), []
@@ -383,13 +409,6 @@ class Search:
             step /= 2
         return now, amp
 
-    def find(self, name):
-        """Which chain holds a line of this name"""
-        return next((k for k in self.lines if not k.endswith("|tilt") and name in k.split("+")), None)
-
-    def shift(self, amp):
-        return sum((a * self.lines[k][1] for k, a in amp.items() if a), np.zeros_like(self.P))
-
 
 def chains(on, P):
     """Lines that run on into each other move as one: a step between two doors is no design"""
@@ -415,10 +434,25 @@ def chains(on, P):
         yield names, seq
 
 
-def refine(sheet, views, held, strength=1.0, trust=4.0, seconds=90.0, hints=None):
+def mean_error(sheet, V, views):
+    rows = sheet.score(V, views)
+    return round(float(np.mean([r["error"] for r in rows.values()])), 3) if rows else None
+
+
+def refine(sheet, views, held, strength=1.0, trust=4.0, seconds=90.0, hints=None, known=None, prove=False):
     """Search, solve, and prove it on photos that took no part. Returns control points, skin at the cage points and the record"""
     P, start, quads, folds, on, middle, W = sheet.a
-    plain, Xp, _ = fairing.solve(P, start, quads, folds, on, middle, W, 2.0 * strength, along=sheet.along)
+    if known is not None:  # a trial of the polish loop: the search was done before, only the sheet is solved again
+        lines = Lines(sheet)
+        by = lines.shift({k: a for k, a in known.items() if k in lines.lines})
+        V, X, info = solve(P + by, start + by, quads, folds, on, middle, W, sheet.paint_at, views, alpha=20.0 * strength, trust=trust, keep=15.0, along=sheet.along, rounds=9, knobs=sheet.knobs)
+        sheet.by, proof = by, {}
+        if prove and held:  # photos that took no part, asked once at the very end
+            plain = fairing.solve(P, start, quads, folds, on, middle, W, 2.0 * strength, along=sheet.along, knobs=sheet.knobs)[0]
+            a, b = sheet.score(plain, held), sheet.score(V, held)
+            proof = {k: dict(before=a[k], after=b[k]) for k in a if k in b}
+        return V, X, dict(used=True, known=True, moved_lines_mm=known, photos=info["photos"], fit_error=mean_error(sheet, V, views), held_out=[h[0] for h in held], proof=proof, unsure=[])
+    plain, Xp, _ = fairing.solve(P, start, quads, folds, on, middle, W, 2.0 * strength, along=sheet.along, knobs=sheet.knobs)
     search = Search(sheet, views)
     note = dict(photos=[o.name for o in search.seen], held_out=[h[0] for h in held], panels_not_used=sorted(sheet.skipped))
     if len(search.seen) < 3:
@@ -447,8 +481,10 @@ def refine(sheet, views, held, strength=1.0, trust=4.0, seconds=90.0, hints=None
         if c < now:
             now, amp = c, other
     by = search.shift(amp)
-    V, X, info = solve(P + by, start + by, quads, folds, on, middle, W, sheet.paint_at, views, alpha=20.0 * strength, trust=trust, keep=15.0, along=sheet.along, rounds=9)
+    V, X, info = solve(P + by, start + by, quads, folds, on, middle, W, sheet.paint_at, views, alpha=20.0 * strength, trust=trust, keep=15.0, along=sheet.along, rounds=9, knobs=sheet.knobs)
+    sheet.by = by
     note |= dict(moved_lines_mm={k: round(a, 1) for k, a in amp.items() if a}, unsure=unsure, hints_without_line=unknown)
+    note["fit_error"] = mean_error(sheet, V, views)
     note["fitted"] = [float(np.mean(info["fits"][i])) for i in (0, -1)]
     if held:
         a, b = sheet.score(plain, held), sheet.score(V, held)
@@ -456,5 +492,6 @@ def refine(sheet, views, held, strength=1.0, trust=4.0, seconds=90.0, hints=None
         note["proof"] = {k: dict(before=a[k], after=b[k]) for k in both}
         gain = np.mean([a[k]["error"] - b[k]["error"] for k in both]) if both else 0.0
         if gain <= 0.2:
+            sheet.by = 0.0
             return plain, Xp, dict(note, used=False, why="The photos that were held out are not explained better, so the shape found was thrown away")
     return V, X, dict(note, used=True)
