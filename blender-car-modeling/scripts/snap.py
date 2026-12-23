@@ -9,7 +9,7 @@ from flowline import audit, waves
 from quality import check, file_id, flag, project, projection, read, result, write
 
 KINDS = ("gap", "step")
-FIELDS = {"edge", "bright", "window_px", "views", "both_sides", "control", "max_move_mm", "stiff", "fixed_ends", "symmetric", "meets", "meets_mm", "plan"}
+FIELDS = {"edge", "bright", "window_px", "views", "both_sides", "control", "max_move_mm", "stiff", "fixed_ends", "symmetric", "meets", "meets_mm", "plan", "keep_depth"}
 
 
 def basis(k, t):
@@ -138,6 +138,9 @@ def known(rule, paths):
     for key, put in (("meets", "_meets"), ("plan", "_plan")):
         if not rule.get(key):
             continue
+        if key == "meets" and isinstance(rule[key], (int, float)):
+            rule[put] = np.array([[-1e4, rule[key]], [1e4, rule[key]]], float)
+            continue
         row = next((p for p in paths if p["id"] == rule[key]), None)
         check(row, f"{key}: no line named {rule[key]}")
         X = even(np.asarray(row["marks_mm"], float), 400)
@@ -150,6 +153,20 @@ def known(rule, paths):
             slope = (c[-1, 1] - c[-60, 1]) / max(c[-1, 0] - c[-60, 0], 1)
             rule[put] = np.vstack([c, [c[-1, 0] + 400, c[-1, 1] + 400 * slope]])
     return rule
+
+
+def meeting(p, X, paths):
+    """Ends that already lie on another line. A shut line that runs into the sill must still do so afterwards."""
+    out = []
+    for i in (0, -1):
+        for q in paths:
+            if q["id"] == p["id"]:
+                continue
+            Z = np.asarray(q["marks_mm"], float)
+            if np.linalg.norm(np.clip(X[i], Z.min(0), Z.max(0)) - X[i]) < 3 and np.linalg.norm(even(Z, 1500) - X[i], axis=1).min() < 3:
+                out.append(i)
+                break
+    return tuple(out)
 
 
 def numbered(clicks, edges):
@@ -261,11 +278,16 @@ def solve(X, views, spec, windows, skip=None):
                 z.append(np.sign(d) * np.sqrt(2 * (np.sqrt(1 + d * d) - 1)) * np.sqrt(50 / len(d)))
             z.append(((B0 @ c - X) / hold[:, None])[::4].ravel())
             z += [4 * d for d in depth(B0 @ c, spec)]
+            if spec.get("keep_depth") and not spec.get("_new"):
+                # Pictures from the side say little about how far out a door gap lies. The body lines it crosses do.
+                z.append((B0 @ c - X)[::4, 1] / 6)
             if not spec.get("_new"):
                 # Other lines meet at the ends. The line may move sideways onto its edge but must not grow or shrink.
                 Y = B0 @ c
                 for i, j in ((0, 8), (-1, -9)):
                     z.append(np.atleast_1d((Y[i] - X[i]) @ (X[i] - X[j]) / max(np.linalg.norm(X[i] - X[j]), 1e-6) / 2))
+                    if i in spec.get("_met", ()):
+                        z.append((Y[i] - X[i]) * 4)
             z.append((D3 @ c * stiff / 40).ravel())  # prefer a calm curve, not the shape of the rough one
             return np.concatenate(z)
 
@@ -287,7 +309,10 @@ def simplest(X, views, spec, windows):
         gap = [np.abs(((v.px(basis(k, e["t"]) @ np.linalg.lstsq(basis(k, np.linspace(0, 1, len(got[0]))), got[0], rcond=None)[0], side) - e["q"]) * e["n"]).sum(1)) / v.scale
                for v, side, e, _ in got[1]]  # fmt: skip
         off = float(np.mean([np.percentile(g, 80) for g in gap]))
-        worth = off + 0.6 * max(0, waves(got[0])[0] - 1)
+        # A curve that is too plain cuts a real corner and simply loses sight of the edge there. That counts as an error.
+        lost = 1 - float(np.mean([e["part"] for _, _, e, _ in got[1]]))
+        off += 6 * max(0.0, lost - 0.05) + 1.5 * (len(views) - len(got[1])) / max(len(views), 1)
+        worth = off + 0.6 * max(0, waves(got[0], side_only=bool(spec.get("_over")))[0] - 1)
         if best is None or worth < 0.85 * best[0]:
             best = (worth, got)
         if off < 0.9:
@@ -314,6 +339,7 @@ def run(src, dst):
     views = {n: View(n, c, (src.parent / spec["images"][n]).resolve(strict=True)) for n, c in req["cameras"].items() if n in spec["images"]}
     check(len(views) >= 2, "Give at least two registered pictures")
     issues, rows, sheet, fresh = [], {}, [], set()
+    before = [dict(p, marks_mm=list(p["marks_mm"])) for p in req["paths"] if p.get("marks_mm")]  # as they met at the start
     edges = read((src.parent / spec["hunt"]).resolve(strict=True))["edges"] if spec.get("hunt") else {}
     for p in spec.get("new", []):
         check(p.get("id") and p["id"] not in {q["id"] for q in req["paths"]}, "Each new line needs its own id")
@@ -335,9 +361,11 @@ def run(src, dst):
         check(not set(rule) - FIELDS, f"{p['id']}: use " + ", ".join(sorted(FIELDS)))
         check(rule.get("edge", "step") in KINDS and rule.get("bright") in (None, "above", "below", "outside", "inside"),
               f"{p['id']}: edge is gap or step, bright is above, below, outside or inside")
-        rule = dict(known(rule, req["paths"]), _new=p["id"] in fresh)
+        rule = dict(known(rule, req["paths"]), _new=p["id"] in fresh, _over=p.get("type") == "shut" and abs(np.median(np.asarray(p["marks_mm"], float)[:, 1])) > 400)
         check(not p.get("closed"), f"{p['id']}: split a closed line at its corners first")
         X = even(np.asarray(p["marks_mm"], float), 161)
+        if not rule["_new"]:
+            rule["_met"] = meeting(p, X, before)
         use = []
         for n, v in views.items():
             if rule.get("views") and n not in rule["views"]:
@@ -413,8 +441,9 @@ def run(src, dst):
             cv.putText(tile, f"{p['id']}  {v.name}{'' if side > 0 else ' far'}  {fit[v.name + ('' if side > 0 else ' far')][0]:.1f} px", (6, 15), 0, 0.42, (255, 255, 255), 1, cv.LINE_AA)
             sheet.append(tile)
         p["marks_mm"] = np.round(Y[::2], 3).tolist()
-        p.pop("max_cv", None)
-    audit({p["id"]: (p["marks_mm"], p.get("closed")) for p in req["paths"] if p["id"] in rows}, issues)
+        p.update(tol_mm=0.4, max_cv=48)  # already calm, so the draft must copy it and not smooth it again
+    audit({p["id"]: (p["marks_mm"], p.get("closed")) for p in req["paths"] if p["id"] in rows}, issues,
+          over={p["id"] for p in req["paths"] if p.get("type") == "shut"})
     check(rows or issues, "No path matches lines")
     write(dst / "request.json", req)
     for page in range(0, len(sheet), 30):

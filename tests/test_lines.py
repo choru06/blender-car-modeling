@@ -26,6 +26,8 @@ def test_car_lines_are_straight_or_calm():
     wavy = flat + np.c_[0 * T, 0 * T, 8 * np.sin(6 * np.pi * T)]
     assert [flowline.waves(p)[0] for p in (flat, arc)] == [0, 0]
     assert flowline.waves(once)[0] == 1 and flowline.waves(wavy)[0] > 3
+    big = flat + np.c_[0 * T, 0 * T, 45 * np.sin(6 * np.pi * T)]
+    assert flowline.waves(big)[0] > 3, "A large wave is no corner"
     nibbled = arc + np.c_[0 * T, 0 * T, 1.6 * np.sin(np.arange(161) * 1.1)]
     corner = np.vstack([flat[:80], flat[79] + np.c_[0 * T[:80], 0 * T[:80], -T[:80] * 900]])
     assert flowline.rough(nibbled)[0] > 0.8 > flowline.rough(arc)[0]
@@ -41,6 +43,18 @@ def test_mirror_and_exceptions():
     with pytest.raises(ValueError):
         flowline.excuses({"bad": "because"}, {"bad"})
     assert flowline.excuses({"bad": dict(reason="One sided exhaust cut-out", seen_in=["rear.jpg"])}, {"bad"}) == {"bad"}
+
+
+def test_door_gap_rides_over_the_ridges():
+    z = 1100 - 750 * T
+    gap = np.c_[260 + 12 * T * (1 - T), 760 + 100 * T + 14 * np.sin(5 * np.pi * T), z]
+    issues = []
+    flowline.audit(dict(Gap=(gap, False)), issues)
+    assert [i["code"] for i in issues] == ["WAVY_LINE"]
+    flowline.audit(dict(Gap=(gap, False)), quiet := [], over={"Gap"})
+    assert not quiet
+    flowline.audit(dict(Gap=(gap + np.c_[12 * np.sin(5 * np.pi * T), 0 * T, 0 * T], False)), bad := [], over={"Gap"})
+    assert bad, "Shaky from the side is wrong for every line"
 
 
 def camera(eye, look, f=1500, size=(1600, 1000)):
@@ -103,6 +117,20 @@ def test_snap_starts_from_unmatched_clicks(scene):
     put(src, dict(request="paths.json", images={n: n + ".png" for n in cams}, new=[new], lines={}))
     with pytest.raises(ValueError, match="one picture"):
         snap.run(src, root / "out")
+
+
+def test_snap_keeps_lines_together(scene):
+    root, truth, cams = scene
+    frame = dict(family="doors", type="shut", side="paired", mirror=True, source="test")
+    rough = truth + 5 * np.sin(np.pi * T)[:, None] * [0, 1, 1]
+    paths = [dict(frame, id="Gap", marks_mm=rough.tolist()), dict(frame, id="Post", marks_mm=[[800, 820, 400], [800, 820, 1200]])]
+    put(root / "paths.json", dict(cameras=cams, paths=paths))
+    src = put(root / "snap.json", dict(request="paths.json", images={n: n + ".png" for n in cams}, lines={"Gap": dict(edge="gap", window_px=10)}))
+    (root / "out").mkdir()
+    snap.run(src, root / "out")
+    made = np.array(json.loads((root / "out/request.json").read_text())["paths"][0]["marks_mm"])
+    assert np.linalg.norm(made[-1] - truth[-1]) < 2, "The end lay on the post and must stay there"
+    assert np.percentile(spread(made, truth), 95) < 3
 
 
 def test_hunt_marks_only_what_is_not_drawn(scene):
@@ -244,3 +272,14 @@ def test_fading_crease_limit():
     deep = numeric_limit(pts, quads, sharp, 6)[: len(pts)]
     inner = [y * n + x for y in range(1, n - 1) for x in range(1, n - 1)]
     assert np.abs((net.limit_matrix(topo) @ pts)[inner] - deep[inner]).max() < 2e-3
+
+
+def test_older_surveys_open_the_new_slots():
+    from vehicle_plan import ADDED, template, upgrade
+
+    plan = template({})
+    plan["features"]["hood"]["state"] = "present"
+    for k in ADDED:
+        plan["features"].pop(k)
+    assert ADDED <= set(upgrade(plan)["features"]) and plan["features"]["hood"]["state"] == "present"
+    assert upgrade(dict(features={})) == dict(features={})

@@ -37,10 +37,18 @@ def _bends(q, t, least):
             out[k - 1 : k + 2] = [[sum(b[0] for b in out[k - 1 : k + 2]), out[k - 1][1], out[k + 1][2]]]
         else:
             out.pop(k)
+    # A corner turns within a hand's width. A big bend that takes its time is still a bend.
+    short = max(1, int(round(90 / (t[1] - t[0]))))
+    total = np.r_[0, np.cumsum(turn)]
+    for b in out:
+        s = total[b[1] : b[2] + 1]
+        gap = min(short, len(s) - 1)
+        peak = float(np.abs(s[gap:] - s[: len(s) - gap]).max()) if gap > 0 else 0.0
+        b.append(peak >= CORNER and peak > 0.75 * abs(b[0]))
     return out
 
 
-def waves(points, closed=False, least=2.5):
+def waves(points, closed=False, least=2.5, side_only=False):
     """Number of times a line changes the way it bends, seen from the side, from above and from the front."""
     p = np.asarray(points, float)
     if closed or len(p) < 4:
@@ -53,13 +61,13 @@ def waves(points, closed=False, least=2.5):
         return 0, []
     q, t = _even(p, max(4.0, length / 200))
     worst, where = 0, []
-    for axes in ((0, 2), (0, 1), (1, 2)):
+    for axes in ((0, 2),) if side_only else ((0, 2), (0, 1), (1, 2)):
         flat = q[:, axes]
         if np.linalg.norm(np.ptp(flat, axis=0)) < 0.5 * length:
             continue  # seen almost end on, every wobble looks like a bend
         b = _bends(flat, t, least)
         # Lines with corners change direction there on purpose. Count only the calm stretches between them.
-        turns = [k for k in range(1, len(b)) if abs(b[k][0]) < CORNER and abs(b[k - 1][0]) < CORNER]
+        turns = [k for k in range(1, len(b)) if not b[k][3] and not b[k - 1][3]]
         if len(turns) > worst:
             worst, where = len(turns), [q[b[k][1]].round(1).tolist() for k in turns]
     return worst, where
@@ -111,13 +119,15 @@ def excuses(raw, names):
     return set(raw)
 
 
-def audit(curves, issues, allow=(), severity="REVIEW", limit=2.0):
-    """curves: name -> (points, closed). allow: lines with a proven exception."""
+def audit(curves, issues, allow=(), severity="REVIEW", limit=2.0, over=()):
+    """curves: name -> (points, closed). allow: lines with a proven exception.
+    over: joints that run up the body side. Seen from the front they ride over every ridge, so only the side view must be calm."""
     out = {}
     for n, (p, closed) in curves.items():
         if n in allow:
             continue
-        k, where = waves(p, closed)
+        flank = n in over and np.median(np.abs(np.asarray(p, float)[:, 1])) > 400
+        k, where = waves(p, closed, side_only=flank)
         gap = lopsided(p) if not closed else 0.0
         if k > 1:
             out[n] = k

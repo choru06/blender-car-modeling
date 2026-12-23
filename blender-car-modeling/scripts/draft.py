@@ -6,7 +6,7 @@ from quality import file_id
 import numpy as np
 from quality import read, write, array, check, flag, projection, intersect, valid_name
 from photo_data import fold, base
-from vehicle_plan import CATALOG, KINDS, fingerprint
+from vehicle_plan import CATALOG, KINDS, fingerprint, upgrade
 from curve_math import fit
 from line_review import render
 from overview import summarize
@@ -122,6 +122,7 @@ def run(src, request, dest, blend, proof, previous, background, blender, *, prep
         plan, job, issues = read(src), read(request), []
     else:
         plan, job, issues = prepared
+    upgrade(plan)
     landmarks = job.get("landmarks", {})
     cameras = job.get("cameras", {})
     if proof:
@@ -262,7 +263,8 @@ def run(src, request, dest, blend, proof, previous, background, blender, *, prep
     shapes = audit_shape(geo["curves"], bindings, issues)
     from flowline import audit
 
-    audit({n: (c["points_mm"], c["cyclic"]) for n, c in geo["curves"].items() if bindings.get(n, {}).get("role") != "section"}, issues)
+    audit({n: (c["points_mm"], c["cyclic"]) for n, c in geo["curves"].items() if bindings.get(n, {}).get("role") != "section"}, issues,
+          over={n for n, b in bindings.items() if b.get("role") == "shut"})
     from corner_watch import candidates, focus_rows
 
     local = candidates(geo["curves"], generated, bindings, issues)

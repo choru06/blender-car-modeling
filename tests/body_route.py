@@ -162,7 +162,10 @@ for key in ("H1", "H2"):
         dict(id=n, curve=n + ".direct", side="negative", basis="shut",
              pixel=project(P, truth_lines[n][3] / 1000).tolist()) for n in held_out + ["Rail", "Shoulder"]])  # fmt: skip
 car("spotcheck", put("held.json", dict(photos=photos)), "check", "--blend", blend, code=2)
+over = dict(reason="Test guide that crosses hood, screen, roof and deck in one stroke", seen_in=["H1.png"])
 car("estimate", put("estimate.json", dict(
+    exceptions={f"{n}.{k}": over for n in ("Rail", "Shoulder", "HoodSide", "DeckSide") for k in ("direct", "opposite")}
+    | {f"ScreenCut.{k}": dict(over, reason="Coarse cutting loop of the test body, its corners overshoot a little") for k in ("direct", "opposite")},
     vehicle="Analytic body", variant="benchmark", car=size, draft="draft", held="check/report.json",
     absent={k: "Smooth test body" for k in ("roof_rail", "roof_parts", "grille", "front_duct", "front_lip", "front_fold", "side_duct",
                                             "side_fold", "rear_opening", "rear_fold", "roof_fold")},

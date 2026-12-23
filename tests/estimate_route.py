@@ -177,6 +177,23 @@ car("spotcheck", held(0, "bad-click.json", 160), "bad-click", "--blend", blend, 
 cases["click"] = (dict(base, held="bad-click/report.json"), "HELD_POINT_MISS")
 nohold = {k: v for k, v in base.items() if k != "held"}
 cases["photos"] = (nohold, "HELD_PHOTOS_MISSING")
+bad = copy.deepcopy(base)
+del bad["found"]["hood_ribs"]
+cases["hunt"] = (bad, "CHARACTER_LINE_OPEN")
+# The draft only notes a wavy line. The checkpoint must refuse it, and accept it with a real reason.
+shaky = copy.deepcopy(paths)
+row = next(p for p in shaky if p["id"] == "Belt")
+ends = np.array(row["marks_mm"], float)[[0, -1]]
+t = np.linspace(0, 1, 81)[:, None]
+row.update(marks_mm=(ends[0] + (ends[1] - ends[0]) * t + [0, 0, 14] * np.sin(8 * np.pi * t)).tolist(), tol_mm=0.4, max_cv=48)
+put("shaky.json", dict(cameras={k: cams[k] for k in ("A", "B")}, paths=shaky))
+car("draft", work / "lineplan.json", "shaky", "--request", work / "shaky.json", code=2)
+car("spotcheck", held(name="shaky-held.json"), "shaky-check", "--blend", work / "shaky/Draft.blend", code=2)
+wavy = dict(base, draft="shaky", held="shaky-check/report.json")
+cases["wavy"] = (wavy, "WAVY_LINE")
+real = {f"Belt.{k}": dict(reason="This invented car has a rippled belt moulding", seen_in=["A.png"]) for k in ("direct", "opposite")}
+r = car("estimate", put("case-excused.json", dict(wavy, exceptions=real)), "case-excused", code=2)
+need("WAVY_LINE" not in r["codes"], r)
 for name, (spec, code) in cases.items():
     r = car("estimate", put(f"case-{name}.json", spec), "case-" + name, code=2)
     need(r["approval_state"] == "BLOCKED" and r["status"] == "FAIL" and code in r["codes"], name, r)

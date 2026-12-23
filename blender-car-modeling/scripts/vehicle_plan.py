@@ -89,6 +89,14 @@ def template(sources):
     )
 
 
+def upgrade(plan):
+    """A survey begun with an older version lacks the newer slots. Open them instead of losing their lines."""
+    if plan.get("features"):
+        for k in sorted(ADDED - set(plan["features"])):
+            plan["features"][k] = template({})["features"][k]
+    return plan
+
+
 def fingerprint(data):
     def simple(x):
         if isinstance(x, np.ndarray):

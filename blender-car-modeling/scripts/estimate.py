@@ -56,8 +56,13 @@ SKIP = {
     "SPOT_ONLY",
     "SPOT_RESIDUAL",
     "SPOT_FULL_SPAN",
+    # Judged again on the actual curves below. The softer note of the draft must not hide that verdict.
+    "WAVY_LINE",
+    "NIBBLED_LINE",
+    "NOT_MIRRORED",
 }
 KOREAN = {
+    "LINE_EXCEPTION": "실차가 원래 그렇다고 보고 굴곡을 남긴 선",
     "ESTIMATED_CURVE": "사진 대조점이 없는 선",
     "WEAK_DRAFT_DEPTH": "깊이 근거가 약한 선",
     "DRAFT_OPPOSITE_PENDING": "반대편을 대칭으로 추정한 선",
@@ -408,7 +413,9 @@ def run(src, dst, previous, background):
     audit_shape(curves, bindings, fresh)
     audit_joins(curves, spec.get("joins", []), fresh)
     calm = {n: (c["points_mm"], c["cyclic"]) for n, c in curves.items() if bindings.get(n, {}).get("role") != "section"}
-    audit(calm, fresh, excuses(spec.get("exceptions"), curves), "FAIL")
+    audit(calm, fresh, excuses(spec.get("exceptions"), curves), "FAIL", over={n for n in calm if bindings.get(n, {}).get("role") == "shut"})
+    for n, r in (spec.get("exceptions") or {}).items():
+        flag(fresh, "LINE_EXCEPTION", n, str(r["reason"]), "REVIEW", seen_in=r["seen_in"])
     from hunt import answered
 
     # Surfaces come after this checkpoint, so every kind of character line is drawn or shown to be absent by now.
