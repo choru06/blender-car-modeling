@@ -100,10 +100,22 @@ def test_one_photo_cannot_say_how_deep(studio):
     (root / "o").mkdir()
     r = tracer.run(root / "t.json", root / "o")
     assert [i["where"] for i in r["issues"] if i["code"] == "ONE_PHOTO_ONLY"] == ["Bar"]
+    assert "Bar" in [i["where"] for i in r["issues"] if i["code"] == "DEPTH_UNSURE"]
     spec["clicks"]["A"]["Opening.7"] = [[0, 0], [1, 1]]
     (root / "t.json").write_text(json.dumps(spec))
     with pytest.raises(ValueError, match="Line.0"):
         tracer.run(root / "t.json", root / "o")
+
+
+def test_sides_of_a_photo_from_straight_behind(studio):
+    root, _, _, _, cams = studio
+    clicks, _ = story(cams, 0, np.random.default_rng(1))
+    lines = dict(Opening=dict(runs=[2, 2, 2, 2], closed=True), Bar=dict(runs=[3], edge="gap"), Post=dict(runs=[2], edge="gap"))
+    spec = dict(images={n: n + ".png" for n in cams}, cameras=cams, clicks=clicks, lines=lines)
+    assert tracer.Net(dict(spec, clicks={n: {k + " right": v for k, v in q.items()} for n, q in clicks.items()}), root).obs[0]["s"] == [1]
+    behind = camera((9, 0.3, 1.2), (0, 0, 0.7))
+    with pytest.raises(ValueError, match="left or right"):
+        tracer.Net(dict(spec, cameras=dict(cams, A=behind)), root)
 
 
 def test_ends_close_and_the_sheet_stays_calm():

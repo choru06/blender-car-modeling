@@ -21,7 +21,7 @@ python -B $T live live.json body
 1. Enlarge the photo until one car detail fills the picture and lay a pixel grid over it. Read clicks there, not in the whole photo.
 2. Click the straight or calm part of each run and stop before the rounding begins. Two clicks for a straight run, three or four for a bent one. `trace` moves them onto the edge.
 3. Every line needs at least two photos from clearly different directions, better three or four.
-4. `Fog.1` is run 1 of line Fog on the near side of the car. `far` is the other side of the same photo, `both` a run across the middle seen on both sides. `part` marks a run that the picture or another part cuts off, so its ends do not count.
+4. `Fog.1` is run 1 of line Fog on the near side of the car. `far` is the other side of the same photo, `left` and `right` are the sides of the car itself and are needed for photos taken straight from the front or rear, `both` a run across the middle seen on both sides. `part` marks a run that the picture or another part cuts off, so its ends do not count.
 
 | Field | Meaning |
 | --- | --- |
@@ -45,6 +45,8 @@ Keep one or two photos out of the drawing and compare them afterwards. The media
 
 - median_px_per_1000 below 0.5 is good. LINE_OFF_EDGE names a run that leaves its edge.
 - misread lists clicks that contradict all other photos. They were left out. Look at a few of them: if they were right, the others are wrong.
+- CAMERA_LOST stops the work: most lines of one photo contradict all others.
+- DEPTH_UNSURE names a line, the direction and the distance it could move without any photo noticing. Most often that is how far a level line stands out at nose or tail. Look for a photo from above or from the side before you use `known`.
 - ONE_PHOTO_ONLY means the depth is a guess. Search for another picture.
 - corners shows trim_mm on both sides of each corner, the turn and how many photos agreed. ROUNDING_ASSUMED was not visible anywhere.
 - Open trace-*.jpg and look along every line. lines.json goes to `live`, request.json to the older tools.

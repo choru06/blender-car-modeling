@@ -98,6 +98,8 @@ class Net:
         self.c = np.array(self.c)
         eye = [-(Rotation.from_rotvec(c[:3]).as_matrix().T @ c[3:6]) for c in self.c]
         self.near = [1 if e[1] >= 0 else -1 for e in eye]
+        # From straight ahead or behind nobody can tell a near side. There the car's own left and right count.
+        self.plain = [abs(e[1]) > 0.12 * np.linalg.norm(e) for e in eye]
         self.sc = np.array([max(s) / 1000 for s in self.size])
         self.lines, self.off, self.ix, n = {}, {}, {}, 0
         for name, d in spec["lines"].items():
@@ -129,12 +131,20 @@ class Net:
             for key, uv in q.get("clicks", {}).items():
                 v, _, side = key.partition(" ")
                 k = self.views.index(v)
-                self.marks.append((i, k, {"": 1, "far": -1, "middle": 0}[side] * self.near[k], np.array(uv, float)))
+                self.marks.append((i, k, 0 if side == "middle" else self.side(side, k, name) * self.near[k], np.array(uv, float)))
             for axis, (value, sigma) in q.get("known", {}).items():
                 self.facts.append((i, "xyz".index(axis), float(value), float(sigma)))
         self.pts = np.array(self.pts, float).reshape(-1, 3)
         self.known = [(self.off[n] + (i % self.lines[n]["n"]), "xyz".index(a), float(v), float(s)) for n, i, a, v, s, *_ in spec.get("known", [])]
         self.joins = [(self.place(a), b, float(s)) for a, b, s in spec.get("joins", [])]
+
+    def side(self, word, i, where):
+        """1 is the near side of this photo, -1 the far one"""
+        check(word in ("", "near", "far", "left", "right"), f"{where}: use near, far, left, right or middle")
+        if word in ("left", "right"):
+            return self.near[i] * (1 if word == "right" else -1)
+        check(self.plain[i], f"{where} in {self.views[i]}: this photo looks along the car. Write left or right of the car instead of near and far.")
+        return -1 if word == "far" else 1
 
     def place(self, text):
         name, _, end = text.partition("@")
@@ -146,9 +156,9 @@ class Net:
         name, *words = key.split()
         name, _, r = name.rpartition(".")
         check(name in self.lines and r.isdigit() and int(r) < len(self.lines[name]["runs"]), f"{key}: write Line.0 for the first run")
-        check(set(words) <= {"near", "far", "both", "part"} and len(p) >= 2, f"{key}: near, far, both or part, and at least two clicks")
+        check(set(words) <= {"near", "far", "left", "right", "both", "part"} and len(p) >= 2, f"{key}: near, far, left, right, both or part, and at least two clicks")
         d = self.lines[name]
-        side = [1, -1] if "both" in words else [-1] if "far" in words else [1]
+        side = [1, -1] if "both" in words else [self.side(next((w for w in words if w != "part"), ""), i, key)]
         o = dict(l=name, r=int(r), v=i, s=side, cut="part" in words, p=p, key=key)
         self.take(o, p, self.window)
         o["w"] = 1.0 if o["snapped"] else 0.45
@@ -244,7 +254,7 @@ class Net:
         return X
 
 
-def solve(net, X, rounds, hold, trust=1.0):
+def solve(net, X, rounds, hold, trust=1.0, spread_of=False):
     """Levenberg steps on all cameras, points and lines at once"""
     nc, nv, np_ = 9, len(net.views), len(net.pts)
     F, G = nv * nc, nv * nc + 3 * np_
@@ -362,6 +372,22 @@ def solve(net, X, rounds, hold, trust=1.0):
         if not better:
             break
     net.c, net.pts, X = split(z)
+    if spread_of:  # how far each control point could move without the photos noticing
+        _, J = system(*split(z))
+        J = J[:, np.flatnonzero(free)]
+        C = np.linalg.inv((J.T @ J).toarray() + 1e-9 * np.eye(int(free.sum())))
+        C = C[-3 * net.n :, -3 * net.n :].reshape(net.n, 3, net.n, 3)
+        net.loose = np.zeros((net.n, 3))
+        for name, d in net.lines.items():
+            for ids in [net.off[name] + np.array(i) for i in net.ix[name]]:
+                t = np.gradient(X[ids], axis=0)
+                t /= np.linalg.norm(t, axis=1)[:, None] + 1e-9
+                for i, u in zip(ids, t):  # sliding along the line itself changes nothing
+                    A = np.eye(3) - np.outer(u, u)
+                    w, V = np.linalg.eigh(A @ C[i, :, i] @ A)
+                    m = V[:, -1] * np.sqrt(max(w[-1], 0)) * 100
+                    if np.linalg.norm(m) > np.linalg.norm(net.loose[i]):
+                        net.loose[i] = np.abs(m)
     return X
 
 
@@ -547,7 +573,7 @@ def run(src, dst):
     lost = 0
     for wide in (3.0, 2.0, 1.6):
         lost = again(net, X, wide)
-        X = solve(net, X, 8, hold, 0.5)
+        X = solve(net, X, 8, hold, 0.5, wide < 2)
     e = errors(net, X)
     groups = {}
     for x, o in zip(e, net.obs):
@@ -560,6 +586,18 @@ def run(src, dst):
         if worst[0] > 2.5:
             flag(issues, "LINE_OFF_EDGE", name, "The drawing leaves the edge here. Check the clicks, or give the run one more point.", "REVIEW",
                  view=net.views[worst[1]["v"]], run=worst[1]["r"], px_per_1000=round(worst[0], 2))  # fmt: skip
+    for v in net.views:
+        n = sum(m["view"] == v for m in misread)
+        if n > 3 and n > 0.35 * (n + sum(net.views[o["v"]] == v for o in net.obs)):
+            flag(issues, "CAMERA_LOST", v, "Most lines of this photo disagree with all other photos. Left and right are swapped or the start camera is wrong.", dropped=n)
+    for name, d in net.lines.items():
+        L = net.loose[net.off[name] : net.off[name] + d["n"]]
+        far = np.linalg.norm(L, axis=1)
+        if far.max() > 15:
+            i = int(far.argmax())
+            a = int(L[i].argmax())
+            flag(issues, "DEPTH_UNSURE", name, "The photos hardly see this direction. Add a photo from another height or side, or set known.", "REVIEW",
+                 point=i, axis="xyz"[a], could_move_mm=round(float(far.max())))  # fmt: skip
     corner = rounds(net, X, spec.get("rounding", {}))
     for name, rows in corner.items():
         for k, r in enumerate(rows):
