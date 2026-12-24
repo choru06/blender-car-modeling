@@ -20,7 +20,7 @@ The goal is a car that other people can use for film, games and product pictures
 | Stage | Do | Aim |
 | --- | --- | --- |
 | 0 Look | `start`, `gather`, `frames`: many photos from many sides, dimensions, which trim. Read the car: volumes, one main gesture, what each line does, [design](references/design.md) | 10 minutes |
-| 1 Cameras | [`trace`](references/trace.md) solves all cameras and first lines together from rough clicks. Wheels and wheelbase give the scale. Everything later hangs on it, so repair a camera that is more than 3 px off before anything else | exact lens and viewpoint |
+| 1 Cameras | [`aim`](references/aim.md) finds viewpoint and lens of every photo from a few named places. Look at aim-*.jpg before you go on. Then [`trace`](references/trace.md) solves all cameras and first lines together from rough clicks. Wheels and wheelbase give the scale. Everything later hangs on it, so repair a camera that is more than 3 px off before anything else | exact lens and viewpoint |
 | 2 Draft | Main lines only: roof, belt, sill, arches, lamps, glass, bumper edges, one or two creases. Panels, [`live`](references/live.md), look at it from all photos | whole car within 15 minutes after the cameras, honest and rough |
 | 3 Big masses | `critique`, stage outline, then sheets. Repair lines and sheets that are most off | outline and sheets hold |
 | 4 Lines | Draw every edge: faceted places corner by corner with [`joints`](references/strokes.md), long ones with `stroke` from ruled enlargements, small ones with [`wire`](references/wire.md). Then the ledger: missing.jpg shows every edge in the photos that nobody drew | nothing unexplained left |

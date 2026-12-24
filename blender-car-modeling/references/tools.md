@@ -29,6 +29,7 @@ Use a new output directory each time except for iterate, which manages numbered 
 | gather gather.json seen | [Reference search](gather.md). Which views are missing, which doubts of other reports need a picture, and what to search. Repeat whenever something is unclear. |
 | frames films.json stills | Sharp stills of every new viewpoint from walkaround, review and POV films, with contact sheets. |
 | hunt hunt.json seen | [Character lines](lines.md). Numbers strong edges no drawn line explains and keeps the checklist of line types. |
+| aim aim.json aimed | [Where each photo stood](aim.md). Camera and lens of all photos from five to twelve named places each, without any camera to start from. Finds swapped sides, misread clicks and cropped photos, and writes the start of trace.json. |
 | trace trace.json traced | Solve all cameras and lines together from rough clicks. Runs meet in corners whose rounding is read from the photos. |
 | wire wire.json more | [Fast lines](wire.md). Two to four clicks in one photo give a whole line on the body. Proposes edges nobody drew yet. |
 | zoom zoom.json cuts | [Enlargements](strokes.md) with rulers in photo pixels, on request with the drawing in red and the built line in green. |
