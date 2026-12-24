@@ -9,7 +9,7 @@ import numpy as np
 import edit
 from tracer import shoot
 
-SOLID = ("paint", "plastic", "silver")
+SOLID = ("paint", "plastic", "silver", "satin")
 
 
 def drawn(e, C, wide):

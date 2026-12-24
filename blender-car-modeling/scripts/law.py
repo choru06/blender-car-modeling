@@ -33,6 +33,28 @@ def turns(X, tiny=0.15):
     return int((s[1:] != s[:-1]).sum())
 
 
+def turns_back(X, step=5.0, deg=100.0):
+    """Places where a line runs back the way it came: two traces stacked in the wrong order, or an end pulled past its point. No line of a car does, and every sheet beside it would fold
+    -> [{at (place), share (0..1 of the length), deg}]"""
+    X = np.asarray(X, float)
+    total = edit.measure(X)[-1]
+    if total < 4 * step:
+        return []
+    Y = even(X, max(8, int(total / step)))
+    T = np.diff(Y, axis=0)
+    T /= np.linalg.norm(T, axis=1)[:, None] + 1e-9
+    w = min(3, len(T) - 1)
+    a = np.degrees(np.arccos(np.clip((T[w:] * T[:-w]).sum(1), -1, 1)))
+    if np.linalg.norm(X[0] - X[-1]) < 1:  # a closed line is allowed its corners
+        a = np.where(a > 150, a, 0)
+    out = []
+    while a.max() > deg:
+        k = int(a.argmax())
+        out.append(dict(at=Y[k + w - 1].round(1).tolist(), share=round((k + w / 2) / len(T), 3), deg=round(float(a[k]))))
+        a[max(0, k - 6) : k + 7] = 0
+    return out
+
+
 def swings(X, least_deg=2.5, least_mm=0.6, soft=6.0):
     """Places where a line changes the side it bends to, seen from the side, from above and from the front. The mark of a shaky line: a car line has none, a drawn S has one.
 

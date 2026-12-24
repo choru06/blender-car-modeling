@@ -32,6 +32,7 @@ Use a new output directory each time except for iterate, which manages numbered 
 | trace trace.json traced | Solve all cameras and lines together from rough clicks. Runs meet in corners whose rounding is read from the photos. |
 | wire wire.json more | [Fast lines](wire.md). Two to four clicks in one photo give a whole line on the body. Proposes edges nobody drew yet. |
 | zoom zoom.json cuts | [Enlargements](strokes.md) with rulers in photo pixels, on request with the drawing in red and the built line in green. |
+| partline marks.json part | [Lines of one part from its drawings](designs.md): bumper, lamp, grille. Shows every fold in colour and names clicks that lie beside the edge. |
 | stroke strokes.json drawn | [Lines from typed pixels](strokes.md) in two or more photos, no matching points. Gives each line as a calm rule and says how sure its depth is. |
 | joints joints.json corners | [Corners first](strokes.md). Corner points read in every photo and the edges between them solved together, pressed faces kept flat, hooks and false depth avoided. |
 | flow flow.json seen | [The net before subdivision](topology.md), every part apart and every gap open at its real width. Marks leaning squares, poles and points at a gap without a partner. No Blender. |

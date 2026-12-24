@@ -5,7 +5,7 @@ import numpy as np
 from cage_view import axes
 
 VIEWS = {"front left": (-1, 0.75, 0.3), "rear left": (1, 0.75, 0.3), "side": (0.001, 1, 0.02), "front": (-1, 0.001, 0.12), "rear": (1, 0.001, 0.12), "top": (-0.15, 0.001, 1)}
-TONE = {"paint": (150, 138, 128), "glass": (62, 56, 52), "gloss black": (44, 42, 40), "plastic": (66, 64, 62), "silver": (190, 190, 190), "lamp": (175, 165, 150), "red": (60, 50, 165),
+TONE = {"paint": (150, 138, 128), "glass": (62, 56, 52), "gloss black": (44, 42, 40), "plastic": (66, 64, 62), "silver": (190, 190, 190), "satin": (112, 110, 108), "lamp": (175, 165, 150), "red": (60, 50, 165),
         "mesh": (34, 32, 30), "chrome": (225, 225, 225)}  # fmt: skip
 
 

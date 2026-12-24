@@ -14,7 +14,7 @@ import shell_net as net
 import weave
 from quality import check, flag, read, write
 
-TINT = {"paint": (226, 214, 200), "glass": (214, 190, 150), "privacy": (190, 160, 125), "gloss black": (120, 116, 112), "plastic": (150, 146, 142), "silver": (205, 208, 210), "chrome": (235, 235, 235), "mesh": (135, 130, 126), "lamp": (190, 225, 235), "red": (120, 120, 225), "reflector": (120, 130, 220)}  # fmt: skip
+TINT = {"paint": (226, 214, 200), "glass": (214, 190, 150), "privacy": (190, 160, 125), "gloss black": (120, 116, 112), "plastic": (150, 146, 142), "silver": (205, 208, 210), "satin": (175, 178, 182), "chrome": (235, 235, 235), "mesh": (135, 130, 126), "lamp": (190, 225, 235), "red": (120, 120, 225), "reflector": (120, 130, 220)}  # fmt: skip
 
 
 def base(o):

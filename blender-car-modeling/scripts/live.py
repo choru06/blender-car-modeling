@@ -653,11 +653,15 @@ def stand(m, C, on, by, pairs, side, W, forms, fold_spec, middle, given, done, p
 def on_sheets(m, C, on, pairs, side, W, fold_spec, middle, given, done, paint, look, along, folds, surface, gaps=()):
     """Primary sheets that cross in the drawn edges. See sheets.py"""
     P, quads = m["points"], m["quads"]
-    ok = {"stiff", "steady", "step_mm", "sheets", "light", "depth_mm", "laid", "photo_mm", "finer", "firm_when_fine", "firm_small", "camera_mm", "sure"}
+    ok = {"stiff", "steady", "step_mm", "sheets", "light", "depth_mm", "laid", "photo_mm", "finer", "firm_when_fine", "firm_small", "camera_mm", "sure", "fixed", "fixed_mm"}
     check(set(surface) <= ok, "surface holds " + ", ".join(sorted(ok)))
     firm = float(surface.get("depth_mm", 7.0))
     shut = {int(v) for n, seq in on.items() if any(fnmatchcase(n.rstrip("~"), k) for k in gaps) for v in seq} - {int(v) for n, seq in on.items() if any(fnmatchcase(n.rstrip("~"), k) for k in fold_spec) for v in seq}
     loose = float(surface.get("camera_mm", 1.5))  # found cameras are a pixel or two off each other, and all of that lands in the depth
+    held = {n for n in C if any(fnmatchcase(n, k) for k in surface.get("fixed", ()))} - set(done)  # their place in space is known, so every sheet has to come to them
+    known = {int(v) for n, seq in on.items() if n.rstrip("~") in held for v in seq}
+    given = set(given) | known
+    slack = dict.fromkeys(held, float(surface.get("fixed_mm", 2.5)))
     N = net.normals(P, quads)
     free = lambda v, w: np.linalg.inv(np.linalg.inv(w) + loose**2 * np.outer(N[v], N[v]))
     W = {v: free(v, w) if v not in given else w for v, w in W.items()}
@@ -668,7 +672,9 @@ def on_sheets(m, C, on, pairs, side, W, fold_spec, middle, given, done, paint, l
             if mm:
                 sure[int(v)] = min(mm, sure.get(int(v), 99.0))
     W = {v: w + np.eye(3) / sure.get(v, 5 * firm if v in shut else firm) ** 2 for v, w in W.items()}  # how deep any other shut line lies is said by the sheets it is cut into
-    made = sheets.Sheets(P, quads, m["owner"], on, W, fold_spec, middle, given, surface).along(pairs, side, C).fit()
+    made = sheets.Sheets(P, quads, m["owner"], on, W, fold_spec, middle, given, surface)
+    made.fixed = known
+    made.along(pairs, side, C).fit()
     for _ in range(int(surface.get("finer", 4))):
         if not made.finer():
             break
@@ -680,7 +686,8 @@ def on_sheets(m, C, on, pairs, side, W, fold_spec, middle, given, done, paint, l
     def finish():
         for n in C0:
             C[n] = C0[n].copy()
-        Q, went = direct.set_on_sheets(P, quads, made, pairs, side, C, done, middle)
+        made.reach_lines()
+        Q, went = direct.set_on_sheets(P, quads, made, pairs, side, C, done, middle, slack)
         turned = direct.Turned(Q, quads, pairs, side, fold_spec, made, middle)
         Q = turned.corners(Q)
         V = direct.control(Q, quads, folds)
@@ -1176,8 +1183,8 @@ def paint_views(spec, folder, cams, details):
         im = cv.imread(str((folder / r["image"]).resolve(strict=True)))
         check(im is not None and im.shape[:2] == (cams[v]["height"], cams[v]["width"]), f"{v}: drawing and camera have different sizes")
         views.append((v, im, pack(cams[v]), (cams[v]["width"], cams[v]["height"]), list(r["only"])))
-        if r.get("lamp"):  # degrees to the right and up. All drawings of one set have the same
-            sheen.LAMPS[v] = np.r_[np.tan(np.radians(np.asarray(r["lamp"], float)[:2])), 4.6]
+        if r.get("lamp"):  # degrees to the right and up, and how sharp its gloss is. All drawings of one set have the same
+            sheen.LAMPS[v] = np.r_[np.tan(np.radians(np.asarray(r["lamp"], float)[:2])), np.log(r["lamp"][2] if len(r["lamp"]) > 2 else 100.0)]
     seconds = float(raw.get("seconds", 90))
     check(10 <= seconds <= 900, "Use paint.seconds from 10 to 900")
     hide = [X for n, X in details.items() if any(fnmatchcase(n, p) for p in raw.get("hide", []))]
@@ -1285,7 +1292,7 @@ def prepare(spec, base):
     ties = []
     for n, X in C.items():
         for e in (0, -1):
-            hit = min(((near(Y, X[e]), k) for k, Y in C.items() if k != n), key=lambda h: h[0][1], default=((None, 9, 0), ""))
+            hit = min(((near(Y, X[e]), k) for k, Y in C.items() if k != n), key=lambda h: (h[0][1] > 1.0, h[1].startswith(("F_", "C_")), h[0][1]), default=((None, 9, 0), ""))  # a drawn line never follows a helper line if another drawn one meets it there
             if hit[0][1] < 1.0:
                 ties.append((n, e, hit[1], edit.share(C[hit[1]], hit[0][2])))
     return dict(spec=spec, C=C, details=details, sides=sides, free=free, before=before, changes=changes, cams=cams, sweeps=sweeps, ties=ties, welded=welded, tol=tol,
@@ -1618,6 +1625,9 @@ def run(src, dst, background, spec=None):
             continue
         for e, mm in hooks(before[n] if n in before else C[n], N[T.query(before[n] if n in before else C[n])[1]]):
             flag(issues, "END_STANDS_OUT", f"{n}@{'start' if e == 0 else 'end'}", "The last stretch leaves the way the line was going and comes out of the sheet. That makes a pit beside it. Compare with a photo from the side, then move or shorten the end.", "REVIEW", mm=round(mm, 1), depth_open_mm=m.get("depth_open", {}).get(n))
+    for n in sorted(used):
+        for r in law.turns_back(before.get(n, C[n])) if n in C and not n.startswith(("F_", "C_")) else ():
+            flag(issues, "LINE_TURNS_BACK", n, "This line runs back the way it came. Two traces were put together in the wrong order, or an end was pulled past its corner. The sheet beside it folds there. Draw the line in one go.", at_mm=r["at"], turn_deg=r["deg"])
     for n, r in sways({n: before.get(n, C[n]) for n in used if n in C}, spec.get("folds") or {}).items():
         flag(issues, "LINE_SWAYS", n, f"Seen from the {r[0]['view']} this line changes the side it bends to {len(r)} times. A car line is straight, a calm bow or one S. Click it again in three photos with stroke, bends 0 or 1, and let few numbers draw it.", "REVIEW", at_mm=[x["at"] for x in r[:4]], bow_mm=max(x["mm"] for x in r))
     if m.get("paint"):

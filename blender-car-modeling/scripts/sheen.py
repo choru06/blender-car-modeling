@@ -30,10 +30,15 @@ def mirrored(d, n):
 
 
 def shaded(n, R, lamp):
-    """Brightness in a drawing: one lamp that goes along with the eye, so it depends on nothing but the way the surface faces"""
+    """Brightness in a drawing: the light goes along with the eye, so it depends on nothing but the way the surface faces.
+    Soft light from the front, a little from the side and from above, and one lamp with its gloss"""
     way = np.array([lamp[0], -lamp[1], -1.0]) @ R  # to the right, up and back towards the eye
     d = np.clip(n @ (way / np.linalg.norm(way)), 1e-6, 1)
-    return np.stack([np.ones_like(d), d, d ** np.exp(lamp[2])], -1)
+    x, y, z = (n @ R.T * [1, -1, -1]).T
+    return np.stack([np.ones_like(d), z, d ** np.exp(lamp[2]), x, y], -1)
+
+
+AIDS = np.array([1e-6, 1e-6, 1e-6, 1e-2, 1e-2])  # light from the side must earn its place, or it explains away a leaning surface
 
 
 def lamp_of(g, n, R):
@@ -46,7 +51,8 @@ def lamp_of(g, n, R):
             A = shaded(n, R, t)
             k = np.ones(len(g))
             for _ in range(4):
-                c = np.linalg.lstsq(A * k[:, None], g * k, rcond=None)[0]
+                B = A * k[:, None] ** 2
+                c = np.linalg.solve(B.T @ A + np.diag(AIDS) * len(g), B.T @ g)
                 r = g - A @ c
                 k = 1 / np.sqrt(1 + (r / 3) ** 2)
             return r
@@ -89,13 +95,14 @@ class Paint:
         ok &= np.linalg.norm(X - eye, axis=1) < near + 45
         self.at = np.flatnonzero(ok)
         p = uv[self.at].astype(np.float32)
-        self.g = cv.remap(grey, p[None, :, 0], p[None, :, 1], cv.INTER_LINEAR)[0].astype(float)
+        look = lambda im: cv.remap(im, p[None, :, 0], p[None, :, 1], cv.INTER_LINEAR)[0] if len(p) else np.zeros(0)  # a sheet may show nothing of a body that is only half there
+        self.g = look(grey).astype(float)
         self.eye = eye
         self.co = None
         self.R, self.drawn = R, drawn
         if drawn:  # a line, a handle or a hole is no shade
             thin = cv.dilate(cv.morphologyEx(cv.GaussianBlur(cv.cvtColor(photo, cv.COLOR_BGR2GRAY), (0, 0), 0.7), cv.MORPH_GRADIENT, np.ones((3, 3), np.uint8)), np.ones((5, 5), np.uint8))
-            keep = cv.remap(thin.astype(np.float32), p[None, :, 0], p[None, :, 1], cv.INTER_LINEAR)[0] < 12
+            keep = look(thin.astype(np.float32)) < 12
             self.at, self.g = self.at[keep], self.g[keep]
 
     def light(self, d, n):
@@ -114,7 +121,7 @@ class Paint:
         k = np.ones(len(self.g))
         for _ in range(10):
             B = A * k[:, None]
-            co = np.linalg.solve(B.T @ A + np.eye(A.shape[1]) * (1e-6 if self.drawn else 2e-3) * len(k), B.T @ self.g)
+            co = np.linalg.solve(B.T @ A + (np.diag(AIDS) if self.drawn else np.eye(A.shape[1]) * 2e-3) * len(k), B.T @ self.g)
             r = self.g - A @ co
             s = 1.4826 * np.median(np.abs(r)) + (0.8 if self.drawn else 1.5)
             k = 1 / (1 + (r / (2.5 * s)) ** 2)

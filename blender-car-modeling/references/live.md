@@ -77,11 +77,15 @@ Glass, lamps, plastic, silver trim, grille mesh and paint are separate parts on 
 - Both lips keep the same distance to the drawn line, so a gap has one width from end to end. gap_widths lists every line. GAP_UNEVEN and LIP_NIBBLED say where that failed and at which place. A flange never goes deeper than half the way to the next skin behind it.
 - A gap divides the net as well: each part has its own squares, see [topology](topology.md).
 - Only paint has to be one calm sheet. parts in the report lists material, panels and quads of every part.
+- rows may name lines: `"rows": {"Recess": {"GateLow": 1, "ShelfUp": 1}}` gives one square along each of the two short ends. The message says which wish cannot be met.
+- Leave out slivers. A panel narrower than 15 mm between two materials folds over sooner or later. Let the part end at the line.
 - strips names narrow panels that run around an opening, like the painted lip of a lamp or fog opening. They stay one strip although they bend. Without it such a lip is taken for a triangle and gets far too many rows.
 
 ## The sheets behind the net
 
 The body is made from a few large sheets that cross in the drawn edges, see [sheets](sheets.md). Nothing has to be set for that. When a corner is lumpy or a line is pushed off its place, name the panels that belong together in surface.sheets.
+
+surface.fixed names lines whose place in space is known, from [part drawings](designs.md) or from three photos. They stay where they are, but for surface.fixed_mm (2.5), and the sheets come to them. A sheet does not follow every last millimetre: where two drawings contradict each other it would ripple. A line that gives way by the full slack has a wrong neighbour: look for the click that is off, do not raise the number.
 
 ## Density and flow of the net
 
@@ -116,6 +120,8 @@ Read paint in report.json:
 A crease alone only makes a corner that blurs into the next squares. Every line in folds with a radius up to 32 mm is therefore cut again after subdivision: the modifier Character lines planes the edge off to real faces and rolls them. Its width follows from the radius you ask for and the angle the finished sheet really has there.
 
 - character_lines in the report shows for each line the angle, the bevel in mm and the radius that came out. Use 5 to 9 mm for the crisp edges of a door recess or a tailgate, 9 to 16 for the main crease, 20 to 30 for a soft shoulder. Above 32 mm the line stays a wide soft roll.
+- LINE_TURNS_BACK: a line runs back the way it came, mostly two traces put together in the wrong order. Everything beside it folds. Draw it in one go.
+- An ERROR that is no broken rule carries "at", the place in the code.
 - LINE_IS_FLAT means the sheet does not turn there. No bevel helps, the depth of the lines is wrong. paint usually finds it.
 - turn_deg gives a line its strength: how far the skin turns there in degrees, + for a ridge, - for a valley. One number, or a list spread evenly from start to end of the line, then the list replaces fade_mm. Calm sheets turn at a line only as much as two big surfaces happen to, a designer's line is harder than that. The line itself stays, the metal beside it falls away or rises by a few mm and is on its sheet again 130 mm further. It needs squares of about 60 mm (even_mm), larger ones cannot follow. Take the numbers from creases in the report of `critique`, not from taste.
 - step_mm presses a step: `"HoodRidge": {"radius_mm": 8, "step_mm": 6, "step_side": "Hood2", "step_wide_mm": 26, "fade_mm": [450, 160]}`. step_side names the panels that lie deeper, step_wide_mm is the width of the ramp, fade_mm how long the height takes to run out at the start and at the end of the line. Power lines on bonnets and the recessed field of a tailgate are steps. The two edges run on as a pair to the next shut line or border, only the height runs out, so the net stays all squares. End the line on a shut line or border.
@@ -140,7 +146,7 @@ gaps opens shut lines in the same run. The last modifier of the body, Parting li
 4. Large sheets and whole lines are solved together, then the net is set down on them. A line stays where its photos show it and gives way in depth. Where several lines meet, all of them meet in one point. fair 0 keeps all lines rigid.
 5. Subdivision rounds the result.
 
-Panels, nodes and layouts work as in [cage](cage.md). Runs of a line with corners are called Line_0, Line_1 and so on. folds accepts patterns. look gives each panel a material: paint, glass, gloss black, plastic, silver, lamp, red, mesh, chrome. Only the panel plan is laid out by hand. Say so when asked.
+Panels, nodes and layouts work as in [cage](cage.md). Runs of a line with corners are called Line_0, Line_1 and so on. folds accepts patterns. look gives each panel a material: paint, glass, gloss black, plastic, silver, satin (dark metal), lamp, red, mesh, chrome. Only the panel plan is laid out by hand. Say so when asked.
 
 ## Read the result
 

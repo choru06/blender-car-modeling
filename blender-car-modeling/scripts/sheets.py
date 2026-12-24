@@ -9,6 +9,7 @@ from fnmatch import fnmatchcase
 import numpy as np
 from scipy.spatial import cKDTree
 from form import Belt, Flat, Form, half_ids
+from sheen import AIDS
 
 TWIN = np.array([1, -1, 1])
 
@@ -84,11 +85,26 @@ def span_wide(f):
     return f.t[0][-1] - f.t[0][0] > 1200
 
 
+class Rest:
+    """What is left between a sheet and the lines around it, spread over it as calmly as possible (thin plate)"""
+
+    def __init__(self, at, by, fade):
+        from scipy.interpolate import RBFInterpolator
+
+        self.near, self.fade = cKDTree(at), fade / 100
+        self.f = RBFInterpolator(at, by, kernel="thin_plate_spline", smoothing=3.0, neighbors=None if len(at) < 500 else 120)  # softer, and the filler bends up to 30 degrees per 100 mm: ripples
+
+    def __call__(self, uv):
+        far = np.clip(self.near.query(uv)[0] / self.fade, 0, 1)
+        return np.clip(self.f(uv), -16, 16) * (1 - far * far * (3 - 2 * far))
+
+
 class Sheets:
     """All sheets of one part of the car"""
 
     def __init__(self, P, quads, owner, on, W, folds, middle, given=(), spec=None):
         self.P0, self.quads, self.on, self.W, self.middle, self.given = P, quads, on, W, middle, set(given)
+        self.fixed, self.ease = set(), {}
         spec = spec or {}
         self.spec = spec
         who = np.array([str(o).split("~")[0].split(".")[0] for o in owner])
@@ -202,7 +218,7 @@ class Sheets:
     def over(self, P, quads, owner, on, folds, middle, host=None, gaps=()):
         """The same sheets under another net. The sheets say how the metal lies, a net only says how it is divided"""
         new = object.__new__(Sheets)
-        new.__dict__.update(P0=P, quads=quads, on=on, W={}, middle=middle, given=set(), spec=self.spec, root=self.root, made=self.made, log=self.log, lit=self.lit, plan=self.plan, more={}, d={}, blend={}, tried={}, settled=set(), edge={})
+        new.__dict__.update(P0=P, quads=quads, on=on, W={}, middle=middle, given=set(), spec=self.spec, root=self.root, made=self.made, log=self.log, lit=self.lit, plan=self.plan, more={}, d={}, blend={}, ease=self.ease, fixed=set(), tried={}, settled=set(), edge={})
         who = [str(o).split("~")[0].split(".")[0] for o in owner]
         new.belongs = np.array([self.root[(host or {}).get(w, w)] for w in who], object)
         new.of, new.real, new.crossed, two = {}, defaultdict(set), defaultdict(set), defaultdict(set)
@@ -311,7 +327,7 @@ class Sheets:
                     base[np.ix_(i, i)] += np.outer(w, w) / (0.8**2)
         for v in lines:
             i = pos[v]
-            w = np.eye(3) / 0.05**2 if v in self.given else self.W.get(v, np.eye(3) / 40.0**2)
+            w = np.eye(3) / (0.8 if v in self.fixed else 0.05) ** 2 if v in self.given else self.W.get(v, np.eye(3) / 40.0**2)
             base[i : i + 3, i : i + 3] += w
             if v in self.middle:
                 base[i + 1, i + 1] += 1e6
@@ -449,7 +465,7 @@ class Sheets:
         for s, parts, size, full in rows.values():  # every photo point speaks about one sheet, all of a photo share its light
             rough = max(s.s, 1.0 if getattr(s, "drawn", False) else 4.0)
             base = trust * s.k / rough**2
-            C = np.eye(s.A.shape[1]) * (1e-6 if getattr(s, "drawn", False) else 2e-3) * trust * len(s.at) / rough**2
+            C = (np.diag(AIDS) if getattr(s, "drawn", False) else np.eye(s.A.shape[1]) * 2e-3) * trust * len(s.at) / rough**2
             tail, sides = np.zeros(s.A.shape[1]), []
             for g, i, L in parts:
                 w = base[i] * (1.0 if getattr(s, "drawn", False) else self.lit[g])
@@ -471,17 +487,21 @@ class Sheets:
         p0, p = p, p.copy()
         forms = [self.made[g] for g in names]
         for _ in range(rounds):
-            G = np.stack([f.slope(p) for f in forms], 1)
+            last = p
+            S = [f.slope(p) for f in forms]
+            r = np.stack([f.off(p) - (self.rest(g, p) * np.linalg.norm(s, axis=1) if g in self.ease else 0) for g, f, s in zip(names, forms, S)], 1)
+            G = np.stack(S, 1)
             if flat is not None:
                 G[flat, :, 1] = 0
-            r = np.stack([f.off(p) for f in forms], 1)
             if len(forms) > 1:
                 r = r - np.einsum("nki,ni->nk", G, p - p0)
                 w, U = np.linalg.eigh(np.einsum("nki,nli->nkl", G, G))
                 k = np.where(w > 1.0, 1 / np.maximum(w, 1e-9), w / (w * w + 0.03**2))
                 p = p0 - np.einsum("nki,nk->ni", G, np.einsum("nkj,nj->nk", U, k * np.einsum("nkj,nk->nj", U, r)))
             else:
-                p -= G[:, 0] * (r[:, 0] / np.maximum((G[:, 0] ** 2).sum(1), 1e-9))[:, None]
+                p = p - G[:, 0] * (r[:, 0] / np.maximum((G[:, 0] ** 2).sum(1), 1e-9))[:, None]
+            if len(p) and np.abs(p - last).max() < 1e-4:
+                break
         return p
 
     def onto(self, X, parent):
@@ -495,10 +515,37 @@ class Sheets:
                 s = f.slope(p)
                 L = np.linalg.norm(s, axis=1)
                 q = p - (f.off(p) / L**2)[:, None] * s
+                if g in self.ease:
+                    q += self.rest(g, q)[:, None] * s / L[:, None]
                 if g in getattr(self, "blend", {}):
                     q += self.blend[g](q)
                 N[i], T[i] = s / L[:, None] * m, q * m
         return T, N
+
+    def beyond(self):
+        """Lines whose place in space is known, from drawings of the part or from many photos: how far (mm) they stand off each sheet they border"""
+        out = {}
+        for g, f in self.made.items():
+            v = [v for v in self.fixed if g in self.of.get(v, ())]
+            p = [self.P0[v] for v in v] + [x[3] for x in self.more.get(g, ()) if x[0] in self.fixed and x[1] in self.fixed]
+            if p:
+                p = np.array(p)
+                out[g] = p, f.off(p) / np.linalg.norm(f.slope(p), axis=1)
+        return out
+
+    def reach_lines(self, fade=320.0):
+        """A calm sheet passes such a line at a millimetre or three. The slow part of that is taken over by the sheet, softly, like metal drawn over
+        the edge of a tool. The quick part is where two drawings contradict each other: there the line gives way by the last millimetres, not the metal"""
+        self.ease = {}
+        for g, (p, r) in self.beyond().items():
+            uv = self.made[g].chart(p)[0] / 100
+            _, i = np.unique(np.round(uv * 100 / 14), axis=0, return_index=True)
+            if len(i) < 6:
+                continue
+            self.ease[g] = Rest(uv[i], np.clip(r[i], -14, 14), fade)
+
+    def rest(self, g, p):
+        return self.ease[g](self.made[g].chart(p)[0] / 100) if g in self.ease else np.zeros(len(p))
 
     def finer(self, limit=1.0, least=130.0, gain=0.75):
         """A sheet too stiff for the lines drawn on the photos gets more numbers, the others keep the few they have. More numbers that do not help
@@ -508,6 +555,8 @@ class Sheets:
             if v in self.W and v not in self.given and self.real.get(v) and any(not n.startswith(("F_", "C_")) for n in self.real[v]):
                 for g in self.of[v]:
                     bad[g].append(aside(self.W[v], x))
+        for g, (p, r) in self.beyond().items():
+            bad[g] += (r**2).tolist()
         now = {g: float(np.sqrt(np.mean(r))) for g, r in bad.items()}
         changed = False
         for g, off in now.items():

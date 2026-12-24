@@ -177,7 +177,7 @@ def test_lamp():
     n = np.c_[rng.uniform(-0.5, 0.5, (3000, 2)), np.ones(3000)]
     n /= np.linalg.norm(n, axis=1)[:, None]
     R = np.diag([1.0, -1.0, -1.0])
-    g = sheen.shaded(n, R, (0.0, 0.09, 4.5)) @ [85, 74, 21] + rng.normal(0, 1, 3000)
+    g = sheen.shaded(n, R, (0.0, 0.09, 4.5)) @ [85, 74, 21, 0, 0] + rng.normal(0, 1, 3000)
     t = sheen.lamp_of(g, n, R)
     assert abs(t[0]) < 0.01 and abs(t[1] - 0.09) < 0.01, t
 

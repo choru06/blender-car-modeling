@@ -330,6 +330,11 @@ def tips(p, below=42.0):
         if not named or not 5 < a < below or len(ring) < 3:
             out.append([(q, a, named)])
             continue
+        # a slanted end is no point: its short side runs from this sharp corner to a blunt one, and the strip goes on past both
+        far = ring[(k + 1) % len(ring)] if long(q) < long(before) else ring[k - 1]
+        if min(long(q), long(before)) < 0.35 * max(long(q), long(before)) and far[2] and 115 < far[1] < 175:
+            out.append([(q, a, named)])
+            continue
         d = min(8.0 / np.sin(np.radians(a) / 2), 0.45 * min(long(q), long(before)))
         if 2 * d * np.sin(np.radians(a) / 2) < 9:
             out.append([(q, a, named)])
@@ -696,9 +701,15 @@ def allocate(patches, rows, sag, longest, asked, twins=(), wanted=None):
             ideal.append(max(1.0, r["length"] / longest))
         else:
             ideal.append(max(1.0, rhythm(r["path"], *r["span"], sag, longest)[0] if sag is not None else tight(r["path"], *r["span"], longest)[0]))
-    fixed = {}
+    fixed, sums = {}, []
     ids = {p["id"]: p for p in patches}
     for pid, pair in asked.items():
+        if isinstance(pair, dict):  # by the name of the line, whatever became of the outline
+            for line, count in pair.items():
+                on = sorted({q["edge"] for p in patches if p["id"].split(".")[0].rstrip("~") == pid for side in p["sides"] for q in side if rows[q["edge"]]["path"].name == line})
+                check(on, f"rows: {pid} has no side on {line}")
+                sums.append((f"{pid} on {line}", on, int(count)))
+            continue
         check(pid in ids and len(pair) == 2, f"rows: {pid} needs [along the first side, along the second side]")
         for k in (0, 1):
             if pair[k]:
@@ -711,12 +722,23 @@ def allocate(patches, rows, sag, longest, asked, twins=(), wanted=None):
         for i in (k, k + 2):
             for p in ids[pid]["sides"][i]:
                 least[p["edge"]] = min(least[p["edge"]], n)
-    try:
-        return net.allocate(patches, rows, 1.0, ideal, fixed, least, twins, wanted=wanted)
-    except ValueError:
-        if not fixed:
-            raise
-    return net.allocate(patches, rows, 1.0, ideal, fixed, None, twins, wanted=wanted)
+    for _, on, count in sums:
+        for k in on:
+            least[k] = min(least[k], max(1, count // len(on)))
+    lay = lambda least, sums: net.allocate(patches, rows, 1.0, ideal, fixed, least, twins, wanted=wanted, sums=[(on, count) for _, on, count in sums])
+    for low in (least, None):
+        try:
+            return lay(low, sums)
+        except ValueError:
+            if not fixed and not sums:
+                raise
+    for i, (name, _, count) in enumerate(sums):  # say which wish is the one too many
+        try:
+            lay(None, sums[:i] + sums[i + 1 :])
+        except ValueError:
+            continue
+        raise ValueError(f"rows: {name} cannot be {count}. The side opposite is made of more pieces, or a neighbour needs more")
+    return lay(None, sums)
 
 
 def facing(rows, beside):

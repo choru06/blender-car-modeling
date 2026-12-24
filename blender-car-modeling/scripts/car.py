@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import traceback
 
 
 HERE = Path(__file__).resolve().parent
@@ -285,7 +286,7 @@ def job(a, folder):
         from shell import run
 
         return run(src, folder, a.blend, background, a.trial)
-    if tool in ("frames", "gather", "snap", "hunt", "wire", "stroke", "joints", "peek", "flow", "zoom", "gloss"):
+    if tool in ("frames", "gather", "snap", "hunt", "wire", "stroke", "joints", "peek", "flow", "zoom", "gloss", "partline"):
         if any((a.blend, a.trial, a.registration, a.request, a.controls)):
             raise ValueError(tool + " takes one JSON and a fresh output folder")
         from importlib import import_module
@@ -496,6 +497,7 @@ def main():
             "peek",
             "flow",
             "parts",
+            "partline",
             "hunt",
             "confirm",
             "photos",
@@ -595,6 +597,9 @@ def main():
             reason=str(e),
             folder=str(folder),
         )
+        own = [f for f in traceback.extract_tb(e.__traceback__) if Path(f.filename).parent == Path(__file__).resolve().parent]
+        if own:  # a broken rule names itself; anything else is found faster by its place in the code
+            gate["at"] = [f"{Path(f.filename).name}:{f.lineno} {f.name}" for f in own[-3:]]
         code = 1
     put(folder / "result.json", gate)
     if a.action == "iterate" and code != 1:

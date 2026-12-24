@@ -205,21 +205,46 @@ def meeting(C, names, p, reach=25.0):
     return min(ends, key=lambda x: np.linalg.norm(x - p)).copy() if ends else None
 
 
-def set_on_sheets(P0, quads, made, pairs, side, C, done, middle):
-    """The same for sheets.Sheets: lines went where the sheets meet, everything between lies on its own sheet"""
+def pinned(P0, rows, C, side, reach=1.0):
+    """A helper line ends in a corner that belongs to drawn lines. It says nothing about where that corner lies, but it has to end there"""
+    ids = np.array(sorted({v for r in rows.values() for v, _ in r}), int)
+    if not len(ids):
+        return set()
+    tree, held = cKDTree(P0[ids]), set()
+    for name in [n for n in rows if n.startswith(("F_", "C_"))]:
+        for e, u in ((0, 0.0), (-1, 1.0)):
+            d, i = tree.query(C[name][e])
+            v = int(ids[i])
+            if d < reach and v not in {x for x, _ in rows[name]}:
+                rows[name].append((v, u))
+                held.add((v, name))
+    return held
+
+
+def set_on_sheets(P0, quads, made, pairs, side, C, done, middle, slack=()):
+    """The same for sheets.Sheets: lines went where the sheets meet, everything between lies on its own sheet. slack: lines that keep their drawn place but for so many mm"""
     n = len(P0)
     P = P0.copy()
     drawn = {name: X.copy() for name, X in C.items()}
     went_to = made.points()
+
+    def lay(p, gs, mid, helper):
+        """Two sheets that hardly turn cross each other anywhere along a hand's breadth. A drawn line is that crossing; a helper line only has to lie on the metal, so it goes straight down to it"""
+        if helper and len(gs) == 2:
+            return (made.meet(p, [gs[0]], mid) + made.meet(p, [gs[1]], mid)) / 2
+        return made.meet(p, gs, mid)
+
     rows = defaultdict(list)
     for v, name, u in pairs:
         if side[v] > 0:
             rows[name].append((v, u))
+    held = pinned(P0, rows, C, side)
     went, share = {}, {}
     for name, r in rows.items():
         if name in done:
             continue
-        moved = [(u, went_to[v] - P0[v]) for v, u in r if v in went_to]
+        helper = name.startswith(("F_", "C_"))
+        moved = [(u, (lay(P0[v][None], list(made.of[v]), np.array([v in middle]), True)[0] if helper and len(made.of.get(v, ())) == 2 else went_to[v]) - P0[v]) for v, u in r if v in went_to]
         if not moved:
             continue
         u, d = np.array([m[0] for m in moved]), np.array([m[1] for m in moved])
@@ -237,24 +262,30 @@ def set_on_sheets(P0, quads, made, pairs, side, C, done, middle):
         want, trust = np.zeros_like(Y), np.zeros(len(Y))
         for (a, ua), (b, ub) in zip(order[:-1], order[1:]):
             gs = made.beside.get(tuple(sorted((a, b))))
-            if not gs or len(gs) > 2 or a in made.given or b in made.given:
+            if not gs or len(gs) > 2 or (name not in slack and (a in made.given or b in made.given)):
                 continue
             i = np.flatnonzero((t >= ua - 1e-9) & (t <= ub + 1e-9))
             if len(i):
-                Z = made.meet(Y[i], gs, np.abs(X[i, 1]) < 1e-6)
+                Z = lay(Y[i], list(gs), np.abs(X[i, 1]) < 1e-6, helper)
                 far_ = np.linalg.norm(Z - Y[i], axis=1)
                 want[i], trust[i] = Z - Y[i], far_ < (60 if len(gs) == 1 else 25)
         Y += even_shift(t * edit.measure(X)[-1], want, trust, [b * edit.measure(X)[-1] for b in bends])
         Y[np.abs(X[:, 1]) < 1e-6, 1] = 0
+        if name in slack:
+            D = Y - X
+            far_ = np.linalg.norm(D, axis=1)
+            Y = X + D * (slack[name] * np.tanh(far_ / slack[name]) / np.maximum(far_, 1e-9))[:, None]
         went[name] = float(np.linalg.norm(Y - X, axis=1).max())
         C[name] = Y
     at = defaultdict(list)
     for name, r in rows.items():
         for v, _ in r:
-            at[v].append(name)
+            if (v, name) not in held:
+                at[v].append(name)
+    both_ = lambda v, name: len(at[v]) > 1 or (v, name) in held
     known = set()
     for v, names in at.items():
-        fixed = [k for k in names if k in done]
+        fixed = [k for k in names if k in done] or [k for k in names if k in slack]
         p = went_to.get(v, P0[v])
         if fixed or len(names) == 1 or v not in went_to:  # where lines meet the sheets have said where, and the lines come there
             meet = meeting(C, fixed, p) if len(fixed) > 1 else None
@@ -265,7 +296,7 @@ def set_on_sheets(P0, quads, made, pairs, side, C, done, middle):
             p[1] = 0
         gs = made.of.get(v, ())
         if (not fixed or v in getattr(made, "inside", ())) and v not in made.given and 0 < len(gs) < 3:  # a point between two others that lie on the sheet has to lie on it too, or the sheet gets a bump there
-            q = made.meet(p[None], gs, np.array([v in middle]))[0]
+            q = lay(p[None], list(gs), np.array([v in middle]), all(n.startswith(("F_", "C_")) for n in names))[0]
             if np.linalg.norm(q - p) < (4 if fixed else 12):
                 p = q
         P[v] = p
@@ -281,7 +312,7 @@ def set_on_sheets(P0, quads, made, pairs, side, C, done, middle):
             t = t / t[-1]
         spots = {}
         for v, u in r:
-            if len(at[v]) > 1:
+            if both_(v, name):
                 spots[round(float(u), 5)] = P[v] - np.array([np.interp(u, t, X[:, c]) for c in range(3)])
         if spots:
             u = np.array(sorted(spots))
@@ -298,13 +329,13 @@ def set_on_sheets(P0, quads, made, pairs, side, C, done, middle):
         for i in range(4):
             count[tuple(sorted((q[i], q[(i + 1) % 4])))] += 1
     rim = {v for e, k in count.items() if k == 1 for v in e}
-    for name, r in rows.items():
+    for name, r in sorted(rows.items(), key=lambda x: x[0].startswith(("F_", "C_"))):  # helper lines end on drawn ones, so those stand first
         if name in done:
             continue
         X = C[name]
         if len(X) == len(drawn[name]):
             along_ = edit.measure(drawn[name])
-            X = drawn[name] + calm_way(along_, X - drawn[name], [u * along_[-1] for v, u in r if len(at[v]) > 1])
+            X = drawn[name] + calm_way(along_, X - drawn[name], [u * along_[-1] for v, u in r if both_(v, name)])
             X[np.abs(drawn[name][:, 1]) < 1e-6, 1] = 0
         t = share.get(name)
         if t is None:
@@ -313,12 +344,12 @@ def set_on_sheets(P0, quads, made, pairs, side, C, done, middle):
         spots = {}
         for v, u in r:
             here = np.array([np.interp(u, t, X[:, c]) for c in range(3)])
-            if len(at[v]) == 1:
+            if not both_(v, name):
                 p = edit.near(X, P[v])[0]
                 p = p if np.linalg.norm(p - here) > 40 else here
                 gs = made.of.get(v, ())
                 if v not in rim and v not in made.given and 0 < len(gs) < 3:
-                    q = made.meet(p[None], gs, np.array([v in middle]))[0]
+                    q = lay(p[None], list(gs), np.array([v in middle]), name.startswith(("F_", "C_")))[0]
                     p = q if np.linalg.norm(q - p) < (12 if len(gs) == 1 else 3) else p  # where two sheets hardly turn, their crossing wanders. There the line has the say
                 if v in middle:
                     p[1] = 0

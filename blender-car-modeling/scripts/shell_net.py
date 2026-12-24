@@ -268,11 +268,12 @@ def edges(patches, tol):
 STARVE = 4.0
 
 
-def allocate(patches, rows, size, ideal=None, fixed=None, least=None, twins=(), agree=2.5, wanted=None):
+def allocate(patches, rows, size, ideal=None, fixed=None, least=None, twins=(), agree=2.5, wanted=None, sums=()):
     """Smallest change from the ideal spacing that gives every patch equal opposite sides.
 
     twins: rows on both sides of a gap. They get the same count where that costs little, and their own where it would spoil the net.
-    wanted: {row: count} where the other side of the gap is a part that is finished already"""
+    wanted: {row: count} where the other side of the gap is a part that is finished already
+    sums: [(rows, count)] pieces of one line that together get this many squares"""
     twins = [*twins, *((k, -int(c)) for k, c in (wanted or {}).items())]  # a negative partner is a plain number
     n, extra = len(rows), len(twins)
     ideal = np.array([max(1.0, r["length"] / size) for r in rows]) if ideal is None else ideal
@@ -296,6 +297,12 @@ def allocate(patches, rows, size, ideal=None, fixed=None, least=None, twins=(), 
                 A.append(row)
                 lo.append(count)
                 hi.append(count)
+    for ks, count in sums:
+        row = np.zeros(2 * n + extra)
+        row[list(ks)] = 1
+        A.append(row)
+        lo.append(count)
+        hi.append(count)
     for k in range(n):
         for sign in (1, -1):
             row = np.zeros(2 * n + extra)

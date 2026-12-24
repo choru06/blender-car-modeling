@@ -19,8 +19,27 @@ def knots(a, b, step):
     return np.r_[[a] * 3, np.linspace(a, b, n + 1), [b] * 3]
 
 
+def four(t, x):
+    """The only four numbers that speak at a place, and the first of them (cubic B-spline after Cox and de Boor)"""
+    x = np.clip(x, t[0] + 1e-6, t[-1] - 1e-6)
+    i = np.clip(np.searchsorted(t, x, "right") - 1, 3, len(t) - 5)
+    N = np.zeros((len(x), 4))
+    N[:, 0] = 1.0
+    for k in (1, 2, 3):
+        keep = np.zeros(len(x))
+        for r in range(k):
+            right, left = t[i + r + 1] - x, x - t[i + 1 - k + r]
+            part = N[:, r] / (right + left)
+            N[:, r], keep = keep + right * part, left * part
+        N[:, k] = keep
+    return N, i - 3
+
+
 def basis(t, x):
-    return BSpline(t, np.eye(len(t) - 4), 3)(np.clip(x, t[0] + 1e-6, t[-1] - 1e-6))
+    N, i = four(t, np.asarray(x, float))
+    out = np.zeros((len(N), len(t) - 4))
+    out[np.arange(len(N))[:, None], i[:, None] + np.arange(4)] = N
+    return out
 
 
 class Flat:
@@ -162,26 +181,56 @@ class Form:
             uv[:, k] = np.where(uv[:, k] > far, 2 * far - uv[:, k], uv[:, k])
         return uv
 
+    def shared(self, uv, e):
+        """Mirrored at the middle of the car. A sheet laid flat across it is the same on both sides everywhere; one that runs round the car hands over
+        calmly to its own numbers, or there would be a step in the metal where the mirror stops"""
+        if not isinstance(self.chart, Belt):
+            return np.full(len(uv), 0.5)
+        w = 1 - np.clip((np.abs(uv[:, self.even] - e) - 60) / 330, 0, 1)
+        return w * w * (3 - 2 * w) / 2
+
     def rows(self, uv):
         A = self.tile(uv)
         if self.even is not None:
             for e in self.ends:
                 m = uv.copy()
                 m[:, self.even] = 2 * e - m[:, self.even]
-                # Mirrored at the middle of the car. A sheet laid flat across it is the same on both sides everywhere; one that runs round the car hands over
-                # calmly to its own numbers, or there would be a step in the metal where the mirror stops
-                w = np.ones(len(uv)) if not isinstance(self.chart, Belt) else 1 - np.clip((np.abs(uv[:, self.even] - e) - 60) / 330, 0, 1)
-                w = (w * w * (3 - 2 * w))[:, None] / 2
+                w = self.shared(uv, e)[:, None]
                 near = w[:, 0] > 0
                 if near.any():
                     A[near] = A[near] * (1 - w[near]) + self.tile(m[near]) * w[near]
         f = self.fold(uv)
         return np.hstack([A, *[c.rows(f) for c in self.creases]])
 
+    def height(self, uv):
+        """rows(uv) @ c without the rows: thousands of places are asked for every line and corner"""
+        c = self.c[: self.n0].reshape(len(self.t[0]) - 4, len(self.t[1]) - 4)
+
+        def at(q):
+            (A, i), (B, j) = four(self.t[0], q[:, 0]), four(self.t[1], q[:, 1])
+            return np.einsum("ni,nj,nij->n", A, B, c[i[:, None, None] + np.arange(4)[:, None], j[:, None, None] + np.arange(4)])
+
+        h = at(uv)
+        if self.even is not None:
+            for e in self.ends:
+                w = self.shared(uv, e)
+                near = w > 0
+                if near.any():
+                    m = uv[near].copy()
+                    m[:, self.even] = 2 * e - m[:, self.even]
+                    h[near] = h[near] * (1 - w[near]) + at(m) * w[near]
+        if self.creases:
+            f, n = self.fold(uv), self.n0
+            for c_ in self.creases:
+                R = c_.rows(f)
+                h = h + R @ self.c[n : n + R.shape[1]]
+                n += R.shape[1]
+        return h
+
     def off(self, p):
         """How far points stand out of the sheet, measured across the base"""
         uv, h = self.chart(p)
-        return h - self.rows(uv) @ self.c
+        return h - self.height(uv)
 
     def slope(self, p, e=0.5):
         return np.stack([(self.off(p + d) - self.off(p - d)) / 2 / e for d in np.eye(3) * e], 1)

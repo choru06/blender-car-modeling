@@ -15,6 +15,7 @@ LOOK = {  # right, up and back towards the eye. The nose points to -X
     "front": ([0, -1, 0], [0, 0, 1], [-1, 0, 0]),
     "rear": ([0, 1, 0], [0, 0, 1], [1, 0, 0]),
     "top": ([0, -1, 0], [1, 0, 0], [0, 0, 1]),
+    "above": ([0, 1, 0], [-1, 0, 0], [0, 0, 1]),  # from above as well, with the nose up
     "bottom": ([0, 1, 0], [1, 0, 0], [0, 0, -1]),
 }
 
@@ -70,6 +71,18 @@ def snap(g, uv, reach=8.0, kind="border", step=3.0, stiff=3.0, s=1.0, least=0.12
     sub = np.clip(0.5 * (a - c) / np.minimum(a - 2 * b + c, -1e-6), -1, 1) * 0.5
     good = inside & (E[np.arange(n), k] > least * top) & (k > 0) & (k < len(r) - 1)
     return q + (r[j] + sub)[:, None] * w, good
+
+
+def relief(g, k=2.0):
+    """A shaded drawing in false colours. Grey tells how the metal faces, but the eye does not see two or three steps of it; here every fold is a change of colour.
+    Read a line where two colours meet, never where the grey picture seems to show one"""
+    g = cv2.GaussianBlur(g.astype(np.float32), (0, 0), 0.9)
+    c = cv2.resize(g, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC)
+    metal = c < 232  # the rest is paper
+    lo, hi = np.percentile(c[metal], [2, 98]) if metal.any() else (0, 255)
+    out = cv2.applyColorMap(np.clip((c - lo) * 255 / max(hi - lo, 1), 0, 255).astype(np.uint8), cv2.COLORMAP_TURBO)
+    out[c > 238] = 30
+    return out
 
 
 def middle(g, share=0.35):

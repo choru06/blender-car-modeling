@@ -64,7 +64,7 @@ Keep going from stage to stage without asking. A friendly answer is a yes. Ask o
 
 ## Other routes
 
-Look for [registered designs](references/designs.md) before the first line: six square views of the real body and of its parts. They fix proportions, lines and the lean of every panel.
+Look for [registered designs](references/designs.md) before the first line: six square views of the real body and of its parts. They fix proportions, lines and the lean of every panel. Read bumpers, lamps and grilles from their own sheets with `partline`; name those lines in surface.fixed so that nothing pushes them away.
 
 True elevations or design sheets: [ortho](references/ortho.md) and [drawings](references/drawings.md). Interiors to scale: [cabin](references/cabin.md). A frozen, approved master that is cut late: [frozen route](references/frozen.md). Self-running repair of waves: [polish](references/polish.md). Camera trouble: [photos](references/photos.md), [corner review](references/corner-review.md).
 
