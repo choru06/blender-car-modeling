@@ -14,6 +14,19 @@ def even(X, n):
     return np.stack([np.interp(u, s, c) for c in X.T], 1)
 
 
+def foot(X, Z):
+    """Distance of every point of X to the path Z, and how far along it that is (in steps of Z).
+
+    Measured to the pieces between the points of Z. Measured to the points alone, a perfect line of 1.8 m seems to be off by a millimetre"""
+    X, Z = np.asarray(X, float), np.asarray(Z, float)
+    A, D = Z[:-1], np.diff(Z, axis=0)
+    u = np.clip(((X[:, None] - A) * D).sum(2) / np.maximum((D**2).sum(1), 1e-12), 0, 1)
+    d = np.linalg.norm(X[:, None] - (A + u[..., None] * D), axis=2)
+    i = d.argmin(1)
+    k = np.arange(len(X))
+    return d[k, i], i + u[k, i]
+
+
 def bezier(t, d):
     return np.stack([comb(d, k) * t**k * (1 - t) ** (d - k) for k in range(d + 1)], 1)
 
@@ -132,10 +145,9 @@ def run_fit(X, tol, most=5, bends=1):
                 A = B[:, 1:-1]
                 C[1:-1] = np.linalg.solve(A.T @ A + lean * np.eye(d - 1), A.T @ rest + lean * even_)
             fine = bezier(np.linspace(0, 1, 401), d) @ C
-            i = np.linalg.norm(X[:, None] - fine[None], axis=2).argmin(1)
+            off, i = foot(X, fine)
             u = np.maximum.accumulate(i / 400)
             u[0], u[-1] = 0, 1
-        off = np.linalg.norm(X - fine[i], axis=1)
         got = (fine, d, float(off.max()), turns(fine))
         if got[3] > bends and best is not None:
             continue
@@ -242,7 +254,7 @@ def law(X, tol=1.2, step=6.0, most=5, bends=1, radius=70.0, closed=False):
     Z = np.vstack([o if i == 0 else o[1:] for i, o in enumerate(out)])
     Z = even(Z, int(np.clip(total / step, 12, 240)) if not tight else int(np.clip(total / min(step, 3.0), 24, 400)))
     Z[0], Z[-1] = X[0], X[-1]
-    d = np.linalg.norm(Y[:, None] - even(Z, 500)[None], axis=2).min(1)
+    d, _ = foot(Y, Z)
     return Z, dict(runs=degrees, corners=len(tight), moved_mm=round(float(d.max()), 2))
 
 
@@ -252,7 +264,7 @@ def wobble(X, tol=0.35, **k):
     if edit.measure(X)[-1] < 30:
         return 0.0, 0
     Z, r = law(X, tol, **k)
-    d = np.linalg.norm(even(X, 200)[:, None] - even(Z, 800)[None], axis=2).min(1)
+    d, _ = foot(even(X, 200), Z)
     return float(np.percentile(d, 97)), r["corners"]
 
 
