@@ -442,7 +442,7 @@ class Search(Lines):
             for _ in range(4):
                 B = A * w[:, None]
                 r = g - A @ np.linalg.solve(B.T @ A + np.eye(A.shape[1]) * 2e-3 * len(w), B.T @ g)
-                s = 1.4826 * np.median(np.abs(r)) + (0.8 if self.drawn else 1.5)
+                s = 1.4826 * np.median(np.abs(r)) + 1.5
                 w = 1 / (1 + (r / (2.5 * s)) ** 2)
             out.append(np.sqrt(np.mean(np.minimum(np.abs(r), 40) ** 2)))
         return float(np.mean(out))

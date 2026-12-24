@@ -665,7 +665,7 @@ def lay_even(T, quads, folds, onto, on_line, curves, middle, rounds=4, slide=0.3
             k = int((g * g).sum(1).argmin())
             along[i] = d[k] / (np.linalg.norm(d[k]) + 1e-12)
             G[i] = g[k] - (g[k] @ along[i]) * along[i]
-        A = block_diag([np.eye(3) - np.outer(t, t) for t in along], "csr") if len(bare) else csr_matrix((0, 3 * n))
+        A = block_diag([csr_matrix(np.eye(3) - np.outer(t, t)) for t in along], "csr") if len(bare) else csr_matrix((0, 3 * n))
         rows.append(6 * A @ line if len(bare) else A)
         want.append(6 * G.ravel())
         rows.append(20 * fixed), want.append(20 * (T[sure] - X[sure]).ravel())
@@ -673,7 +673,7 @@ def lay_even(T, quads, folds, onto, on_line, curves, middle, rounds=4, slide=0.3
         rows.append(lips), want.append((T[lip] - X[lip]).ravel())
         rows.append(0.5 * ends), want.append(0.5 * (T[tips] - X[tips]).ravel())
         # along the sheet a point stays where the net has it
-        free = block_diag([np.eye(3) - np.outer(k, k) * 0.99 for k in N0[loose]], "csr")
+        free = block_diag([csr_matrix(np.eye(3) - np.outer(k, k) * 0.99) for k in N0[loose]], "csr")
         pick = csr_matrix((np.ones(3 * len(loose)), (np.arange(3 * len(loose)), np.repeat(3 * loose, 3) + np.tile(np.arange(3), len(loose)))), (3 * len(loose), 3 * n))
         rows.append(slide * free @ pick), want.append(slide * np.asarray(free @ (T - V)[loose].ravel()))
         D, r = vstack(rows).tocsr(), np.concatenate(want)
