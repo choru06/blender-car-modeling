@@ -674,7 +674,7 @@ def as_known(on, P, C, certain, given):
 def on_sheets(m, C, on, pairs, side, W, fold_spec, middle, given, done, paint, look, along, folds, surface, gaps=()):
     """Primary sheets that cross in the drawn edges. See sheets.py"""
     P, quads = m["points"], m["quads"]
-    ok = {"stiff", "steady", "step_mm", "sheets", "light", "depth_mm", "laid", "photo_mm", "finer", "firm_when_fine", "firm_small", "camera_mm", "sure", "fixed", "fixed_mm", "calm", "cuts", "certain"}
+    ok = {"stiff", "steady", "step_mm", "sheets", "light", "depth_mm", "laid", "photo_mm", "finer", "firm_when_fine", "firm_small", "camera_mm", "sure", "fixed", "fixed_mm", "calm", "cuts", "certain", "metal"}
     check(set(surface) <= ok, "surface holds " + ", ".join(sorted(ok)))
     firm = float(surface.get("depth_mm", 7.0))
     shut = {int(v) for n, seq in on.items() if any(fnmatchcase(n.rstrip("~"), k) for k in gaps) for v in seq} - {int(v) for n, seq in on.items() if any(fnmatchcase(n.rstrip("~"), k) for k in fold_spec) for v in seq}
@@ -699,7 +699,7 @@ def on_sheets(m, C, on, pairs, side, W, fold_spec, middle, given, done, paint, l
             S = np.eye(3) - np.outer(N[v], N[v])
             W[v] = S @ W[v] @ S + np.outer(N[v], N[v]) / sheets.CUT_MM**2
     made = sheets.Sheets(P, quads, m["owner"], on, W, fold_spec, middle, given, surface)
-    made.fixed = known
+    made.fixed, made.weighed = known, set(exact)
     made.along(pairs, side, C).fit()
     for _ in range(int(surface.get("finer", 7))):
         if not made.finer():
@@ -1318,8 +1318,9 @@ def prepare(spec, base):
         table = cage.Lines({n: dict(points_mm=X.tolist(), cyclic=False) for n, X in C.items()}, {})
         casing.framed(spec, C, lambda k: cage.locate(spec["nodes"][k], table, {}) if isinstance(spec["nodes"].get(k), str) else np.asarray(spec["nodes"][k], float))
     cams = read((base / spec["cameras"]).resolve(strict=True))["cameras"] if spec.get("cameras") else None
-    if isinstance(spec.get("surface"), dict) and isinstance(spec["surface"].get("certain"), str):
-        spec["surface"] = dict(spec["surface"], certain=read((base / spec["surface"]["certain"]).resolve(strict=True)))
+    for k in ("certain", "metal"):
+        if isinstance(spec.get("surface"), dict) and isinstance(spec["surface"].get(k), str):
+            spec["surface"] = dict(spec["surface"], **{k: read((base / spec["surface"][k]).resolve(strict=True))})
     if cams:
         shifts(changes, before, both, cams)
     welded += close_ends(C, tol) if tol and spec.get("edits") else 0

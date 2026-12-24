@@ -5,6 +5,7 @@ plain bowed sheets, and every line is drawn on one of them. So the drawing has n
 
 seed.json: {"kind": "suv", "length": 4300, "width": 1800, "height": 1600, "wheelbase": 2600, "front": 850, "tyre": 690}"""
 
+from fnmatch import fnmatchcase
 import json
 from pathlib import Path
 
@@ -423,6 +424,80 @@ def draw(d):
     return L, {n: q for n, q in N.items() if used(n, panels)}, panels, look
 
 
+BODY = ["Cheek", "CornerF", "Column", "Bar", "Chin", "Nose", "Grille", "Air", "Fog", "Fender2", "Fender3", "Door*", "Quarter2", "TailLamp", "BumperR?", "Gate2", "Clad*", "Rocker"]
+
+
+def metal(d, L, N, panels, step=65.0):
+    """The finished sheets as points, for every panel: {pattern of panel names: [[x, y, z], ..]}. Whatever is cut out of the car later, this is what it is cut out of"""
+    import cv2
+    from scipy.interpolate import RBFInterpolator
+
+    from casing import between
+    from form import Flat
+
+    S, out = Shape(d), {}
+
+    def on_body(P, way):
+        """Down on the lower body, square to the panel"""
+
+        def off(p):
+            f, r = S.ends(p[:, 2])
+            u = np.where(p[:, 0] < 0, p[:, 0] / f, p[:, 0] / r)
+            return np.abs(u) ** 6 + (np.abs(p[:, 1]) / S.breadth(p[:, 2], p[:, 0])) ** 2.6 - 1
+
+        for _ in range(25):
+            here, slope = off(P), (off(P + way) - off(P - way)) / 2
+            P = P - (np.clip(here / np.where(np.abs(slope) < 1e-6, 1e-6, slope), -12, 12))[:, None] * way
+        return P
+
+    def on_glass(P, front):
+        t = np.linspace(-0.05, 1.05, 111)
+        X = np.stack([S.glass(P[:, 1], np.full(len(P), x), front) for x in t])
+        at = np.array([np.interp(z, X[:, i, 2], t) for i, z in enumerate(P[:, 2])])
+        return S.glass(P[:, 1], at, front)
+
+    for name, sides in {**panels, **{f + "*": FRAMES[f]["around"] for f in FRAMES}}.items():
+        loop = []
+        for x in (x for s in sides for x in (s if isinstance(s, list) else [s])):
+            n, _, ab = x.rpartition(":")
+            a, b = (N[q.strip()] for q in ab.split(">"))
+            loop.append(between(L[n.strip()], a, b)[:-1] if n.strip() else np.linspace(a, b, max(3, int(np.linalg.norm(b - a) / 15)))[:-1])
+        loop = np.vstack(loop)
+        m = loop.mean(0)
+        way = sum(np.cross(a - m, b - m) for a, b in zip(loop, np.roll(loop, -1, 0)))
+        flat = Flat(P=loop, way=way)
+        uv, h = flat(loop)
+        lo, hi = uv.min(0), uv.max(0)
+        g = np.stack(np.meshgrid(*[np.linspace(a, b, max(3, int((b - a) / step) + 2)) for a, b in zip(lo, hi)]), -1).reshape(-1, 2)
+        ring = uv.astype(np.float32).reshape(-1, 1, 2)
+        g = np.array([p for p in g if cv2.pointPolygonTest(ring, (float(p[0]), float(p[1])), True) > 6.0]).reshape(-1, 2)
+        some = np.linspace(0, len(uv) - 1, min(len(uv), 160)).astype(int)
+        q = np.vstack([uv[some], g])
+        calm = RBFInterpolator(*_apart(uv[some], h[some]), kernel="thin_plate_spline", smoothing=1.0)(q)
+        P = np.column_stack([q, calm]) @ flat.R + flat.at
+        if any(fnmatchcase(name, k) for k in BODY):
+            P = on_body(P, flat.R[2])
+        elif name in ("Hood1", "Hood2"):
+            P[:, 2] = S.hood(P[:, 0], P[:, 1])
+        elif name == "Roof":
+            P[:, 2] = S.roof(P[:, 0], P[:, 1])
+        elif name in ("Screen", "RearGlass"):
+            P = on_glass(P, name == "Screen")
+        elif name.startswith("GlassF") or name.startswith("GlassR"):
+            P = S.pane(P[:, 0], P[:, 2])
+        out[name] = P
+    return out
+
+
+def _apart(uv, h, near=4.0):
+    """No two places the same"""
+    keep = []
+    for i, p in enumerate(uv):
+        if all(np.linalg.norm(p - uv[j]) > near for j in keep):
+            keep.append(i)
+    return uv[keep], h[keep]
+
+
 def used(n, panels):
     text = json.dumps([panels, FRAMES])
     return any(f"{a}{n}{b}" in text for a in (" ", '"') for b in (" ", '"'))
@@ -481,7 +556,7 @@ def plan(spec):
 
 def live_of(d, L, N, panels, look):
     """Everything live needs to build it"""
-    return dict(lines="lines.json", weld_mm=0, nodes={n: np.round(p, 3).tolist() for n, p in N.items()}, panels=panels, folds=dict(FOLDS), frames=FRAMES, look=look, gaps=GAPS, even_mm=60, level=2, joint_mm=3, surface={"light": 0, "fixed": ["*"], "cuts": CUTS})
+    return dict(lines="lines.json", weld_mm=0, nodes={n: np.round(p, 3).tolist() for n, p in N.items()}, panels=panels, folds=dict(FOLDS), frames=FRAMES, look=look, gaps=GAPS, even_mm=60, level=2, joint_mm=3, surface={"light": 0, "fixed": ["*"], "cuts": CUTS, "metal": "metal.json"})
 
 
 def run(src, dst):
@@ -494,6 +569,7 @@ def run(src, dst):
     dst.mkdir(parents=True, exist_ok=True)
     write(dst / "lines.json", {n: X.round(3).tolist() for n, X in L.items()})
     live = live_of(d, L, N, panels, look)
+    write(dst / "metal.json", {p: X.round(2).tolist() for p, X in metal(d, L, N, panels).items()})
     write(dst / "live.json", live)
     write(dst / "shape.json", d)
     cv2.imwrite(str(dst / "nodes.png"), chart(L, N))

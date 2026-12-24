@@ -79,16 +79,50 @@ def first_camera(P, uv, size, lens=None):
 
 
 # ------------------------------------------------------------------------------------------------------------------------------------ shape
+def skin_ways(P, X, reach=140.0):
+    """The way the metal faces at every X, from the points P of all lines around: many points that lie nearly in one plane"""
+    from scipy.spatial import cKDTree
+
+    T, out = cKDTree(P), np.zeros((len(X), 3))
+    for i, x in enumerate(X):
+        r = reach
+        for _ in range(5):
+            Q = P[T.query_ball_point(x, 2.2 * r)] - x
+            w = np.exp(-(Q**2).sum(1) / 2 / r**2)
+            C = (Q * w[:, None]).T @ Q / max(w.sum(), 1e-9)
+            val, way = np.linalg.eigh(C)
+            if len(Q) > 12 and val[1] > (0.33 * r) ** 2 and val[0] < 0.25 * val[1]:
+                break
+            r *= 1.5
+        out[i] = way[:, 0] * np.sign(way[:, 0] @ (x - [np.clip(x[0], -900, 1100), 0, 700]) or 1.0)
+    return out
+
+
+def ways_along(P, X, soft=110.0):
+    """The same for every point of a line, and turning as calmly as the line itself"""
+    s = edit.measure(X)
+    u = np.linspace(0, s[-1], max(4, int(s[-1] / 45)))
+    n = skin_ways(P, np.stack([np.interp(u, s, c) for c in X.T], 1))
+    n *= np.sign((n * n[len(n) // 2]).sum(1))[:, None]
+    w = np.exp(-(((s[:, None] - u[None]) / soft) ** 2) / 2)
+    n = (w / w.sum(1)[:, None]) @ n
+    return n / np.linalg.norm(n, axis=1)[:, None]
+
+
 class Bend:
     """How a car may differ from the neutral one.
 
-    As a whole and in large parts it is bent like one piece of rubber. On top every named place has a will of its own, and a line follows the places on it as
-    one calm curve with at most one belly between two of them. So no line can wave, whatever the photos seem to say.
-    A wheel opening stays a round thing about its wheel, and its corners slide along it. The other edge of a trim is not free at all: it is the first edge and one width"""
+    The metal is bent like one piece of rubber, as a whole and in large parts, and so it stays calm whatever the photos seem to say. A named place may slide
+    about in the metal as it likes, for every car cuts its panels elsewhere, but hardly out of it. A line follows the places on it as one calm curve in the metal,
+    with at most one belly between two of them. A wheel opening stays a round thing about its wheel, and its corners slide along it. The other edge of a trim is
+    not free at all: it is the first edge and one width.
 
-    WAYS = ((220.0, 900.0), (90.0, 380.0))  # mm it may differ, over which distance
-    OWN = 45.0  # mm a place may leave its surroundings
-    BELLY = 0.014  # share of its length a piece of line may bow more or less
+    W tells how points follow from the numbers: (points, numbers, axis of space, part of the number)"""
+
+    WAYS = ((220.0, 900.0), (60.0, 550.0))  # mm the metal may differ, over which distance
+    SLIDE = 70.0  # mm a place may slide in the metal
+    RISE = 12.0  # mm it may stand out of it
+    BELLY = 0.014  # share of its length a piece of line may bow more or less, in the metal
 
     def __init__(self, N, L, panels, pairs=(), seen=()):
         """pairs: [(line, the line it runs beside)] of every trim with one width. seen: places two photos or more say something about"""
@@ -116,31 +150,46 @@ class Bend:
                 if sb - sa > 90:
                     self.mids[n, a, b] = (m, sb - sa)
                     m += 1
-        # numbers: rubber at the places, own will of the places, bellies, wheel openings, widths
+        # numbers: rubber at the places, own way of the places, bellies, wheel openings, widths
         self.hubs = {h: 2 * k + m + 3 * i for i, h in enumerate(sorted(set(self.round.values())))}
         self.wide = {line: 2 * k + m + 3 * len(self.hubs) + i for i, (line, _) in enumerate(pairs)}
         self.size = 2 * k + m + 3 * len(self.hubs) + len(self.wide)
         self.beside = dict(pairs)
         K = self.kernel(self.P, self.P) + np.eye(k) * 2.0**2
         self.back = np.linalg.inv(K)
-        inv = np.zeros((self.size, self.size))
-        inv[:k, :k] = self.back
-        inv[np.arange(k, 2 * k), np.arange(k, 2 * k)] = 1 / self.OWN**2
+        body = np.vstack([X[::3] for n, X in L.items() if not n.startswith("F_")])
+        body = np.vstack([body, body * [1, -1, 1]])
+        self.faces = {n: ways_along(body, X) for n, X in L.items()}
+        # own way of a place: two parts in the metal and one out of it
+        self.own = np.zeros((k, 3, 3))
+        self.own[:, :, 2] = skin_ways(body, self.P)
+        self.ring = {i: self.round[n] for n, rows in at.items() if n in self.round and n not in self.beside for _, i in rows}
+        for i in range(k):
+            out = self.own[i, :, 2]
+            first = np.array([1.0, 0, 0]) if abs(out[0]) < 0.8 else np.array([0, 1.0, 0])
+            if i in self.ring:  # along the opening and away from its middle
+                d = (self.P[i] - N[self.ring[i]]) * [1, 0, 1]
+                first = np.cross([0, 1.0, 0], d / np.linalg.norm(d))
+                out = self.own[i, :, 2] = np.array([0, np.sign(self.P[i, 1]) or 1.0, 0])
+            first = first - (first @ out) * out
+            self.own[i, :, 0] = first / np.linalg.norm(first)
+            self.own[i, :, 1] = np.cross(out, self.own[i, :, 0])
+        prior = np.zeros((self.size, 3))  # 1 / mm² for what stands alone
+        prior[k : 2 * k] = [1 / self.SLIDE**2, 1 / self.SLIDE**2, 1 / self.RISE**2]
+        for i in self.ring:
+            prior[k + i] = [1 / 90.0**2, 1 / 0.7**2, 1 / 15.0**2]
         for (n, _, _), (i, long) in self.mids.items():
-            inv[2 * k + i, 2 * k + i] = 1 / ((0.004 if n in self.round else self.BELLY) * long) ** 2
+            sure = (0.004 if n in self.round else self.BELLY) * long
+            prior[2 * k + i] = [1 / sure**2, 1.0, 1 / (0.12 * sure) ** 2 if n not in self.round else 1 / sure**2]
         for i in self.hubs.values():
             for j, sure in enumerate((45.0, 45.0, 25.0)):
-                inv[i + j, i + j] = 1 / sure**2
+                prior[i + j] = 1 / sure**2
         for i in self.wide.values():
-            inv[i, i] = 1 / 12.0**2
-        self.ring = {i: self.round[n] for n, rows in at.items() if n in self.round and n not in self.beside for _, i in rows}
-        self.ties = []  # over the axes: [(number, axis, share)], mm
-        for i, h in self.ring.items():
-            inv[k + i, k + i] = 1 / 90.0**2
-            d = (self.P[i] - N[h])[[0, 2]]
-            d /= np.linalg.norm(d)
-            self.ties.append(([(k + i, 0, d[0]), (k + i, 2, d[1])], 0.7))
-        self.inv = np.stack([inv] * 3)
+            prior[i] = [1 / 12.0**2, 1.0, 1.0]
+        self.prior = np.diag(prior.ravel())
+        i = np.arange(k) * 3
+        for a in range(3):
+            self.prior[np.ix_(i + a, i + a)] += self.back
         self.seat = {}  # places on the second edge of a trim: which place or point of the first edge they stand beside
         for line, lead in self.beside.items():
             X = L[lead]
@@ -151,6 +200,12 @@ class Bend:
                 self.seat[i] = (line, a if d < 1.35 * gap + 3 else None, j, (self.P[i] - q) / (gap + 1e-9))
         self.W = None
         W = self.places()
+
+        def hold(w, sure):
+            for e in range(3):
+                x = w[:, e].ravel()
+                self.prior += np.outer(x, x) / sure**2
+
         # what lies a hand's breadth apart with nothing between goes along with its neighbour, as long as no photo says where it is
         for sides in panels.values():
             for t in sides:
@@ -159,10 +214,7 @@ class Bend:
                     if a in N and b in N and not (a in seen and b in seen):
                         far = float(np.linalg.norm(N[a] - N[b]))
                         if far < 190:
-                            w = W[self.names.index(a)] - W[self.names.index(b)]
-                            for e in range(3):
-                                self.inv[e] += np.outer(w[:, e], w[:, e]) / (4.0 + 0.10 * far) ** 2
-
+                            hold(W[self.names.index(a)] - W[self.names.index(b)], 4.0 + 0.10 * far)
         # and a place nobody has seen makes no bend of its own: it differs from the neutral car as its two neighbours on the line do
         for n, X in L.items():
             r = self.at[n]
@@ -172,11 +224,8 @@ class Bend:
             dev = [W[a] - base[j] for j, (_, a) in enumerate(r)]
             for j in range(1, len(r) - 1):
                 ha, hb = r[j][0] - r[j - 1][0], r[j + 1][0] - r[j][0]
-                if self.names[r[j][1]] in seen:
-                    continue
-                w = dev[j] - (dev[j - 1] * hb + dev[j + 1] * ha) / (ha + hb)
-                for e in range(3):
-                    self.inv[e] += np.outer(w[:, e], w[:, e]) / (5.0 + 0.04 * ha * hb / (ha + hb)) ** 2
+                if self.names[r[j][1]] not in seen:
+                    hold(dev[j] - (dev[j - 1] * hb + dev[j + 1] * ha) / (ha + hb), 5.0 + 0.04 * ha * hb / (ha + hb))
 
     def kernel(self, A, B):
         d2 = ((A[:, None] - B[None]) ** 2).sum(-1)
@@ -186,9 +235,14 @@ class Bend:
 
     def rubber(self, X):
         """Written on the values at the places themselves"""
-        W = np.zeros((len(X), self.size, 3))
-        W[:, : self.k] = (self.kernel(np.asarray(X, float), self.P) @ self.back)[:, :, None]
+        W = np.zeros((len(X), self.size, 3, 3))
+        W[:, : self.k] = (self.kernel(np.asarray(X, float), self.P) @ self.back)[:, :, None, None] * np.eye(3)
         return W
+
+    def metal(self, X, D):
+        """The finished sheets, bent with the car. That a panel is cut elsewhere does not change them"""
+        X = np.asarray(X, float)
+        return X + self.kernel(X, self.P) @ self.back @ D[: self.k]
 
     def about(self, X, hub):
         """The points of a wheel opening: they go with the wheel, and the circle may be larger, flatter or stand a little off"""
@@ -196,7 +250,8 @@ class Bend:
         W = self.rubber(X)
         W[:, : self.k, 0::2] = self.rubber(self.N[hub][None])[0, : self.k, 0::2]
         d, i, r = X - self.N[hub], self.hubs[hub], self.reach(hub)
-        W[:, i], W[:, i + 1], W[:, i + 2] = d[:, :1] / r, d[:, 2:] / r, 1
+        for j, share in enumerate((d[:, 0] / r, d[:, 2] / r, np.ones(len(X)))):
+            W[:, i + j] = share[:, None, None] * np.eye(3)
         return W
 
     def places(self):
@@ -205,11 +260,11 @@ class Bend:
             W = self.rubber(self.P)
             for i, h in self.ring.items():
                 W[i] = self.about(self.P[i][None], h)[0]
-            W[np.arange(self.k), self.k + np.arange(self.k)] += 1
+            W[np.arange(self.k), self.k + np.arange(self.k)] += self.own
             self.W = W
             for i, (line, a, j, way) in self.seat.items():
                 W[i] = W[a] if a is not None else _on(self.line(self.beside[line]), j)
-                W[i, self.wide[line]] += way
+                W[i, self.wide[line], :, 0] += way
         return self.W
 
     def reach(self, hub):
@@ -218,53 +273,64 @@ class Bend:
         return float(np.linalg.norm((X - self.N[hub])[:, [0, 2]], axis=1).mean())
 
     def line(self, n):
-        X = self.L[n]
+        X, k = self.L[n], self.k
         if n in self.beside:
             lead = self.beside[n]
             A, W = self.L[lead], self.line(lead)
-            out = np.zeros((len(X), self.size, 3))
+            out = np.zeros((len(X), self.size, 3, 3))
             for t, x in enumerate(X):
                 q, gap, j = edit.near(A, x)
                 out[t] = _on(W, j)
-                out[t, self.wide[n]] += (x - q) / (gap + 1e-9)
+                out[t, self.wide[n], :, 0] += (x - q) / (gap + 1e-9)
             return out
-        ring = n in self.round
+        ring, face = n in self.round, self.faces[n]
         W = self.about(X, self.round[n]) if ring else self.rubber(X)
-        s = edit.measure(X)
-        knots, rows = [], []
-        r = self.at[n]
-        base = None if ring else self.rubber(self.P[[a for _, a in r]]) if r else None
-        P = self.places()
-        for j, (sa, a) in enumerate(r):
-            e = np.zeros((self.size, 3))
-            if ring:
-                e[self.k + a, 1] = 1  # corners slide along a wheel opening, they do not dent it
-            else:
-                e = P[a] - base[j]
-            knots.append(sa), rows.append(e)
+        s, r, P = edit.measure(X), self.at[n], self.places()
+        if not r:
+            return W
+        base = self.rubber(self.P[[a for _, a in r]])
+        rows = []
+        for j, (_, a) in enumerate(r):
+            e = P[a] - base[j]
+            if ring:  # corners slide along a wheel opening, they do not dent it
+                e = np.zeros_like(e)
+                e[k + a, :, 2] = self.own[a, :, 2]
+            rows.append(e)
         full_s, full = [], []
-        for j, (sa, e) in enumerate(zip(knots, rows)):
+        for j, ((sa, a), e) in enumerate(zip(r, rows)):
             full_s.append(sa), full.append(e)
-            if j + 1 < len(r) and (n, r[j][1], r[j + 1][1]) in self.mids:
-                m = (e + rows[j + 1]) / 2
-                m[2 * self.k + self.mids[n, r[j][1], r[j + 1][1]][0], 1 if ring else slice(None)] += 1
-                full_s.append((sa + knots[j + 1]) / 2), full.append(m)
+            if j + 1 < len(r) and (n, a, r[j + 1][1]) in self.mids:
+                m, sm = (e + rows[j + 1]) / 2, (sa + r[j + 1][0]) / 2
+                i = int(np.searchsorted(s, sm).clip(1, len(X) - 2))
+                along = X[i + 1] - X[i - 1]
+                out = np.array([0, np.sign(X[i, 1]) or 1.0, 0]) if ring else face[i]
+                across = np.cross(out, along / np.linalg.norm(along))
+                c = 2 * k + self.mids[n, a, r[j + 1][1]][0]
+                if not ring:
+                    m[c, :, 0] += across / np.linalg.norm(across)
+                m[c, :, 2] += out
+                full_s.append(sm), full.append(m)
         if len(full) == 1:
-            W += np.exp(-(((s - full_s[0]) / 200) ** 2))[:, None, None] * full[0][None]
-        elif len(full) > 1:
+            V = np.exp(-(((s - full_s[0]) / 200) ** 2))[:, None, None, None] * full[0][None]
+        else:
             from scipy.interpolate import CubicSpline
 
             lo, hi = full_s[0], full_s[-1]
             # a line that ends on the middle of the car goes on in the other half as its own mirror, so it crosses the middle level
-            other = np.array([1.0, -1, 1])
+            other = np.array([1.0, -1, 1])[None, :, None]
             if abs(X[0, 1]) < 1e-6:
                 full_s, full = [2 * lo - q for q in full_s[:0:-1]] + full_s, [e * other for e in full[:0:-1]] + full
             if abs(X[-1, 1]) < 1e-6:
                 m = len(full_s) - 1
                 full_s, full = full_s + [2 * hi - q for q in full_s[m - 1 :: -1]], full + [e * other for e in full[m - 1 :: -1]]
             f = CubicSpline(full_s, np.eye(len(full)), bc_type="natural")
-            W += np.tensordot(f(np.clip(s, lo, hi)), np.array(full), 1)
-        return W
+            V = np.tensordot(f(np.clip(s, lo, hi)), np.array(full), 1)
+        if not ring:  # what slides in the metal at one place slides in the metal everywhere, also where it has turned
+            own = V[:, k : 2 * k]
+            flat = np.einsum("na,nkab->nkb", face, own)[:, :, None, :] * face[:, None, :, None]
+            own[..., :2] -= flat[..., :2]
+            own[..., 2] = flat[..., 2]
+        return W + V
 
 
 def _on(W, j):
@@ -273,8 +339,8 @@ def _on(W, j):
 
 
 def moved(W, D):
-    """Points from the numbers: W (points, numbers, axes), D (numbers, axes)"""
-    return np.einsum("nka,ka->na", W, D)
+    """Points from the numbers: W (points, numbers, axes, parts), D (numbers, parts)"""
+    return np.einsum("nkab,kb->na", W, D)
 
 
 def visible(X, N, eye):
@@ -295,15 +361,10 @@ def solve(P0, W0, held, cams, sizes, marks, rows=(), lens=None, rounds=60, px=No
     cams = {v: np.array(c, float) for v, c in cams.items()}
     size = 3 * n + NC * len(names)
     prior = np.zeros((size, size))
-    for a in range(3):
-        i = np.arange(n) * 3 + a
-        prior[np.ix_(i, i)] += held.inv[a]
-    for tie, sure in held.ties:
-        i, c = np.array([3 * q + a for q, a, _ in tie]), np.array([c for *_, c in tie])
-        prior[np.ix_(i, i)] += np.outer(c, c) / sure**2
-    k = np.arange(n) * 3 + 1
+    prior[: 3 * n, : 3 * n] = held.prior
     for i in middle:  # what lies on the middle of the car stays there
-        prior[np.ix_(k, k)] += np.outer(W0[i][:, 1], W0[i][:, 1]) / 0.05**2
+        w = W0[i][:, 1].ravel()
+        prior[: 3 * n, : 3 * n] += np.outer(w, w) / 0.05**2
     lens = lens or {}
     damp, last = 1e-3, None
     for turn_ in range(rounds):
@@ -313,14 +374,13 @@ def solve(P0, W0, held, cams, sizes, marks, rows=(), lens=None, rounds=60, px=No
         now = P0 + moved(W0, D)
         for i, axis, mm, sure in known:
             if i in ("least", "most"):
-                far = outer[0][:, axis] + outer[1][:, :, axis] @ D[:, axis]
+                far = outer[0][:, axis] + outer[1][:, :, axis].reshape(len(outer[0]), -1) @ D.ravel()
                 i = int(far.argmin() if i == "least" else far.argmax())
-                w, r = outer[1][i, :, axis], mm - far[i]
+                w, r = outer[1][i, :, axis].ravel(), mm - far[i]
             else:
-                w, r = W0[i][:, axis], mm - now[i, axis]
-            k = np.arange(n) * 3 + axis
-            A[np.ix_(k, k)] += np.outer(w, w) / sure**2
-            b[k] += w * r / sure**2
+                w, r = W0[i][:, axis].ravel(), mm - now[i, axis]
+            A[: 3 * n, : 3 * n] += np.outer(w, w) / sure**2
+            b[: 3 * n] += w * r / sure**2
             cost += r * r / sure**2
         for k, v in enumerate(names):
             c, j = cams[v], 3 * n + NC * k
@@ -344,7 +404,7 @@ def solve(P0, W0, held, cams, sizes, marks, rows=(), lens=None, rounds=60, px=No
                 J2, r2, q2 = J.reshape(-1, NC), r.ravel(), np.repeat(q, m)
                 A[j : j + NC, j : j + NC] += J2.T @ (J2 * q2[:, None])
                 b[j : j + NC] += J2.T @ (q2 * r2)
-                F = np.einsum("nma,nka->nmka", G, W).reshape(-1, 3 * n)
+                F = np.einsum("nma,nkab->nmkb", G, W, optimize=True).reshape(-1, 3 * n)
                 Fq = F * q2[:, None]
                 A[: 3 * n, : 3 * n] += F.T @ Fq
                 x = Fq.T @ J2
@@ -560,7 +620,7 @@ def look(L, W, sides, T, cams, sizes, grey, reach, kinds, every=26.0):
                     take = np.flatnonzero(good)[:: max(1, int(np.ceil(good.sum() / max(4, long / (every * 0.5)))))]
                     i0 = np.clip(at[take].astype(int), 0, len(X) - 2)
                     u = (at[take] - i0)[:, None]
-                    out.append((W[n][i0] * (1 - u[:, None]) + W[n][i0 + 1] * u[:, None], X[i0] * (1 - u) + X[i0 + 1] * u, np.full(len(take), flip), p[take], normal[take], np.full(len(take), min(0.25, 4.0 / len(take))), n, flip, at_line(at[take], a, q)))
+                    out.append((W[n][i0] * (1 - u[:, None, None]) + W[n][i0 + 1] * u[:, None, None], X[i0] * (1 - u) + X[i0 + 1] * u, np.full(len(take), flip), p[take], normal[take], np.full(len(take), min(0.25, 4.0 / len(take))), n, flip, at_line(at[take], a, q)))
         out = one_owner(out, 0.45 * reach)
         for o in out:
             seen.setdefault(o[6], set()).add(v)
@@ -589,13 +649,14 @@ def run(src, dst):
     if isinstance(spec.get("seed"), dict):
         d = seed.plan(spec["seed"])
         L, N, panels, look_ = seed.draw(d)
-        live = None
+        live, sheets_ = None, seed.metal(d, L, N, panels)
     else:
         home = (base / spec["seed"]).resolve(strict=True)
         d, live = read(home / "shape.json"), read(home / "live.json")
         L = {n: np.array(X, float) for n, X in read(home / live["lines"]).items()}
         N = {n: np.array(p, float) for n, p in live["nodes"].items()}
         panels, look_ = live["panels"], live["look"]
+        sheets_ = {p: np.array(X, float) for p, X in read(home / "metal.json").items()} if (home / "metal.json").exists() else {}
     if live is None:
         live = seed.live_of(d, L, N, panels, look_)
     axle, hub = d["wheelbase"] / 2, d["width"] / 2 - 35
@@ -708,6 +769,9 @@ def run(src, dst):
     # the photos say well where a line runs in the picture and less well how deep it lies. There the calm sheet knows better
     live["surface"] = {k: x for k, x in (live.get("surface") or {}).items() if k not in ("fixed", "fixed_mm")}
     live["surface"]["certain"] = "certain.json"
+    if sheets_:
+        live["surface"]["metal"] = "metal.json"
+        write(dst / "metal.json", {p: bend.metal(X, D).round(2).tolist() for p, X in sheets_.items()})
     rough = max(1.0, float(np.median([np.median(m) / (0.0013 * sizes[v][0]) for v, m in miss.items() if m])) / 1.18)
     write(dst / "certain.json", certain(told, W, L, bend.size, rough))
     live = dict(live, lines="lines.json", cameras="request.json", nodes={n: np.round(p, 3).tolist() for n, p in nodes.items() if n not in ("wf", "wr")})
@@ -779,9 +843,7 @@ def unsure(told, W0, size):
     cov = np.linalg.inv(told["normal"])[: 3 * size, : 3 * size]
     out = []
     for w in W0:
-        F = np.zeros((3 * size, 3))
-        for a in range(3):
-            F[np.arange(size) * 3 + a, a] = w[:, a]
+        F = w.transpose(0, 2, 1).reshape(3 * size, 3)
         val, way = np.linalg.eigh(F.T @ cov @ F)
         out.append((float(np.sqrt(max(val[-1], 0))), way[:, -1]))
     return out
@@ -797,9 +859,7 @@ def certain(told, W, L, size, rough=1.0, places=14):
         s = edit.measure(X)
         rows = []
         for i in np.unique(np.linspace(0, len(X) - 1, places).astype(int)):
-            F = np.zeros((3 * size, 3))
-            for a in range(3):
-                F[np.arange(size) * 3 + a, a] = W[n][i][:, a]
+            F = W[n][i].transpose(0, 2, 1).reshape(3 * size, 3)
             V = F.T @ cov @ F
             rows.append([round(float(s[i] / s[-1]), 4)] + [round(float(x), 2) for x in (V[0, 0], V[1, 1], V[2, 2], V[0, 1], V[0, 2], V[1, 2])])
         out[n] = rows
