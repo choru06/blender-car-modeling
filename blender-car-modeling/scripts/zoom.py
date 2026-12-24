@@ -63,7 +63,21 @@ def run(src, dst):
         sets.append((polylines(base / spec["body"] / "used.json"), (0, 220, 0)))
     check(not sets or cams, "zoom: lines can only be shown with cameras")
     files = []
-    for i, c in enumerate(spec["cuts"]):
+    cuts = []
+    for c in spec["cuts"]:  # a place on the car instead of a box: the same spot in every photo, side by side
+        if "at" not in c:
+            cuts.append(c)
+            continue
+        photos = c.get("photos") or [v for v in cams if v in images]
+        check(cams and len(c["at"]) == 3 and all(v in cams and v in images for v in photos), "zoom: at needs cameras, a place in mm and photos")
+        for v in photos:
+            side = {"right": 1, "left": -1}.get(c.get("side"), 1 if cams[v]["matrix_world"][1][3] > 0 else -1)
+            x, y = View(cams[v], side).px(np.asarray(c["at"], float)[None])[0]
+            half = float(c.get("half", 70))
+            if -half / 2 < x < cams[v]["width"] + half / 2 and -half / 2 < y < cams[v]["height"] + half / 2:
+                cuts.append(dict({k: c[k] for k in ("scale", "ruler", "side") if k in c}, photo=v, name=f"{c.get('name', 'at')}-{v}", box=[x - half, y - half, x + half, y + half]))
+    check(cuts, "zoom: no photo shows that place")
+    for i, c in enumerate(cuts):
         check(c.get("photo") in images and len(c.get("box", ())) == 4, "zoom: a cut needs photo and box [x0, y0, x1, y1] in photo pixels")
         im = cv.imread(str((at / images[c["photo"]]).resolve(strict=True)))
         h, w = im.shape[:2]

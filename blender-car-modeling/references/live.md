@@ -15,7 +15,7 @@ python -B $T live live.json body
  "layout": "hatch", "names": {"Belt": ["BeltFront", "BeltLow"]}, "drop": ["Nose*"],
  "nodes": {"b": "Belt*DoorGap"}, "panels": {"DoorUpper": ["Belt: a > b", "DoorGap: b > c", "Shoulder: c > d", "DoorFront: d > a"]},
  "folds": {"Shoulder": {"radius_mm": 40, "hold": 0.8, "fade_mm": [250, 250]}, "Fog_*": "crisp", "Belt": 12},
- "gaps": {"DoorGap": 4, "HoodSide*": 3.5, "Sill": [5, 10], "FuelDoor_*": 3}, "inset": {"FuelDoor": "Quarter"}, "joint_mm": 1, "strips": ["FogLip*"], "fair": 1, "even_mm": 100,
+ "gaps": {"DoorGap": 4, "HoodSide*": 3.5, "Sill": [5, 10], "FuelDoor_*": 3}, "inset": {"FuelDoor": "Quarter"}, "joint_mm": 3, "strips": ["FogLip*"], "fair": 1, "even_mm": 100,
  "paint": {"images": "traced/request.json", "hold_out": ["P7", "P8"], "skip": ["Roof*", "Plate"], "hide": ["Handle*", "Badge*"]},
  "look": [["Glass*", "glass"], ["Clad*", "plastic"], ["Guard*", "silver"], ["*", "paint"]]}
 ~~~
@@ -43,6 +43,16 @@ When the drawing is complete and nothing is loose, let [polish](polish.md) do th
 
 Lines and nodes that touch a changed line come along. took_along names them.
 
+## Mouldings have one width
+
+The two edges of a belt strip, a cowl trim or a wheel arch cladding are one line and a width, not two lines:
+
+~~~json
+"bands": {"BeltUp": {"beside": "Belt", "mm": 19, "fade_mm": 200}, "ArchIn": {"beside": "Arch", "mm": [54, 61, 65, 60, 55]}}
+~~~
+
+mm is one width, or a few along the other line when the photos show that it grows. fade_mm leaves the ends where they are, for a strip that goes on into another one. Lines that ended on the moved edge are carried on or cut short in their own direction.
+
 ## Every line ends somewhere
 
 On a car a line meets another line, runs over the middle to the other half, closes to a loop, or fades out where a photo shows it. LOOSE_END and LOOSE_DETAIL name everything else with the nearest line and the gap. Connect it or give the reason in fades. Never write a reason you did not see in a photo.
@@ -63,7 +73,9 @@ Give every line in folds its own edge: a word (knife 1.5, crisp 4, firm 10, soft
 Glass, lamps, plastic, silver trim, grille mesh and paint are separate parts on a real car. look tells `live` which panel is which, and every material area gets a mesh of its own. No point is shared. What they share is the drawn line between them: paint is solved first and settles that line, the others take it over exactly.
 
 - So give a panel its true material in look before anything else. That border decides where the net may change its rhythm. A dense grille no longer pushes rows into the bumper around it.
-- The rim of every part rolls in and ends in a small flange. joint_mm (1, 0 to 6) is the width of that joint. Use gaps for real shut lines.
+- Where another part lies beside a rim, the border is a parting line of its own: joint_mm wide (3, 0 to 6), rolled lips, a flange and a dark bottom. A rim with nothing beside it, like a wheel arch, rolls in, goes 12 mm deep and is folded back, so it has a thickness from below. Use gaps for real shut lines and wherever a joint needs another width or depth: [mm, depth_mm].
+- Both lips keep the same distance to the drawn line, so a gap has one width from end to end. gap_widths lists every line. GAP_UNEVEN and LIP_NIBBLED say where that failed and at which place. A flange never goes deeper than half the way to the next skin behind it.
+- A gap divides the net as well: each part has its own squares, see [topology](topology.md).
 - Only paint has to be one calm sheet. parts in the report lists material, panels and quads of every part.
 - strips names narrow panels that run around an opening, like the painted lip of a lamp or fog opening. They stay one strip although they bend. Without it such a lip is taken for a triangle and gets far too many rows.
 
@@ -80,7 +92,7 @@ The body is made from a few large sheets that cross in the drawn edges, see [she
 
 ## Paint bends the sheet
 
-Lines say where edges are. Between them only light tells how the metal bends. paint fits the sheet to the brightness of the paint in all photos at once, moves lines in depth where photos leave them open, and works out the sky and ground of each photo in the same system. A run takes about two minutes.
+Lines say where edges are. Between them only light tells how the metal bends. Shaded [design drawings](designs.md) say it best (paint.drawings), photos come second. paint fits the sheet to the brightness of the paint in all photos at once, moves lines in depth where photos leave them open, and works out the sky and ground of each photo in the same system. A run takes about two minutes.
 
 | Field | Meaning |
 | --- | --- |
@@ -105,11 +117,14 @@ A crease alone only makes a corner that blurs into the next squares. Every line 
 
 - character_lines in the report shows for each line the angle, the bevel in mm and the radius that came out. Use 5 to 9 mm for the crisp edges of a door recess or a tailgate, 9 to 16 for the main crease, 20 to 30 for a soft shoulder. Above 32 mm the line stays a wide soft roll.
 - LINE_IS_FLAT means the sheet does not turn there. No bevel helps, the depth of the lines is wrong. paint usually finds it.
+- turn_deg gives a line its strength: how far the skin turns there in degrees, + for a ridge, - for a valley. One number, or a list spread evenly from start to end of the line, then the list replaces fade_mm. Calm sheets turn at a line only as much as two big surfaces happen to, a designer's line is harder than that. The line itself stays, the metal beside it falls away or rises by a few mm and is on its sheet again 130 mm further. It needs squares of about 60 mm (even_mm), larger ones cannot follow. Take the numbers from creases in the report of `critique`, not from taste.
+- step_mm presses a step: `"HoodRidge": {"radius_mm": 8, "step_mm": 6, "step_side": "Hood2", "step_wide_mm": 26, "fade_mm": [450, 160]}`. step_side names the panels that lie deeper, step_wide_mm is the width of the ramp, fade_mm how long the height takes to run out at the start and at the end of the line. Power lines on bonnets and the recessed field of a tailgate are steps. The two edges run on as a pair to the next shut line or border, only the height runs out, so the net stays all squares. End the line on a shut line or border.
+- A band that runs out in a point (a haunch, a blade): end both its lines at a tip about 12 mm wide, name the panel in strips so it is one square across, and give the tip edge to the neighbour whose side ends there.
 - Two folds closer than about 30 mm scratch each other near their ends. A photo mostly shows one crisp line and a soft surface beside it: fold only the crisp one.
 
 ## Panels inside a panel
 
-inset {"FuelDoor": "Quarter"} takes a closed detail line, makes it a panel of its own and lays a ring of four panels around it. Add FuelDoor_* to gaps and it is cut like a door. one_side {"FuelDoor_*": "left"} opens it on one side of the car only, left as the driver sees it.
+inset {"FuelDoor": "Quarter"} takes a closed detail line, makes it a panel of its own and sets it into the grid of the panel around it: a block of squares gives way, and the lid gets as many points as that block has around it. Add FuelDoor_* to gaps and it is cut like a door. one_side {"FuelDoor_*": "left"} opens it on one side of the car only, left as the driver sees it.
 
 sweeps {"RoofRail": {"top": "RailTop", "base": "RailBase", "width_mm": 30, "material": "plastic"}} makes a closed bar between two lines, mirrored, with ends that run down.
 

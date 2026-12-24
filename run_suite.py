@@ -130,6 +130,7 @@ call(
         tests / "test_judge.py",
         tests / "test_form.py",
         tests / "test_rules.py",
+        tests / "test_net.py",
         "--tb=short",
     ],
 )

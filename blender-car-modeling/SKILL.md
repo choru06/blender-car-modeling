@@ -5,7 +5,7 @@ description: Reconstruct vehicles from photos, patent sheets or orthographic dra
 
 # Cars from photos
 
-Version 2.21. Tested with Blender 5.3.1. Entry point: `python -B <skill>/scripts/car.py <tool>`. Run `doctor` once. All commands are in the [command guide](references/tools.md).
+Version 2.22. Tested with Blender 5.3.1. Entry point: `python -B <skill>/scripts/car.py <tool>`. Run `doctor` once. All commands are in the [command guide](references/tools.md).
 
 The goal is a car that other people can use for film, games and product pictures: right proportions, crisp lines, calm sheets, real gaps, parts of their own, an interior behind the glass. Not a draft that looks like one.
 
@@ -23,7 +23,7 @@ The goal is a car that other people can use for film, games and product pictures
 | 1 Cameras | [`trace`](references/trace.md) solves all cameras and first lines together from rough clicks. Wheels and wheelbase give the scale. Everything later hangs on it, so repair a camera that is more than 3 px off before anything else | exact lens and viewpoint |
 | 2 Draft | Main lines only: roof, belt, sill, arches, lamps, glass, bumper edges, one or two creases. Panels, [`live`](references/live.md), look at it from all photos | whole car within 15 minutes after the cameras, honest and rough |
 | 3 Big masses | `critique`, stage outline, then sheets. Repair lines and sheets that are most off | outline and sheets hold |
-| 4 Lines | Draw every edge: with [`stroke`](references/strokes.md) from ruled enlargements, small ones with [`wire`](references/wire.md). Then the ledger: missing.jpg shows every edge in the photos that nobody drew | nothing unexplained left |
+| 4 Lines | Draw every edge: faceted places corner by corner with [`joints`](references/strokes.md), long ones with `stroke` from ruled enlargements, small ones with [`wire`](references/wire.md). Then the ledger: missing.jpg shows every edge in the photos that nobody drew | nothing unexplained left |
 | 5 Parts | [`parts`](references/parts.md): lamps with depth, wheels, mirrors, grille, handles, wiper, aerial, plates, interior. `critique` with car | parts hold |
 | 6 Hand over | [`asset`](references/asset.md): doors, bonnet and gate open on their hinges, wheels turn, unwrapped, several densities, glb, fbx, usd | checked files |
 
@@ -33,6 +33,8 @@ Keep going from stage to stage without asking. A friendly answer is a yes. Ask o
 
 - **Lines are rules.** A line on a car is straight, one calm bow, or two of them with a rounded corner between. Type a few points per photo, the tool finds the rule. Shaky input never reaches the model. A line starts and ends on another line, or fades where a photo shows it.
 - **Every border is a line.** Another material, another colour, every slight edge, every shut line.
+- **Corners first.** Lamps, grille, bumper facets: read the corner points in every photo and solve them with the edges between them ([`joints`](references/strokes.md)). A level edge seen from eye height says nothing about its own depth, its two corners do. What is one pressed face is said to be one face.
+- **Every character line has its own strength.** A line in the right place that turns too little makes a car look bland. `critique` says in degrees what each one lacks, turn_deg gives it. A power line on a bonnet is mostly a pressed step (step_mm), not a turn.
 - **A line stays where the photos show it.** When the model puts it elsewhere, the depth is wrong or a sheet holds two surfaces. Look with `zoom`: red is what you drew, green what was built.
 - **Sheets are few and large.** One sheet runs from the front wing over both doors to the tail. Edges are where two sheets cross. Never chase a dent by moving points. Ask which line has the wrong depth or which sheets were put together. See [sheets](references/sheets.md).
 - **Real geometry.** Shut lines are cut gaps with rolled lips and a flange, character lines are bevelled faces of their own radius. Never a texture, a normal map or a dark stripe.
@@ -40,12 +42,15 @@ Keep going from stage to stage without asking. A friendly answer is a yes. Ask o
 - **Polygons and subdivision, never sculpting.** Even squares that run along the car.
 - **Both halves come from one curve.** Only what is truly one-sided is not mirrored.
 - **Nothing is folded to 90 degrees or to a knife edge.** Sheet metal has radii, see [making](references/making.md).
+- How the squares have to lie, what the tool does for it and which panels a net can live with: [topology](references/topology.md). Read it before you write panels.
 - What users asked for again and again is in [agreed](references/agreed.md). Read it before you start. It holds without being asked.
 
 ## Time
 
 - First picture of the whole car early. If the draft is not there 15 minutes after the cameras, you are polishing: stop and build.
 - Settle one question per run. Change several unrelated things together, but never two that could explain the same result.
+- Look at the net with [`flow`](references/topology.md), before subdivision and with every parting line open. Do it after each `live` run, before any render.
+- A place looks dirty or bland: look at it with [`peek`](references/loop.md) before you change anything. A section shows a belly or a wrong depth, the net shows crowded or folded squares.
 - After two rounds without gain on one spot, look for another cause: the line, the depth, the grouping of sheets, the camera. Do not turn the same knob a third time.
 - Read numbers first, then the one picture that shows the worst place. Do not open every image after every run.
 - Light from photos (paint) makes sheets truer and costs a minute. Leave it out for drafts.
@@ -58,6 +63,8 @@ Keep going from stage to stage without asking. A friendly answer is a yes. Ask o
 - Never fabricate an approval, a source or a measurement. Material from the web only as its owner allows. Leave brand marks blank unless the user supplies them.
 
 ## Other routes
+
+Look for [registered designs](references/designs.md) before the first line: six square views of the real body and of its parts. They fix proportions, lines and the lean of every panel.
 
 True elevations or design sheets: [ortho](references/ortho.md) and [drawings](references/drawings.md). Interiors to scale: [cabin](references/cabin.md). A frozen, approved master that is cut late: [frozen route](references/frozen.md). Self-running repair of waves: [polish](references/polish.md). Camera trouble: [photos](references/photos.md), [corner review](references/corner-review.md).
 

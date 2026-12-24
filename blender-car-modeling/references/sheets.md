@@ -29,6 +29,7 @@ Usually nothing has to be set. When something is wrong:
 | photo_mm | How firmly lines stay in the photos |
 | camera_mm | How far the cameras may disagree about depth |
 | depth_mm | How far a line may move in depth |
+| sure | {line pattern: mm}. Lines solved from three or more photos, door gaps above all: here the sheet comes to the line, not the line to the sheet. 1.5 to 3 |
 | stiff, steady | Calm of all sheets, and how evenly the section changes along the car |
 | finer | Rounds of step 6, 0 to switch off |
 
@@ -40,4 +41,8 @@ Usually nothing has to be set. When something is wrong:
 - sheets: numbers, miss_mm (distance to its lines) and lines_moved_mm (mostly depth).
 - A bump in a corner where three sheets meet: one of the lines there ends at the wrong place, or a crease runs on although the photo shows it fading out. Take it out of folds or give fade_mm.
 - A wave along the flank with more than about 80 numbers: something drawn on it is a reflection.
+- One pressed face, one sheet. Bumper bands around a fog lamp, the strip beside the grille guard and the frame above it are often one gentle face with an opening in it: name them together, with step_mm around 600.
+- A wing with a wheel arch bulges over a short way and the door beside it does not. Give the wing its own sheet with step_mm around [260, 210], light 0.1. Across the gap both still turn the same way.
+- Two surfaces that only look alike are two sheets: a ledge under a lamp and the wing in front of it, a chamfer and the block it runs around.
+- Level lines alone pull a sheet to the wrong depth. Solve their corners first with [joints](strokes.md).
 - Judge with held out photos. A setting that lowers their error is right, one that only looks calmer may have ironed out the design.

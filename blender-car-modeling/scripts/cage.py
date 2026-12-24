@@ -12,6 +12,7 @@ import re
 import numpy as np
 from quality import check, flag, read, result, write
 import shell_net as net
+import weave
 from shell_plan import _half
 from sheet import FOLD_MM
 
@@ -295,17 +296,59 @@ def pin(patches):
     return {k: len(v) for k, v in found.items()}
 
 
-def halve(side):
-    """Cut one side in the middle. An existing point near the middle is used before a new one is made."""
+def halve(side, share=0.5):
+    """Cut one side in two, in the middle or where its share ends. An existing point nearby is used before a new one is made."""
     size = np.array([abs(q["b"] - q["a"]) * q["path"].length for q in side])
     at = np.r_[0, np.cumsum(size)] / size.sum()
-    k = int(np.abs(at - 0.5).argmin())
-    if 0 < k < len(side) and abs(at[k] - 0.5) < 0.2:
+    k = int(np.abs(at - share).argmin())
+    if 0 < k < len(side) and (abs(at[k] - share) < 0.2 * min(1, 2 * share, 2 - 2 * share) or size.sum() < 45):
         return side[:k], side[k:]
-    k = int(np.searchsorted(at, 0.5) - 1)
+    k = int(np.searchsorted(at, share) - 1)
     q = side[k]
-    m = q["a"] + (q["b"] - q["a"]) * (0.5 - at[k]) / (at[k + 1] - at[k])
+    m = q["a"] + (q["b"] - q["a"]) * (share - at[k]) / (at[k + 1] - at[k])
     return [*side[:k], dict(q, b=m)], [dict(q, a=m), *side[k + 1 :]]
+
+
+def shares(size):
+    """Where the pole of a three or five cornered panel belongs. With e = s(before) + s(after) for every side, each row meets a row of its own length
+    (Tarini, closed-form quadrangulation of n-sided patches). Cut in the middle instead, a long side fans out over a short one."""
+    e, n = np.asarray(size, float), len(size)
+    g = lambda i: e[i % n]
+    s = np.array([(g(i - 1) - g(i) + g(i + 1)) / 2 if n == 3 else (g(i - 1) + g(i) + g(i + 1) - g(i - 2) - g(i + 2)) / 2 for i in range(n)])
+    s = np.maximum(s, 0.12 * e.mean())
+    return s, np.array([s[i - 1] / (s[i - 1] + s[(i + 1) % n]) for i in range(n)])
+
+
+def tips(p, below=42.0):
+    """Two lines that leave a corner side by side, 25 degrees apart, are not two sides of a square but the two edges of one strip.
+    One small square makes the point, and the strip begins behind it"""
+    ring, more = angles(p), []
+    out = []
+    for k, (q, a, named) in enumerate(ring):
+        before = ring[k - 1][0]
+        long = lambda r: abs(r["b"] - r["a"]) * r["path"].length
+        if not named or not 5 < a < below or len(ring) < 3:
+            out.append([(q, a, named)])
+            continue
+        d = min(8.0 / np.sin(np.radians(a) / 2), 0.45 * min(long(q), long(before)))
+        if 2 * d * np.sin(np.radians(a) / 2) < 9:
+            out.append([(q, a, named)])
+            continue
+        m, w = q["a"] + (q["b"] - q["a"]) * d / long(q), before["b"] - (before["b"] - before["a"]) * d / long(before)
+        t, x, y = q["path"].at(q["a"]), q["path"].at(m), before["path"].at(w)
+        inner = t + 1.3 * ((x + y) / 2 - t)
+        flat = np.zeros(3)
+        to, back = spoke(x, inner, flat, f"{p['id']}:tip{k}a"), spoke(inner, y, flat, f"{p['id']}:tip{k}b")
+        more.append(dict(id=f"{p['id']}.tip{len(more) + 1}", sides=[[dict(q, b=m)], [to], [back], [dict(before, a=w)]]))
+        out.append([(dict(back, a=1.0, b=0.0), 90.0, True), (dict(to, a=1.0, b=0.0), 180.0, False), (dict(q, a=m), 90.0, True)])
+        ring[k - 1] = (dict(before, b=w), *ring[k - 1][1:])
+        if k:
+            out[k - 1][-1] = (dict(out[k - 1][-1][0], b=w), *out[k - 1][-1][1:])
+        else:
+            last_cut = w
+    if more and len(out[0]) == 3:
+        out[-1][-1] = (dict(out[-1][-1][0], b=last_cut), *out[-1][-1][1:])
+    return [x for part in out for x in part], more
 
 
 def spoke(a, b, lift, label):
@@ -314,23 +357,60 @@ def spoke(a, b, lift, label):
     return dict(path=path, a=0.0, b=1.0, bridge=True, free=False)
 
 
-def true_corners(patches, strips=()):
+def true_corners(patches, strips=(), tidy=False, plain=(), ways=None):
+    """Each panel in the best way that leaves no side too short to hold a square. ways: {panel: 2, 1 or 0} where another way than the first was found better"""
+    if not tidy:
+        made, notes = corners_of([p for p in patches if p["id"] not in plain], strips)
+        return made + [dict(p) for p in patches if p["id"] in plain], notes
+    out, notes = [], []
+    size = lambda side: sum(abs(q["b"] - q["a"]) * q["path"].length for q in side)
+    for p in patches:
+        if p["id"] in plain:
+            out.append(dict(p))
+            continue
+        for way in range((ways or {}).get(p["id"], 2), -1, -1):
+            try:
+                made, told = corners_of([dict(p, sides=[[dict(q) for q in side] for side in p["sides"]])], strips, way)
+            except ValueError:
+                if way == 0:
+                    raise
+                continue
+            if way == 0 or min(size(side) for m in made for side in m["sides"]) > 5:
+                break
+        out += made
+        notes += told
+    return out, notes
+
+
+def corners_of(patches, strips=(), tidy=0):
     """Count the corners the outline really has. Most lamp, fender and bumper panels have five.
     Pretending they have four is what folds the quads, so three and five corners get one pole in the calm middle
     and six become two panels."""
     out, notes = [], []
-    for p in patches:
+    for p in (x for q in patches for x in ([q] if tidy < 2 or any(fnmatchcase(q["id"], k) for k in strips) else convex(q))):
         if any(fnmatchcase(p["id"], k) for k in strips):  # a rolled lip bends along the way and is still one strip
-            out.append(p)
+            ring, more = tips(p) if tidy else ([], [])
+            if more:
+                mark = [named for _, _, named in ring]
+                flat = sorted((k for k, (_, a, named) in enumerate(ring) if named), key=lambda k: abs(ring[k][1] - 180))
+                while sum(mark) > 4:
+                    mark[flat.pop(0)] = False
+                out += [*more, dict(p, sides=grouped(ring, mark))]
+                notes.append(dict(panel=p["id"], tips=len(more)))
+            else:
+                out.append(p)
             continue
-        ring = angles(p)
+        ring, more = tips(p) if tidy else (angles(p), [])
+        out += more
+        if more:
+            notes.append(dict(panel=p["id"], tips=len(more)))
         mark = [named for _, _, named in ring]
         extra = [k for k, (_, a, named) in enumerate(ring) if not named and 12 < a < 122]
         soft = [k for k, (_, a, named) in enumerate(ring) if named and 158 < a < 202]
         # A triangle written with a fourth corner on a straight side leaves one flat, pinched quad there.
         three = not extra and len(soft) == 1 and all(a < 125 for _, a, named in ring if named and not 158 < a < 202)
-        if not extra and not three:
-            out.append(p)
+        if not extra and not three and sum(mark) == 4:
+            out.append(dict(p, sides=grouped(ring, mark)))
             continue
         if three:
             mark[soft[0]] = False
@@ -340,23 +420,20 @@ def true_corners(patches, strips=()):
         while sum(mark) > 4 and flat:
             mark[flat.pop(0)] = False
         n = sum(mark)
-        if n > 6:
+        if n > 6 or n < 3:
+            check(not more and len(p["sides"]) == 4, f"{p['id']}: {n} corners. Split this panel")
             out.append(p)
             continue
-        first = mark.index(True)
-        order = [*range(first, len(ring)), *range(first)]
-        sides = []
-        for k in order:
-            if mark[k]:
-                sides.append([])
-            sides[-1].append(ring[k][0])
+        sides = grouped(ring, mark)
         notes.append(dict(panel=p["id"], corners=n))
         if n == 4:
             out.append(dict(p, sides=sides))
             continue
         at = lambda q, end: q["path"].at(q[end])
         corner = np.array([at(side[0], "a") for side in sides])
-        cut = [halve(side) for side in sides]
+        length = [sum(abs(q["b"] - q["a"]) * q["path"].length for q in side) for side in sides]
+        reach, share = shares(length) if tidy and n in (3, 5) else (np.ones(n), np.full(n, 0.5))
+        cut = [halve(side, np.clip(f, min(0.5, 16 / size), 1 - min(0.5, 16 / size))) for side, f, size in zip(sides, share, length)]
         mid = np.array([at(b[0], "a") for _, b in cut])
         n_ = net_normal(ring)
         lift = 2 * n_ * ((mid.mean(0) - corner.mean(0)) @ n_)  # crown of the panel, without sliding sideways
@@ -367,13 +444,103 @@ def true_corners(patches, strips=()):
             out.append(dict(p, id=p["id"] + ".1", sides=[*sides[i : i + 3], [back]]))
             out.append(dict(p, id=p["id"] + ".2", sides=[*[sides[(i + k) % 6] for k in (3, 4, 5)], [line]]))
             continue
-        middle = mid.mean(0) + lift / 2
+        near = 1 / reach
+        middle = (mid * near[:, None]).sum(0) / near.sum() + lift / 2
+        if tidy and sum(named for _, _, named in angles(p)) == 4 and crowded(ring, [*mid, middle]):  # a sliver has no room for a pole
+            out[:] = [x for x in out if not str(x["id"]).startswith(p["id"] + ".tip")]
+            out.append(p)
+            notes[-1] = dict(panel=p["id"], corners=4, note="too narrow for a pole")
+            continue
         rays = [spoke(m, middle, lift, f"{p['id']}:{k}") for k, m in enumerate(mid)]
         for k in range(n):
             j = (k - 1) % n
             made = [cut[j][1], cut[k][0], [rays[k]], [dict(rays[j], a=1.0, b=0.0)]]
             out.append(dict(p, id=f"{p['id']}.{k + 1}", sides=[[dict(q) for q in side] for side in made]))
     return out, notes
+
+
+def convex(p, depth=0):
+    """An outline with an inner corner, like an L, is two panels. The cut runs on from that corner in the direction one of its edges has"""
+    ring = angles(p)
+    inner = [k for k, (_, a, _) in enumerate(ring) if 222 < a < 335]
+    if not inner or depth > 4 or len(ring) < 4:
+        return [p]
+    k = max(inner, key=lambda i: min(ring[i][1], 270))
+    n = net_normal(ring)
+    lines = [q["path"].at(np.linspace(q["a"], q["b"], max(9, int(abs(q["b"] - q["a"]) * q["path"].length / 6)))) for q, _, _ in ring]
+    o, before, after = lines[k][0], lines[k - 1], lines[k]
+    e1 = before[-1] - before[-1 - min(3, len(before) - 1)]
+    e1 -= n * (e1 @ n)
+    e1 /= np.linalg.norm(e1) + 1e-9
+    e2 = np.cross(n, e1)
+    flat = lambda x: np.stack([(x - o) @ e1, (x - o) @ e2], -1)
+    v = flat(after[min(3, len(after) - 1)])
+    best = None
+    for way in (np.array([1.0, 0.0]), -v / (np.linalg.norm(v) + 1e-9)):
+        side = np.array([-way[1], way[0]])
+        for j, L in enumerate(lines):
+            if j in (k, (k - 1) % len(ring)):
+                continue
+            q = flat(L)
+            h, g = q @ side, q @ way
+            for i in np.flatnonzero(h[:-1] * h[1:] <= 0):
+                t = h[i] / (h[i] - h[i + 1] + 1e-12)
+                far = g[i] + t * (g[i + 1] - g[i])
+                if far > 4 and (best is None or far < best[0]):
+                    best = (far, j, (i + t) / (len(q) - 1))
+    if best is None:
+        return [p]
+    _, j, t = best
+    q = ring[j][0]
+    size = abs(q["b"] - q["a"]) * q["path"].length
+    marks = [(piece_, named) for piece_, _, named in ring]
+    near = 22.0
+    if t * size < near:
+        at = j
+    elif (1 - t) * size < near:
+        at = (j + 1) % len(ring)
+    else:
+        m = q["a"] + t * (q["b"] - q["a"])
+        marks[j : j + 1] = [(dict(q, b=m), ring[j][2]), (dict(q, a=m), True)]
+        at = j + 1
+        if j < k:
+            k += 1
+    if at == k or (at - k) % len(marks) in (1, len(marks) - 1):
+        return [p]
+    here = lambda i: marks[i][0]["path"].at(marks[i][0]["a"])
+    line = spoke(here(k), here(at), np.zeros(3), f"{p['id']}:inner{depth}")
+    out = []
+    for i, j, seam in ((k, at, dict(line, a=1.0, b=0.0)), (at, k, line)):
+        run = []
+        while i != j:
+            run.append(i)
+            i = (i + 1) % len(marks)
+        ring_ = [(marks[x][0], marks[x][1] or y == 0) for y, x in enumerate(run)] + [(seam, True)]
+        out.append(dict(p, id=f"{p['id']}.{'ab'[len(out)]}", sides=grouped([(x,) for x, _ in ring_], [m for _, m in ring_])))
+    if any(sum(a < 140 for _, a, _ in angles(part)) < 3 for part in out):  # a sliver would be left
+        return [p]
+    return [x for part in out for x in convex(part, depth + 1)]
+
+
+def crowded(ring, points, room=9.0):
+    """New points that would come to lie on another edge of the same panel"""
+    lines = [q["path"].at(np.linspace(q["a"], q["b"], max(3, int(abs(q["b"] - q["a"]) * q["path"].length / 3)))) for q, _, _ in ring]
+    for x in points:
+        d = sorted(float(np.linalg.norm(L - x, axis=1).min()) for L in lines)
+        ends = min(float(np.linalg.norm(L[k] - x)) for L in lines for k in (0, -1))
+        if d[0] < 3 and ends > 3 and d[1] < room or d[0] >= 3 and d[0] < room:
+            return True
+    return False
+
+
+def grouped(ring, mark):
+    """The outline as sides, a new one at every marked corner"""
+    first, sides = mark.index(True), []
+    for k in [*range(first, len(ring)), *range(first)]:
+        if mark[k]:
+            sides.append([])
+        sides[-1].append(ring[k][0])
+    return sides
 
 
 def corner_faults(patches):
@@ -476,11 +643,44 @@ def settle(rows, smooth, own, sag):
     return out
 
 
+def tight(path, a, b, longest, least=11.0):
+    """Squares that shrink towards a small corner and grow again calmly. A rounded corner of 20 mm drawn with two squares comes out as a chopped one.
+    Returns how many are wanted, places and the running count, like rhythm"""
+    n = max(24, int(abs(b - a) * path.length / 4))
+    at = np.linspace(0, 1, n + 1)
+    P = path.at(a + at * (b - a))
+    s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))]
+    if s[-1] < 1e-6:
+        return 1.0, at, at
+    # how far the direction turns within 24 mm around each place, looked up on the whole line so that a corner at the end counts too
+    full = path.at(np.linspace(0, 1, max(24, int(path.length / 4)) + 1))
+    f = np.r_[0, np.cumsum(np.linalg.norm(np.diff(full, axis=0), axis=1))]
+    get = lambda u: np.stack([np.interp(np.clip(u, 0, f[-1]), f, c) for c in full.T], 1)
+    here = (a + at * (b - a)) * f[-1]
+    w = min(12.0, f[-1] / 4)
+    d0, d1 = get(here) - get(here - w), get(here + w) - get(here)
+    d0, d1 = d0 / (np.linalg.norm(d0, axis=1)[:, None] + 1e-9), d1 / (np.linalg.norm(d1, axis=1)[:, None] + 1e-9)
+    turn = np.arccos(np.clip((d0 * d1).sum(1), -1, 1))
+    inside = (here > 0.7 * w) & (here < f[-1] - 0.7 * w)
+    turn = np.where(inside, turn, 0)
+    h = np.clip(0.75 * w / np.maximum(turn, 1e-3), least, longest)
+    for order in (range(1, n + 1), range(n - 1, -1, -1)):  # neighbours differ by no more than about half
+        for k in order:
+            j = k - 1 if order.step > 0 else k + 1
+            h[k] = min(h[k], h[j] + 0.42 * abs(s[k] - s[j]))
+    load = np.r_[0, np.cumsum(np.diff(s) * 0.5 * (1 / h[1:] + 1 / h[:-1]))]
+    return float(load[-1]), at, load / load[-1]
+
+
 def spacing(rows, counts, sag, longest):
     out = []
     for r, n in zip(rows, counts):
         x = np.linspace(0, 1, n + 1)
         if not r["bridge"]:
+            if sag is None:
+                _, at, load = tight(r["path"], *r["span"], longest)
+                out.append(np.interp(x, load, at))
+                continue
             _, at, load = rhythm(r["path"], *r["span"], sag, longest)
             # Half even, half by bend. A pure bend rhythm would stretch the quads beside a tight corner.
             share = 0.5 if sag is not None else 0.2
@@ -489,13 +689,13 @@ def spacing(rows, counts, sag, longest):
     return out
 
 
-def allocate(patches, rows, sag, longest, asked):
+def allocate(patches, rows, sag, longest, asked, twins=(), wanted=None):
     ideal = []
     for r in rows:
         if r["bridge"]:
             ideal.append(max(1.0, r["length"] / longest))
         else:
-            ideal.append(max(1.0, rhythm(r["path"], *r["span"], sag, longest)[0]))
+            ideal.append(max(1.0, rhythm(r["path"], *r["span"], sag, longest)[0] if sag is not None else tight(r["path"], *r["span"], longest)[0]))
     fixed = {}
     ids = {p["id"]: p for p in patches}
     for pid, pair in asked.items():
@@ -505,8 +705,117 @@ def allocate(patches, rows, sag, longest, asked):
                 fixed[pid, k] = int(pair[k])
     # A panel may give a line fewer points than it wants, never so few that the edge cuts across its bend.
     ideal = np.array(ideal)
-    least = np.where([r["bridge"] for r in rows], 1, np.maximum(1, np.ceil(ideal / 2 - 0.05)))
-    return net.allocate(patches, rows, 1.0, ideal, fixed, None if fixed else least)
+    bent = np.array([not r["bridge"] and i > 1.35 * r["length"] / longest for r, i in zip(rows, ideal)])  # a small corner needs nearly all of its points
+    least = np.where([r["bridge"] for r in rows], 1, np.maximum(1, np.ceil(ideal * np.where(bent, 0.7, 0.5) - 0.05)))
+    for (pid, k), n in fixed.items():  # a count set by hand may be lower than the rule allows. All other rows keep theirs
+        for i in (k, k + 2):
+            for p in ids[pid]["sides"][i]:
+                least[p["edge"]] = min(least[p["edge"]], n)
+    try:
+        return net.allocate(patches, rows, 1.0, ideal, fixed, least, twins, wanted=wanted)
+    except ValueError:
+        if not fixed:
+            raise
+    return net.allocate(patches, rows, 1.0, ideal, fixed, None, twins, wanted=wanted)
+
+
+def facing(rows, beside):
+    """Rows that lie along a part which is finished already: how many steps that part takes there. beside: {line: edges of that part as pairs of points}"""
+    out = {}
+    for k, r in enumerate(rows):
+        for n in sorted(r["names"]) if not r["bridge"] else ():
+            a, b = r["span"]
+            if n not in beside:
+                continue
+            t = np.sort((np.array([[r["path"].near(np.asarray(x[:3]))[0] for x in e] for e in beside[n]]) - a) / (b - a), axis=1)
+            t = t[(t[:, 1] > 0) & (t[:, 0] < 1)]
+            edge = min(0.2, 6.0 / r["length"])
+            if not len(t) or np.diff(np.clip(t, 0, 1), axis=1).sum() < 0.85:
+                continue
+            u = weave.apart(t.ravel(), 4.0 / r["length"])
+            out[k] = max(out.get(k, 0), int(((u > edge) & (u < 1 - edge)).sum()) + 1)
+    return out
+
+
+def detach(patches, rows, gaps):
+    """Door, wing and bonnet are parts of their own. Where a shut line divides them each side gets its own edge, so no row has to run on into the neighbour.
+    Returns the part every patch belongs to and the edges that lie opposite each other"""
+    ids = [p["id"] for p in patches]
+    root = {i: i for i in ids}
+
+    def top(i):
+        while root[i] != i:
+            i = root[i]
+        return i
+
+    open_ = lambda r: any(fnmatchcase(n, k) for n in r["names"] for k in gaps)
+    for r in rows:
+        if not open_(r):
+            for u in r["users"][1:]:
+                root[top(u)] = top(r["users"][0])
+    twins = []
+    for k in range(len(rows)):
+        r = rows[k]
+        if not open_(r) or len(r["users"]) != 2 or top(r["users"][0]) == top(r["users"][1]):
+            continue
+        a, b = r["users"]
+        rows.append(dict(r, users=[b], names=set(r["names"])))
+        r["users"] = [a]
+        twins.append((k, len(rows) - 1))
+        for p in patches:
+            if p["id"] == b:
+                for side in p["sides"]:
+                    for q in side:
+                        if q["edge"] == k:
+                            q["edge"] = len(rows) - 1
+    return {i: top(i) for i in ids}, twins
+
+
+def weave_parts(pts, quads, owner, chain, rows, part, curves, longest, carve, gaps, snap, beside, about, banks=()):
+    """Every detached part gets a net of its own. Where both sides of a gap came out with the same count their points stand face to face"""
+    face = np.array([part[o] for o in owner], object)
+    names = list(dict.fromkeys(face))
+    P_, Q_, O_, L_, told, n = [], [], [], defaultdict(set), [], 0
+    nets = []
+    for c in names:
+        mine = np.flatnonzero(face == c)
+        q = net.unify(np.asarray(quads)[mine])
+        lines = defaultdict(set)
+        for r, ids in zip(rows, chain):
+            if not r["bridge"] and part[r["users"][0]] == c:
+                for a, b in zip(ids[:-1], ids[1:]):
+                    lines[tuple(sorted((int(a), int(b))))] |= r["names"]
+        used = np.unique(q)
+        to = np.full(len(pts), -1)
+        to[used] = np.arange(len(used))
+        P, q = np.asarray(pts, float)[used], to[q]
+        N, rel = net.normals(P, q), P - [about[0], 0, about[1] * 0.6]
+        rel[:, 0] *= 0.35
+        if (N * rel).sum() < 0:
+            q = q[:, ::-1]
+        lines = {(int(to[a]), int(to[b])): x for (a, b), x in lines.items()}
+        panels = {base_name(owner[i]) for i in mine}
+        got = weave.weave(P, q, [owner[i] for i in mine], lines, curves, longest, [j for j in carve if j[1] in panels], snap, gaps=(*gaps, *beside))
+        nets.append(got)
+        told.append(dict(part=sorted(panels), **got[4]))
+    nets = weave.balance(nets, curves, gaps, longest, snap, beside, banks)
+    for t, (X, q, own, lines, more) in zip(told, nets):
+        t["done"], t["after"] = [*t["done"], *more], weave.score(X, q, lines, owner=own)
+    nets, matched = weave.match(nets, curves, gaps, snap, beside, banks)
+    lids = {f"{j[0]}_{i}": curves[f"{j[0]}_{i}"] for j in carve for i in range(4)}
+    for P, q, own, lines, _ in nets:
+        P_.append(P), Q_.append(q + n)
+        O_ += own
+        for (a, b), x in lines.items():
+            L_[a + n, b + n] |= x
+        n += len(P)
+    Q = np.vstack(Q_)
+    P = np.vstack(P_)
+    return P, Q, O_, L_, dict(lids=lids, parts=told, matched=matched, left_out=[x for t in told for x in t["left_out"]], after=weave.score(P, Q, L_, owner=O_))
+
+
+def base_name(o):
+    return str(o).split("~")[0].split(".")[0]
 
 
 def push(topo, target, limit, on_line):
@@ -542,6 +851,35 @@ def spare(owner, pts, quads, counts_of):
     return out
 
 
+def choose(first, laid, ids, size, curves):
+    """A panel can be divided in several ways: corners cut off, one pole, or left with its four sides. Which is best shows only in the finished net.
+    So the other ways are laid too, each panel takes its cheapest, and the mix has to prove itself"""
+    changed = {base_name(p["id"]) for p in first["patches"] if p["id"] not in ids} | {base_name(p["id"]) for p in first["patches"] if any(q["bridge"] and ":" in q["path"].name and q["path"].name.split(":")[1] == p["id"] for side in p["sides"] for q in side)}
+    changed = (changed & ids) - first["plain"]
+    if not changed:
+        return first
+    # a point at a gap with nobody across from it costs like a pole
+    price = lambda g: (weave.price(g["pts"], g["quads"], g["owner"], size, g["on_line"], curves), len(g["woven"]["left_out"]))
+    alone = lambda g: 1.5 * (g["woven"]["matched"]["points"] - g["woven"]["matched"]["face_to_face"]) if g["woven"].get("matched") else 0
+    tried = [(first, *price(first), {i: "first" for i in changed})]
+    for way in (0, "plain"):
+        try:
+            g = laid(changed if way == "plain" else (), None if way == "plain" else {i: way for i in changed})
+        except ValueError:
+            continue
+        tried.append((g, *price(g), {i: way for i in changed}))
+    pick = {i: min(((cost.get(i, 1e9) * (1 if w[i] == "first" else 1.05), str(w[i]), w[i]) for _, cost, _, w in tried))[2] for i in changed}
+    if len(set(pick.values())) > 1:
+        try:
+            g = laid({i for i, w in pick.items() if w == "plain"}, {i: 0 for i, w in pick.items() if w == 0})
+            tried.append((g, *price(g), pick))
+        except ValueError:
+            pass
+    best = min(tried, key=lambda t: (t[2], sum(t[1].values()) + alone(t[0])))
+    best[0]["woven"]["divided"] = {i: str(w) for i, w in best[3].items()}
+    return best[0]
+
+
 def build(spec, lines, sag):
     longest = float(spec.get("longest_mm", 420))
     even = spec.get("even_mm")
@@ -553,21 +891,52 @@ def build(spec, lines, sag):
     patches = net.resolve(raw, lines.curves)
     gap = max(net.orient(p, snap) for p in patches)
     pins = pin(patches)
-    patches, poles = true_corners(patches, spec.get("strips", ()))
-    faults = corner_faults(patches)
-    corners = net.split(patches, snap)
-    rows = net.edges(patches, snap)
-    counts = allocate(patches, rows, sag, longest, spec.get("rows", {}))
-    own = spacing(rows, counts, sag, longest)
-    rhythm_of = settle(rows, flow(patches, rows, counts, own), own, sag or 5.0)
-    pts, quads, chain, owner = net.mesh(patches, rows, counts, corners, rhythm_of)
-    quads = net.unify(quads)
-    on_line = defaultdict(set)
-    for r, ids in zip(rows, chain):
-        if not r["bridge"]:
-            for a, b in zip(ids[:-1], ids[1:]):
-                on_line[tuple(sorted((int(a), int(b))))] |= r["names"]
-    corner_ids = set(range(len(corners)))
+    tidy = even is not None and spec.get("weave", False)
+    whole, given = patches, {n: c.p for n, c in lines.curves.items()}
+    beside = spec.get("beside") or {}
+
+    def laid(plain=(), ways=None):
+        """The net with each panel divided in one certain way"""
+        plain = set(plain)
+        while True:
+            try:
+                patches, poles = true_corners([dict(p, sides=[[dict(q) for q in side] for side in p["sides"]]) for p in whole], spec.get("strips", ()), tidy, plain, ways)
+                faults = corner_faults(patches)
+                corners = net.split(patches, snap)
+                rows = net.edges(patches, snap)
+                break
+            except ValueError as error:  # where two panels leave each other no room, the one named keeps its four plain sides
+                named = {p["id"] for p in whole if re.search(rf"\b{re.escape(p['id'])}\b", str(error))} - plain
+                if not named:
+                    raise
+                plain |= named
+        part, twins = detach(patches, rows, spec.get("detach") or ()) if tidy else (None, ())
+        counts = allocate(patches, rows, sag, longest, spec.get("rows", {}), twins, facing(rows, beside) if tidy else {})
+        own = spacing(rows, counts, sag, longest)
+        rhythm_of = settle(rows, flow(patches, rows, counts, own), own, sag or 0.8)
+        for a, b in twins:
+            if counts[a] == counts[b]:
+                rhythm_of[a] = rhythm_of[b] = (np.asarray(rhythm_of[a]) + rhythm_of[b]) / 2
+        pts, quads, chain, owner = net.mesh(patches, rows, counts, corners, rhythm_of)
+        on_line, woven = None, None
+        if tidy:  # the patches say where the lines run, this says how the squares lie between them
+            pts, quads, owner, on_line, woven = weave_parts(pts, quads, owner, chain, rows, part, given, longest, [(n, p, [given[f"{n}_{i}"] for i in range(4)]) for n, p in (spec.get("carve") or {}).items()],
+                                                            tuple(spec.get("detach") or ()), snap, beside, spec.get("part_of_car") or [pts[:, 0].mean(), np.median(pts[:, 2])], spec.get("banks") or ())  # fmt: skip
+        return dict(patches=patches, poles=poles, faults=faults, corners=corners, rows=rows, counts=counts, pts=pts, quads=quads, chain=chain, owner=owner, on_line=on_line, woven=woven, plain=plain, ways=dict(ways or {}))
+
+    got = laid()
+    if tidy:
+        got = choose(got, laid, {p["id"] for p in whole}, longest, given)
+    patches, poles, faults, corners, rows, counts, pts, quads, chain, owner, on_line, woven = (got[k] for k in ("patches", "poles", "faults", "corners", "rows", "counts", "pts", "quads", "chain", "owner", "on_line", "woven"))
+    if tidy:
+        check(not woven["left_out"], "No calm block of squares around " + ", ".join(woven["left_out"]) + ". It lies too close to an edge of its panel")
+    else:
+        quads = net.unify(quads, owner)
+        on_line = defaultdict(set)
+        for r, ids in zip(rows, chain):
+            if not r["bridge"]:
+                for a, b in zip(ids[:-1], ids[1:]):
+                    on_line[tuple(sorted((int(a), int(b))))] |= r["names"]
     pts, quads, owner, _, other, shift = net.mirror(pts, quads, owner, {}, snap, not spec.get("part_of_car"))
     for (a, b), names in list(on_line.items()):
         on_line[tuple(sorted((int(other[a]), int(other[b]))))] |= names
@@ -616,7 +985,7 @@ def build(spec, lines, sag):
     return dict(strength=strength, radius=radius, points=pts, control=control, target=target, quads=quads, owner=owner, topo=topo, on_line=on_line,
                 names=names, center=center, sharp=sorted(topo.sharp - topo.border), corners=sorted(topo.corner),
                 faults=faults, poles=poles, pins=pins, snap_mm=gap, center_shift_mm=shift, panels=half, stage=stage, rows=rows,
-                counts=counts, patches=patches, chain=chain,
+                counts=counts, patches=patches, chain=chain, woven=woven,
                 free=sum(1 for r in rows if r["bridge"]))  # fmt: skip
 
 

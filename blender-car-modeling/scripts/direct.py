@@ -3,6 +3,7 @@
 No search and no trade between neighbours, so nothing can start to wander, and a whole car takes seconds."""
 
 from collections import defaultdict
+from fnmatch import fnmatchcase
 import numpy as np
 from numpy.polynomial import legendre
 from scipy.interpolate import PchipInterpolator
@@ -163,10 +164,52 @@ def even_shift(s, d, w, bends=(), wide=22.0):
     return splu(M.tocsc()).solve(d * w[:, None])
 
 
+class Blend:
+    """A line lies a mm or two off its calm sheet. The sheet meets it there and is itself again a hand's breadth further in, without a ripple for every net point"""
+
+    def __init__(self, P, rest, edges, fade=90.0):
+        u = np.linspace(0, 1, 7)[:, None]
+        rows = [(P[a] * (1 - u) + P[b] * u, rest[a] * (1 - u) + rest[b] * u) for a, b in edges] or [(P[list(rest)], np.array(list(rest.values())))]
+        self.at, self.off, self.fade = np.vstack([r[0] for r in rows]), np.vstack([r[1] for r in rows]), fade
+        self.tree = cKDTree(self.at)
+
+    def __call__(self, p):
+        d, i = self.tree.query(p, k=min(90, len(self.at)))
+        d, i = d.reshape(len(p), -1), i.reshape(len(p), -1)
+        near = d[:, :1]
+        w = np.exp(-((d**2 - near**2) / (2 * (22.0 + 0.6 * near) ** 2)))
+        return (self.off[i] * (w / w.sum(1, keepdims=True))[..., None]).sum(1) * np.exp(-((near / self.fade) ** 2))
+
+
+def calm_way(t, total, nodes, half_wave=120.0):
+    """A drawn line keeps the character it was drawn with. What the sheets move it by may bend it once in 120 mm, not more, so a short line stays as straight as it was"""
+    nodes = sorted({0.0, float(t[-1]), *nodes})
+    nodes = [nodes[0], *[b for a, b in zip(nodes[:-1], nodes[1:]) if b - a > 2.0]]
+    at = np.stack([np.interp(nodes, t, total[:, c]) for c in range(3)], 1)
+    out = PchipInterpolator(nodes, at)(np.clip(t, nodes[0], nodes[-1])) if len(nodes) > 2 else at[0] + (at[-1] - at[0]) * (t / max(t[-1], 1e-9))[:, None]
+    rest = total - out
+    for a, b in zip(nodes[:-1], nodes[1:]):
+        i = np.flatnonzero((t >= a) & (t <= b))
+        k = int((b - a) / half_wave)
+        if k < 1 or len(i) < 4:
+            continue
+        A = np.sin(np.pi * np.outer((t[i] - a) / (b - a), np.arange(1, k + 1)))
+        out[i] += A @ np.linalg.solve(A.T @ A + 1e-6 * len(i) * np.eye(k), A.T @ rest[i])
+    return out
+
+
+def meeting(C, names, p, reach=25.0):
+    """Where finished lines meet: an end of one that lies on the others. Two lines at ten degrees come close long before they meet, so going to and fro between them stops too early"""
+    ends = [C[k][e] for k in names for e in (0, -1) if np.linalg.norm(C[k][e] - p) < reach]
+    ends = [x for x in ends if all(edit.near(C[k], x)[1] < 0.7 for k in names)]
+    return min(ends, key=lambda x: np.linalg.norm(x - p)).copy() if ends else None
+
+
 def set_on_sheets(P0, quads, made, pairs, side, C, done, middle):
     """The same for sheets.Sheets: lines went where the sheets meet, everything between lies on its own sheet"""
     n = len(P0)
     P = P0.copy()
+    drawn = {name: X.copy() for name, X in C.items()}
     went_to = made.points()
     rows = defaultdict(list)
     for v, name, u in pairs:
@@ -214,14 +257,16 @@ def set_on_sheets(P0, quads, made, pairs, side, C, done, middle):
         fixed = [k for k in names if k in done]
         p = went_to.get(v, P0[v])
         if fixed or len(names) == 1 or v not in went_to:  # where lines meet the sheets have said where, and the lines come there
-            for _ in range(12):
+            meet = meeting(C, fixed, p) if len(fixed) > 1 else None
+            for _ in range(12 if meet is None else 0):
                 p = np.mean([edit.near(C[k], p)[0] for k in (fixed or names)], 0)
+            p = p if meet is None else meet
         if v in middle:
             p[1] = 0
         gs = made.of.get(v, ())
-        if not fixed and v not in made.given and 0 < len(gs) < 3:  # a point between two others that lie on the sheet has to lie on it too, or the sheet gets a bump there
+        if (not fixed or v in getattr(made, "inside", ())) and v not in made.given and 0 < len(gs) < 3:  # a point between two others that lie on the sheet has to lie on it too, or the sheet gets a bump there
             q = made.meet(p[None], gs, np.array([v in middle]))[0]
-            if np.linalg.norm(q - p) < 12:
+            if np.linalg.norm(q - p) < (4 if fixed else 12):
                 p = q
         P[v] = p
         known.add(v)
@@ -246,6 +291,43 @@ def set_on_sheets(P0, quads, made, pairs, side, C, done, middle):
             else:
                 shift = PchipInterpolator(u, d)(np.clip(t, u[0], u[-1]))
             C[name] = X + shift
+    # Those shifts took the lines along, so their points between go after them. An edge of the sheet stays on its line, because the part beside it is laid to the same line.
+    # Inside a sheet the metal says how deep a line lies, and the line follows its points.
+    count = defaultdict(int)
+    for q in quads.tolist():
+        for i in range(4):
+            count[tuple(sorted((q[i], q[(i + 1) % 4])))] += 1
+    rim = {v for e, k in count.items() if k == 1 for v in e}
+    for name, r in rows.items():
+        if name in done:
+            continue
+        X = C[name]
+        if len(X) == len(drawn[name]):
+            along_ = edit.measure(drawn[name])
+            X = drawn[name] + calm_way(along_, X - drawn[name], [u * along_[-1] for v, u in r if len(at[v]) > 1])
+            X[np.abs(drawn[name][:, 1]) < 1e-6, 1] = 0
+        t = share.get(name)
+        if t is None:
+            t = edit.measure(X)
+            t = t / t[-1]
+        spots = {}
+        for v, u in r:
+            here = np.array([np.interp(u, t, X[:, c]) for c in range(3)])
+            if len(at[v]) == 1:
+                p = edit.near(X, P[v])[0]
+                p = p if np.linalg.norm(p - here) > 40 else here
+                gs = made.of.get(v, ())
+                if v not in rim and v not in made.given and 0 < len(gs) < 3:
+                    q = made.meet(p[None], gs, np.array([v in middle]))[0]
+                    p = q if np.linalg.norm(q - p) < (12 if len(gs) == 1 else 3) else p  # where two sheets hardly turn, their crossing wanders. There the line has the say
+                if v in middle:
+                    p[1] = 0
+                P[v] = p
+            spots[round(float(u), 5)] = P[v] - here
+        u = np.array(sorted(spots))
+        d = np.array([spots[x] for x in u])
+        if len(u) > 1 and np.linalg.norm(d, axis=1).max() > 0.02:
+            C[name] = X + PchipInterpolator(u, d)(np.clip(t, u[0], u[-1]))
     far, twin = cKDTree(P0).query(P0 * TWIN)
     both = set(known)
     for v in range(n):
@@ -253,6 +335,7 @@ def set_on_sheets(P0, quads, made, pairs, side, C, done, middle):
             P[v] = P[twin[v]] * TWIN
             both.add(v)
     P = spread_out(quads, n, P0, P, both)
+    made.blend = {}
     for g, f in made.made.items():
         ids = np.array(sorted({int(v) for v, gs in made.of.items() if g in gs}), int)
         rim = np.array([v for v in ids if v in known], int)
@@ -262,14 +345,148 @@ def set_on_sheets(P0, quads, made, pairs, side, C, done, middle):
         mid = np.array([v in middle for v in mine], bool)
         Q = onto(f, P[mine], mid)
         if len(rim):
-            rest = P[rim] - onto(f, P[rim], np.array([v in middle for v in rim], bool))
-            d, i = cKDTree(P[rim]).query(Q, k=min(6, len(rim)))
-            d, i = d.reshape(len(Q), -1), i.reshape(len(Q), -1)
-            w = 1 / np.maximum(d, 1.0) ** 2
-            Q += (rest[i] * (w / w.sum(1, keepdims=True))[..., None]).sum(1) * np.exp(-((d[:, 0] / 90.0) ** 2))[:, None]
+            rest = dict(zip(rim.tolist(), P[rim] - onto(f, P[rim], np.array([v in middle for v in rim], bool))))
+            E = {tuple(sorted((int(q[i]), int(q[(i + 1) % 4])))) for q in quads[(made.belongs == g) & (P[quads][:, :, 1].mean(1) > -1e-6)] for i in range(4)}
+            made.blend[g] = Blend(P, rest, [e for e in E if e[0] in rest and e[1] in rest])
+            Q += made.blend[g](Q)
             Q[mid, 1] = 0
         P[mine] = Q
         for v, q in zip(mine, Q):
             if far[v] < 0.5:
                 P[twin[v]] = q * TWIN
     return P, went
+
+
+
+class Turned:
+    """The turn a line was given. A calm sheet turns at its lines as much as two big sheets happen to; a car's line is drawn harder than that.
+    Both sheets bend towards their own line: the line stays where it is, the metal beside it falls away (a ridge, +) or rises (a valley, -) by a few mm"""
+
+    def __init__(self, P, quads, pairs, side, folds, made, middle, reach=130.0):
+        self.reach, self.fields, self.report = reach, [], {}
+        rows, where = defaultdict(list), defaultdict(set)
+        for v, n, u in pairs:
+            where[v].add(n)
+            if side[v] > 0:
+                rows[n].append((float(u), int(v)))
+        self.where, self.side, self.middle, self.quads = where, side, middle, quads
+        rule = {n: next((v for k, v in folds.items() if fnmatchcase(n, k)), None) for n in rows}
+        asked = [n for n, f in sorted(rule.items()) if isinstance(f, dict) and f.get("turn_deg") is not None]
+        if not asked:
+            return
+        faces = defaultdict(list)
+        for f, q in enumerate(quads.tolist()):
+            for i in range(4):
+                faces[tuple(sorted((q[i], q[(i + 1) % 4])))].append(f)
+        hard = {n for n, f in rule.items() if f is not None}
+        wall = {e for e in faces if len(faces[e]) == 1 or (where.get(e[0], set()) & where.get(e[1], set()) & hard)}
+        centre = P[quads].mean(1)
+        N = self.across(P)
+        self.far, self.twin = cKDTree(P).query(P * TWIN)
+        d, self.other = cKDTree(centre).query(centre * TWIN)
+        self.other = np.where(d < 1.0, self.other, -1)
+        held = np.array([v for v in where if side[v] > 0], int)
+        for n in asked:
+            seq = [v for _, v in sorted(rows[n])]
+            E = [(a, b) for a, b in zip(seq[:-1], seq[1:]) if len(faces.get(tuple(sorted((a, b))), ())) == 2]
+            if not E:
+                continue
+            X = P[seq]
+            s = edit.measure(X)
+            at = {v: s[i] / s[-1] for i, v in enumerate(seq)}
+            L = law.even(X, 400)
+            tree = cKDTree(L)
+            mask, front = np.zeros(len(quads), bool), [f for e in E for f in faces[tuple(sorted(e))]]
+            while front:  # the squares on both sides, as far as no other hard line stops them
+                f = front.pop()
+                if mask[f] or tree.query(centre[f])[0] > reach + 40:
+                    continue
+                mask[f] = True
+                q = quads[f].tolist()
+                for i in range(4):
+                    e = tuple(sorted((q[i], q[(i + 1) % 4])))
+                    if e not in wall:
+                        front += [g for g in faces[e] if not mask[g]]
+            got = []
+            for a, b in E:
+                f, g = faces[tuple(sorted((a, b)))]
+                gs, m = made.beside.get(tuple(sorted((a, b))), ()), (P[a] + P[b]) / 2
+                bend = 0.0
+                if len(gs) == 2:
+                    two = [made.made[made.belongs[k]].slope(m[None])[0] for k in (f, g)]
+                    two = [w / (np.linalg.norm(w) + 1e-9) * np.sign(w @ N[k]) for w, k in zip(two, (f, g))]
+                    bend = np.degrees(np.arccos(np.clip(two[0] @ two[1], -1, 1))) * np.sign((centre[g] - centre[f]) @ (two[1] - two[0]))
+                got.append(((at[a] + at[b]) / 2, bend))
+            got = np.array(got)
+            t, fold = np.linspace(0, 1, 400), rule[n]
+            ask = np.atleast_1d(np.asarray(fold["turn_deg"], float))
+            goal = np.interp(t, np.linspace(0, 1, len(ask)), ask) if len(ask) > 1 else np.full(400, ask[0])
+            fade = np.atleast_1d(fold.get("fade_mm", 0)).astype(float)
+            for f, m in zip(fade if len(fade) == 2 else np.repeat(fade, 2), (t * s[-1], (1 - t) * s[-1])):
+                if f > 0 and len(ask) == 1:
+                    k = np.clip(m / f, 0, 1)
+                    goal = goal * k * k * (3 - 2 * k)
+            more = np.clip(goal - np.interp(t, got[:, 0], got[:, 1]), -30, 30)
+            w = np.exp(-(((np.arange(-60, 61)) / 400 * s[-1] / 45.0) ** 2))
+            more = np.convolve(np.pad(more, 60, "edge"), w / w.sum(), "valid")
+            rest = np.array([v for v in held if n not in where[v]], int)
+            self.fields.append(dict(mask=mask, tree=tree, more=np.radians(more) / 2, L=L, rest=cKDTree(P[rest]) if len(rest) else None))
+            self.report[n] = dict(sheets_deg=round(float(np.median(got[:, 1])), 1), asked_deg=np.round(ask, 1).tolist())
+
+    def across(self, P):
+        N = np.cross(P[self.quads[:, 2]] - P[self.quads[:, 0]], P[self.quads[:, 3]] - P[self.quads[:, 1]])
+        return N / (np.linalg.norm(N, axis=1)[:, None] + 1e-9)
+
+    def depth(self, p, face):
+        """How far below its calm sheet the metal lies at points p of the working half, which belong to these squares"""
+        by = np.zeros(len(p))
+        for f in self.fields:
+            k = np.flatnonzero(f["mask"][face])
+            if not len(k):
+                continue
+            d, i = f["tree"].query(p[k])
+            x = np.clip(d / self.reach, 0, 1)
+            shape = d * (1 - x) ** 2 * (1 + 2 * x)
+            if f["rest"] is not None:
+                shape *= np.clip(f["rest"].query(p[k])[0] / 60.0, 0, 1)
+            tip = (i == 0) | (i == len(f["L"]) - 1)
+            along = f["L"][np.where(i == 0, 1, -2)] - f["L"][np.where(i == 0, 0, -1)]
+            along /= np.linalg.norm(along, axis=1)[:, None] + 1e-9
+            past = np.where(tip, np.maximum(-((p[k] - f["L"][i]) * along).sum(1), 0), 0)
+            by[k] += f["more"][i] * shape * np.exp(-((past / 50.0) ** 2))
+        return by
+
+    def corners(self, P):
+        if not self.fields:
+            return P
+        P = P.copy()
+        N, V, own = self.across(P), np.zeros_like(P), np.zeros(len(P), int)
+        for k in range(4):
+            np.add.at(V, self.quads[:, k], N)
+        V /= np.linalg.norm(V, axis=1)[:, None] + 1e-9
+        for f in self.fields:  # a point belongs to a square the field knows, if it has one
+            own[self.quads[f["mask"]].ravel()] = np.repeat(np.flatnonzero(f["mask"]), 4)
+        free = np.array([v for v in range(len(P)) if v not in self.where and self.side[v] > 0], int)
+        P[free] -= V[free] * self.depth(P[free], own[free])[:, None]
+        for v in free:
+            if v in self.middle:
+                P[v, 1] = 0
+            if self.far[v] < 0.5:
+                P[self.twin[v]] = P[v] * TWIN
+        return P
+
+    def onto(self, sheet, P0):
+        """The same for the fine points between the corners"""
+        if not self.fields:
+            return sheet
+        N0 = self.across(P0)
+
+        def laid(X, parent):
+            T, N = sheet(X, parent)
+            left = X[:, 1] < 0
+            face = np.where(left, self.other[parent], parent)
+            by = self.depth(np.where(left[:, None], X * TWIN, X), np.maximum(face, 0)) * (face >= 0)
+            sign = np.sign((N * N0[parent]).sum(1))
+            return T - N * (sign * by)[:, None], N
+
+        return laid

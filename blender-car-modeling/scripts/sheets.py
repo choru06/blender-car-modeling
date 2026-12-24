@@ -4,7 +4,7 @@ Panels with no crease between them are one sheet, and a sheet is a stiff, simple
 Every sheet runs through the lines at its rim, neighbours meet in those lines, and where a line is a crease the edge is simply
 where two calm sheets cross. All sheets and all lines are solved together in one go."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from fnmatch import fnmatchcase
 import numpy as np
 from scipy.spatial import cKDTree
@@ -199,6 +199,38 @@ class Sheets:
                 if worst < np.cos(np.radians(30)):
                     self.edge[v] = 1.0
 
+    def over(self, P, quads, owner, on, folds, middle, host=None, gaps=()):
+        """The same sheets under another net. The sheets say how the metal lies, a net only says how it is divided"""
+        new = object.__new__(Sheets)
+        new.__dict__.update(P0=P, quads=quads, on=on, W={}, middle=middle, given=set(), spec=self.spec, root=self.root, made=self.made, log=self.log, lit=self.lit, plan=self.plan, more={}, d={}, blend={}, tried={}, settled=set(), edge={})
+        who = [str(o).split("~")[0].split(".")[0] for o in owner]
+        new.belongs = np.array([self.root[(host or {}).get(w, w)] for w in who], object)
+        new.of, new.real, new.crossed, two = {}, defaultdict(set), defaultdict(set), defaultdict(set)
+        for f, q in enumerate(quads.tolist()):
+            if P[q, 1].mean() > 0:
+                for i in range(4):
+                    two[tuple(sorted((q[i], q[(i + 1) % 4])))].add(new.belongs[f])
+                    if new.belongs[f] not in new.of.setdefault(q[i], []):
+                        new.of[q[i]].append(new.belongs[f])
+        new.beside = {e: sorted(g) for e, g in two.items()}
+        for n, seq in on.items():
+            for v in seq:
+                if not n.endswith("~"):
+                    new.real[int(v)].add(n)
+                if any(fnmatchcase(n.rstrip("~"), k) for k in folds):
+                    new.crossed[int(v)].add(n.rstrip("~"))
+        # A line inside one sheet lies on it, and so does a gap with the same sheet on both sides. At any other edge the line has the say
+        rim = {v for e, k in Counter(tuple(sorted((int(q[i]), int(q[(i + 1) % 4])))) for q in quads for i in range(4)).items() if k == 1 for v in e}
+        new.inside = {v for v in new.real if v not in rim}
+        for n, seq in on.items():
+            if not n.endswith("~") and any(fnmatchcase(n, k) for k in gaps):
+                seq = [int(v) for v in seq if v in new.of]
+                tree = cKDTree(P[seq]) if seq else None
+                for v in seq:
+                    if {g for w in tree.query_ball_point(P[v], 45.0) for g in new.of[seq[w]]} == set(new.of[v]):
+                        new.inside.add(v)
+        return new
+
     def along(self, pairs, side, C, every=28.0):
         """The sheets hold on to the whole drawn line, not only to the few net points on it. Otherwise they part from it between two points"""
         rows = defaultdict(list)
@@ -364,9 +396,11 @@ class Sheets:
                         T = np.eye(3) - np.outer(N, N) / L**2
                         full.append(N / L)
                         J.append(-(np.outer(T @ du, Ru) + np.outer(T @ dv, Rv)) / L)
+                    if full[0] @ full[1] < 0:  # two charts may count outwards the opposite way
+                        full[1], J[1] = -full[1], -J[1]
                     if full[0] @ full[1] < 0.2:
                         continue
-                    w = loose**2 / np.radians(0.6) ** 2 / 3
+                    w = loose**2 / np.radians(0.25) ** 2 / 3
                     r = full[0] - full[1] - J[0] @ self.c[at[a_]] + J[1] @ self.c[at[b_]]
                     A[at[a_], at[a_]] += w * J[0].T @ J[0]
                     A[at[b_], at[b_]] += w * J[1].T @ J[1]
@@ -413,11 +447,12 @@ class Sheets:
             t = (s.G[i] - (s.G[i] * full[i]).sum(1)[:, None] * full[i]) / size[i][:, None] * m
             parts.append((g, i, -((t * du).sum(1)[:, None] * Ru + (t * dv).sum(1)[:, None] * Rv)))
         for s, parts, size, full in rows.values():  # every photo point speaks about one sheet, all of a photo share its light
-            base = trust * s.k / max(s.s, 4.0) ** 2
-            C = np.eye(s.A.shape[1]) * 2e-3 * trust * len(s.at) / max(s.s, 4.0) ** 2
+            rough = max(s.s, 1.0 if getattr(s, "drawn", False) else 4.0)
+            base = trust * s.k / rough**2
+            C = np.eye(s.A.shape[1]) * (1e-6 if getattr(s, "drawn", False) else 2e-3) * trust * len(s.at) / rough**2
             tail, sides = np.zeros(s.A.shape[1]), []
             for g, i, L in parts:
-                w = base[i] * self.lit[g]
+                w = base[i] * (1.0 if getattr(s, "drawn", False) else self.lit[g])
                 r = s.r[i] + L @ self.c[at[g]]
                 B = s.A[i] * w[:, None]
                 A[at[g], at[g]] += L.T @ (L * w[:, None])
@@ -459,7 +494,10 @@ class Sheets:
                 p = X[i] * m
                 s = f.slope(p)
                 L = np.linalg.norm(s, axis=1)
-                N[i], T[i] = s / L[:, None] * m, (p - (f.off(p) / L**2)[:, None] * s) * m
+                q = p - (f.off(p) / L**2)[:, None] * s
+                if g in getattr(self, "blend", {}):
+                    q += self.blend[g](q)
+                N[i], T[i] = s / L[:, None] * m, q * m
         return T, N
 
     def finer(self, limit=1.0, least=130.0, gain=0.75):

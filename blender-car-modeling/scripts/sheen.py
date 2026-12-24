@@ -29,10 +29,41 @@ def mirrored(d, n):
     return d - 2 * (d * n).sum(-1, keepdims=True) * n
 
 
+def shaded(n, R, lamp):
+    """Brightness in a drawing: one lamp that goes along with the eye, so it depends on nothing but the way the surface faces"""
+    way = np.array([lamp[0], -lamp[1], -1.0]) @ R  # to the right, up and back towards the eye
+    d = np.clip(n @ (way / np.linalg.norm(way)), 1e-6, 1)
+    return np.stack([np.ones_like(d), d, d ** np.exp(lamp[2])], -1)
+
+
+def lamp_of(g, n, R):
+    """Where the lamp of a drawing stands: usually a few degrees above the eye. From a body that is about right, before light may bend it"""
+    from scipy.optimize import least_squares
+
+    best = None
+    for up in (-0.1, 0.0, 0.1):
+        def off(t):
+            A = shaded(n, R, t)
+            k = np.ones(len(g))
+            for _ in range(4):
+                c = np.linalg.lstsq(A * k[:, None], g * k, rcond=None)[0]
+                r = g - A @ c
+                k = 1 / np.sqrt(1 + (r / 3) ** 2)
+            return r
+
+        z = least_squares(off, (0.0, up, 4.0), loss="soft_l1", f_scale=2.0, x_scale=(0.05, 0.05, 1), bounds=((-0.6, -0.6, 1.5), (0.6, 0.6, 6)), max_nfev=25)
+        if best is None or z.cost < best.cost:
+            best = z
+    return best.x
+
+
+LAMPS = {}
+
+
 class Paint:
     """Where a photo shows paint, sampled at the points of the fine sheet"""
 
-    def __init__(self, name, photo, c, size, X, Q, use):
+    def __init__(self, name, photo, c, size, X, Q, use, drawn=False):
         from wire import Body
 
         self.name, eye = name, eye_of(c)
@@ -61,18 +92,31 @@ class Paint:
         self.g = cv.remap(grey, p[None, :, 0], p[None, :, 1], cv.INTER_LINEAR)[0].astype(float)
         self.eye = eye
         self.co = None
+        self.R, self.drawn = R, drawn
+        if drawn:  # a line, a handle or a hole is no shade
+            thin = cv.dilate(cv.morphologyEx(cv.GaussianBlur(cv.cvtColor(photo, cv.COLOR_BGR2GRAY), (0, 0), 0.7), cv.MORPH_GRADIENT, np.ones((3, 3), np.uint8)), np.ones((5, 5), np.uint8))
+            keep = cv.remap(thin.astype(np.float32), p[None, :, 0], p[None, :, 1], cv.INTER_LINEAR)[0] < 12
+            self.at, self.g = self.at[keep], self.g[keep]
+
+    def light(self, d, n):
+        return shaded(n, self.R, self.lamp) if self.drawn else light(mirrored(d, n), n)
 
     def fit(self, X, N):
         d = X[self.at] - self.eye
         d /= np.linalg.norm(d, axis=1)[:, None]
         n = N[self.at]
-        A = light(mirrored(d, n), n)
+        if self.drawn:
+            if self.name not in LAMPS:
+                some = slice(None, None, max(1, len(n) // 4000))
+                LAMPS[self.name] = lamp_of(self.g[some], n[some], self.R)
+            self.lamp = LAMPS[self.name]
+        A = self.light(d, n)
         k = np.ones(len(self.g))
         for _ in range(10):
             B = A * k[:, None]
-            co = np.linalg.solve(B.T @ A + np.eye(A.shape[1]) * 2e-3 * len(k), B.T @ self.g)
+            co = np.linalg.solve(B.T @ A + np.eye(A.shape[1]) * (1e-6 if self.drawn else 2e-3) * len(k), B.T @ self.g)
             r = self.g - A @ co
-            s = 1.4826 * np.median(np.abs(r)) + 1.5
+            s = 1.4826 * np.median(np.abs(r)) + (0.8 if self.drawn else 1.5)
             k = 1 / (1 + (r / (2.5 * s)) ** 2)
         self.co, self.k, self.r, self.s, self.A = co, k, r, s, A
         # slope of brightness when the normal tips
@@ -85,7 +129,7 @@ class Paint:
             up, dn = n + e * t, n - e * t
             up /= np.linalg.norm(up, axis=1)[:, None]
             dn /= np.linalg.norm(dn, axis=1)[:, None]
-            G += t * (((light(mirrored(d, up), up) - light(mirrored(d, dn), dn)) @ co) / (2 * e))[:, None]
+            G += t * (((self.light(d, up) - self.light(d, dn)) @ co) / (2 * e))[:, None]
         self.G = G
         return float(np.corrcoef(self.g, A @ co)[0, 1])
 
@@ -288,7 +332,21 @@ class Sheet:
         X = np.asarray(self.S @ V)
         use = self.paint_at(X, self.q, self.parent)
         use[self.creased] = False
-        return X, [p for p in (Paint(n, im, c, size, X, self.q, use) for n, im, c, size in views) if len(p.at) > 400]
+        out = []
+        for n, im, c, size, *only in views:
+            here = use
+            if only:  # a drawing speaks for the panels it shows as they are
+                here = np.zeros(len(X), bool)
+                ok = np.array([any(fnmatchcase(o, p) for p in only[0]) for o in self.own]) & ~np.array([any(fnmatchcase(o, p[1:]) for p in only[0] if p[0] == "!") for o in self.own])
+                here[self.q[ok[self.parent]].ravel()] = True
+                here[self.q[~ok[self.parent]].ravel()] = False
+                here[self.creased] = False
+                if self.hide is not None:
+                    here &= self.hide.query(X)[0] > 45
+            p = Paint(n, im, c, size, X, self.q, here, bool(only))
+            if len(p.at) > (150 if only else 400):
+                out.append(p)
+        return X, out
 
     def face_of(self):
         """The square of the cage each fine point belongs to"""
@@ -384,7 +442,7 @@ class Search(Lines):
             for _ in range(4):
                 B = A * w[:, None]
                 r = g - A @ np.linalg.solve(B.T @ A + np.eye(A.shape[1]) * 2e-3 * len(w), B.T @ g)
-                s = 1.4826 * np.median(np.abs(r)) + 1.5
+                s = 1.4826 * np.median(np.abs(r)) + (0.8 if self.drawn else 1.5)
                 w = 1 / (1 + (r / (2.5 * s)) ** 2)
             out.append(np.sqrt(np.mean(np.minimum(np.abs(r), 40) ** 2)))
         return float(np.mean(out))

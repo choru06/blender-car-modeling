@@ -278,6 +278,8 @@ def body(plan, lines, mm, level, name="Body"):
             at.data[ix[tuple(sorted((int(a), int(b))))]].value = float(w)
             for v in (int(a), int(b)):
                 flag[v], wide[v], deep[v] = 1, max(wide[v], w), min(deep[v], d)
+        if len(plan.get("joint_way", ())):
+            me.attributes.new("joint_way", "FLOAT_VECTOR", "POINT").data.foreach_set("vector", np.asarray(plan["joint_way"], float).ravel().tolist())
         for k, x in (("part_at", flag), ("part_pt", wide), ("part_deep", deep)):
             me.attributes.new(k, "FLOAT", "POINT").data.foreach_set("value", x.tolist())
     ob = bpy.data.objects.new(name, me)
@@ -305,10 +307,14 @@ def body(plan, lines, mm, level, name="Body"):
         roll.limit_method, roll.offset_type, roll.width, roll.segments, roll.profile = "WEIGHT", "OFFSET", wide / mm, 3, 0.5
         roll.harden_normals = True
         roll.use_clamp_overlap = False  # widths are already held within their own row
-        roll.miter_outer = "MITER_SHARP"
+        roll.miter_outer = "MITER_PATCH"  # a sharp mitre shoots across the whole panel where two lines meet at a few degrees
     if len(plan.get("part", ())):
         cut = ob.modifiers.new("Parting lines", "NODES")
-        cut.node_group = parting(mm=mm)
+        seams = bpy.data.collections.new("Seams")  # the drawn lines that open, the same objects as in Lines
+        for ob_ in group.objects:
+            if ob_["line"] in set(map(str, plan.get("part_lines", ()))):
+                seams.objects.link(ob_)
+        cut.node_group = parting(seams if len(seams.objects) else None, mm=mm)
         cut.show_viewport = False  # measured whole, opened at the end
     return ob, group, index
 
@@ -363,10 +369,11 @@ def sweep(name, r, mm):
     return ob
 
 
-def parting(gap=3.5, bevel=1.2, depth=28.0, mm=1000.0):
+def parting(seams=None, gap=3.5, bevel=1.2, depth=28.0, mm=1000.0):
     """Shut lines as a last step of the live body: the sheet opens along marked edges and both lips roll inwards.
 
-    The body below stays one piece. Switch the modifier off and it is whole again."""
+    Both lips are measured from the drawn line itself and not from the net beside it, so a gap keeps one width from end to end,
+    between two doors as well as between paint and plastic. The body below stays one piece. Switch the modifier off and it is whole again."""
     g = bpy.data.node_groups.new("Vehicle | Parting lines", "GeometryNodeTree")
     g.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
     g.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
@@ -450,21 +457,111 @@ def parting(gap=3.5, bevel=1.2, depth=28.0, mm=1000.0):
     counted = num("MULTIPLY", on(num("MULTIPLY", rim, 1.0), "EDGE", "FLOAT"), 1.0)  # share of the marked edges, or the gap comes out a third too narrow
     half = num("DIVIDE", num("DIVIDE", width, num("MAXIMUM", counted, 0.001)), 2.0)
     n0 = attr("skin_normal", "FLOAT_VECTOR")
+    shared = attr("joint_way", "FLOAT_VECTOR")
+    down = new("GeometryNodeSwitch", input_type="VECTOR")
+    L.new(compare(vec("LENGTH", shared), 0.4), down.inputs[0]), L.new(n0, down.inputs[1]), L.new(vec("NORMALIZE", shared), down.inputs[2])
+    down = down.outputs[0]
     # The lip steps back square to the line. Towards the middle of its quad it would step askew, and the gap would worm.
     span = vec("SUBTRACT", ends.outputs[3], ends.outputs[2])
-    square = vec("NORMALIZE", vec("CROSS_PRODUCT", n0, span))
+    along = span
+    if seams is not None:
+        # Which way the line runs is asked from the line. An edge of a millimetre, left by a bevel that crosses, points anywhere, and the lip would show a tooth there.
+        info = new("GeometryNodeCollectionInfo", transform_space="RELATIVE")
+        info.inputs["Collection"].default_value = seams
+        real = new("GeometryNodeRealizeInstances")
+        L.new(info.outputs[0], real.inputs[0])
+        fine = new("GeometryNodeSetSplineResolution")
+        L.new(real.outputs[0], fine.inputs["Geometry"])
+        fine.inputs["Resolution"].default_value = 96
+        wire = new("GeometryNodeCurveToMesh")
+        L.new(fine.outputs[0], wire.inputs[0])
+
+        def split_xyz(v):
+            n = new("ShaderNodeSeparateXYZ")
+            L.new(v, n.inputs[0])
+            return n.outputs
+
+        def join_xyz(*c):
+            n = new("ShaderNodeCombineXYZ")
+            for i_, x in enumerate(c):
+                L.new(x, n.inputs[i_])
+            return n.outputs[0]
+
+        def on_wire(p):
+            """Nearest place on the drawn lines, which exist on one half only"""
+            c = split_xyz(p)
+            n = new("GeometryNodeProximity", target_element="EDGES")
+            L.new(wire.outputs[0], n.inputs[0]), L.new(join_xyz(c[0], num("ABSOLUTE", c[1]), c[2]), n.inputs["Sample Position"])
+            q = split_xyz(n.outputs["Position"])
+            return join_xyz(q[0], num("MULTIPLY", q[1], num("SIGN", num("ADD", c[1], 1e-7))), q[2]), n.outputs["Distance"]
+
+        mid = vec("SCALE", vec("ADD", ends.outputs[2], ends.outputs[3]), scale=0.5)
+        step = vec("SCALE", vec("NORMALIZE", span), scale=1.5 / mm)
+        ahead, behind = on_wire(vec("ADD", mid, step))[0], on_wire(vec("SUBTRACT", mid, step))[0]
+        line_way = vec("SUBTRACT", ahead, behind)
+        close = num("MULTIPLY", num("LESS_THAN", on_wire(mid)[1], 5.0 / mm), num("GREATER_THAN", vec("LENGTH", line_way), 0.4 / mm))
+        choose = new("GeometryNodeSwitch", input_type="VECTOR")
+        L.new(compare(close, 0.5), choose.inputs[0]), L.new(span, choose.inputs[1]), L.new(line_way, choose.inputs[2])
+        along = choose.outputs[0]
+    square = vec("NORMALIZE", vec("CROSS_PRODUCT", n0, along))
     centre = vec("SUBTRACT", on(place, "FACE"), vec("SCALE", vec("ADD", ends.outputs[2], ends.outputs[3]), scale=0.5))
     sign = num("SIGN", vec("DOT_PRODUCT", square, centre))
     lone_edge = new("GeometryNodeInputMeshEdgeNeighbors").outputs[0]
     square = vec("SCALE", square, scale=num("MULTIPLY", sign, num("MULTIPLY", rim, num("LESS_THAN", lone_edge, 1.5))))
-    inward = vec("NORMALIZE", on(square, "EDGE"))
-    geo = store(split.outputs[0], "lip_way", inward, "FLOAT_VECTOR")
+    # Where two edges of a rim meet at an angle one way back would be too short for both. The point goes where each of them has its full width.
+    unit = lambda v, k: num("MULTIPLY", 1.0, part(v)[k])
+
+    def part(v):
+        n = new("ShaderNodeSeparateXYZ")
+        L.new(v, n.inputs[0])
+        return n.outputs
+
+    n0_ = part(n0)
+    # A bevel that crosses the line leaves edges of a millimetre in it. They point anywhere, so they have next to no say.
+    say = num("MINIMUM", num("POWER", num("MULTIPLY", vec("LENGTH", span), mm / 6.0), 2.0), 1.0)
+    rows = []
+    for k in range(3):
+        c = new("ShaderNodeVectorMath", operation="ADD")
+        L.new(on(vec("SCALE", vec("SCALE", square, scale=unit(square, k)), scale=say), "EDGE"), c.inputs[0])
+        L.new(vec("SCALE", n0, scale=num("MULTIPLY", 0.3, n0_[k])), c.inputs[1])
+        e = new("ShaderNodeVectorMath", operation="ADD")
+        L.new(c.outputs[0], e.inputs[0])
+        e.inputs[1].default_value = [0.004 if j == k else 0.0 for j in range(3)]
+        rows.append(part(e.outputs[0]))
+    build = new("FunctionNodeCombineMatrix")
+    for c in range(3):
+        for r in range(3):
+            L.new(rows[c][r], build.inputs[4 * c + r])
+    turn_back = new("FunctionNodeInvertMatrix")
+    L.new(build.outputs[0], turn_back.inputs[0])
+
+    def meet(v, top):
+        t = new("FunctionNodeTransformDirection")
+        L.new(v, t.inputs[0]), L.new(turn_back.outputs[0], t.inputs[1])
+        long = vec("LENGTH", t.outputs[0])
+        return vec("SCALE", t.outputs[0], scale=num("DIVIDE", num("MINIMUM", long, top), num("MAXIMUM", long, 1e-6)))
+
+    inward = meet(on(vec("SCALE", square, scale=say), "EDGE"), 1.7)
+    wide = num("ADD", num("MULTIPLY", num("MULTIPLY", marked.outputs[0], 0.5), factor), r_mm)
+    away = meet(on(vec("SCALE", square, scale=num("MULTIPLY", wide, say)), "EDGE"), num("MULTIPLY", 1.7, num("ADD", num("MULTIPLY", half, factor), r_mm)))  # mm, both edges with their own width
+    aside = None
+    if seams is not None:  # and from the line: two nets of different density come a little off it, each in its own way
+        nearest, off_line = on_wire(place)
+        to_line = vec("SUBTRACT", nearest, place)
+        flat = vec("SUBTRACT", to_line, vec("SCALE", n0, scale=vec("DOT_PRODUCT", to_line, n0)))
+        aside = vec("SCALE", flat, scale=num("LESS_THAN", off_line, 5.0 / mm))
+    geo = split.outputs[0]
+    if aside is not None:  # first on to the line, and only then square to it
+        lay = new("GeometryNodeSetPosition")
+        L.new(geo, lay.inputs["Geometry"]), L.new(compare(counted, 0.001), lay.inputs["Selection"]), L.new(aside, lay.inputs["Offset"])
+        geo = lay.outputs[0]
+    geo = store(geo, "lip_go", vec("SCALE", away, scale=1.0 / mm), "FLOAT_VECTOR")
+    geo = store(geo, "lip_way", inward, "FLOAT_VECTOR")
     geo = store(geo, "lip_mm", half)
     touch = compare(counted, 0.001)
     move = new("GeometryNodeSetPosition")
     L.new(geo, move.inputs["Geometry"]), L.new(touch, move.inputs["Selection"])
-    back = num("DIVIDE", num("ADD", num("MULTIPLY", attr("lip_mm"), factor), r_mm), mm)
-    L.new(vec("SCALE", attr("lip_way", "FLOAT_VECTOR"), scale=back), move.inputs["Offset"])
+    L.new(attr("lip_go", "FLOAT_VECTOR"), move.inputs["Offset"])
     geo = move.outputs[0]
     faces = new("GeometryNodeInputMeshEdgeNeighbors").outputs[0]
     both = new("FunctionNodeBooleanMath", operation="AND")
@@ -478,23 +575,35 @@ def parting(gap=3.5, bevel=1.2, depth=28.0, mm=1000.0):
         now = (np.sin(a), 1 - np.cos(a))  # towards the gap, below the skin
         dx, dz = now[0] - last[0], now[1] - last[1]
         last = now
-        way = vec("SUBTRACT", vec("SCALE", attr("lip_way", "FLOAT_VECTOR"), scale=-float(dx)), vec("SCALE", n0, scale=float(dz)))
+        way = vec("SUBTRACT", vec("SCALE", attr("lip_way", "FLOAT_VECTOR"), scale=-float(dx)), vec("SCALE", down, scale=float(dz)))
         ex = new("GeometryNodeExtrudeMesh", mode="EDGES")
         L.new(geo, ex.inputs["Mesh"]), L.new(pick, ex.inputs["Selection"]), L.new(way, ex.inputs["Offset"]), L.new(num("DIVIDE", r_mm, mm), ex.inputs["Offset Scale"])
         geo, pick = ex.outputs["Mesh"], ex.outputs["Top"]
     ex = new("GeometryNodeExtrudeMesh", mode="EDGES")
-    L.new(geo, ex.inputs["Mesh"]), L.new(pick, ex.inputs["Selection"]), L.new(vec("SCALE", n0, scale=-1.0), ex.inputs["Offset"]), L.new(num("DIVIDE", num("MINIMUM", num("MINIMUM", depth_mm, attr("part_deep")), num("MAXIMUM", num("MULTIPLY", attr("lip_mm"), 9.0), num("SUBTRACT", num("MULTIPLY", attr("lip_mm"), 23.0), 14.0))), mm), ex.inputs["Offset Scale"])  # a tight joint is shallow, or its flange comes out through a thin neighbour
+    # How deep the flange goes: as asked, or by the width of the gap. A tight joint is shallow, or its flange comes out through a thin neighbour
+    asked, lip = attr("part_deep"), attr("lip_mm")
+    by_width = num("MAXIMUM", num("MULTIPLY", lip, 9.0), num("SUBTRACT", num("MULTIPLY", lip, 23.0), 14.0))
+    known = num("LESS_THAN", asked, 98.0)
+    goes = num("MINIMUM", depth_mm, num("ADD", num("MULTIPLY", asked, known), num("MULTIPLY", by_width, num("SUBTRACT", 1.0, known))))
+    L.new(geo, ex.inputs["Mesh"]), L.new(pick, ex.inputs["Selection"]), L.new(vec("SCALE", down, scale=-1.0), ex.inputs["Offset"]), L.new(num("DIVIDE", goes, mm), ex.inputs["Offset Scale"])
     # A shut line is dark because a black seal closes it below. Both sides carry half of it, as a strip of its own faces.
     deep = new("FunctionNodeBooleanMath", operation="AND")
     L.new(ex.outputs["Top"], deep.inputs[0]), L.new(compare(attr("lip_mm"), 1.0), deep.inputs[1])
     floor = new("GeometryNodeExtrudeMesh", mode="EDGES")
     L.new(ex.outputs["Mesh"], floor.inputs["Mesh"]), L.new(deep.outputs[0], floor.inputs["Selection"]), L.new(vec("SCALE", attr("lip_way", "FLOAT_VECTOR"), scale=-1.0), floor.inputs["Offset"])
-    L.new(num("DIVIDE", num("ADD", num("ADD", attr("lip_mm"), 0.4), r_mm), mm), floor.inputs["Offset Scale"])
+    L.new(num("DIVIDE", num("ADD", num("ADD", attr("lip_mm"), 1.4), r_mm), mm), floor.inputs["Offset Scale"])
     dark = new("GeometryNodeSetMaterial")
     dark.inputs["Material"].default_value = seal()
     L.new(floor.outputs["Mesh"], dark.inputs["Geometry"]), L.new(floor.outputs["Side"], dark.inputs["Selection"])
+    # An edge with nothing beside it, like a wheel arch, is folded back behind the panel, as sheet metal is hemmed. Seen from below or from the side it has a thickness
+    free = new("FunctionNodeBooleanMath", operation="AND")
+    shallow = new("FunctionNodeBooleanMath", operation="NOT")
+    L.new(compare(lip, 1.0), shallow.inputs[0]), L.new(ex.outputs["Top"], free.inputs[0]), L.new(shallow.outputs[0], free.inputs[1])
+    hem = new("GeometryNodeExtrudeMesh", mode="EDGES")
+    L.new(dark.outputs[0], hem.inputs["Mesh"]), L.new(free.outputs[0], hem.inputs["Selection"]), L.new(attr("lip_way", "FLOAT_VECTOR"), hem.inputs["Offset"])
+    hem.inputs["Offset Scale"].default_value = 6.0 / mm
     smooth = new("GeometryNodeSetShadeSmooth")
-    L.new(dark.outputs[0], smooth.inputs[0])
+    L.new(hem.outputs["Mesh"], smooth.inputs[0])
     L.new(smooth.outputs[0], o.inputs[0])
     for k, n in enumerate(N):
         n.location = (200 * (k % 10), -230 * (k // 10))
@@ -553,12 +662,69 @@ def measure(ob, lines, mm=1000.0):
                 off_line=[dict(line=n, mm=round(a, 1)) for a, _, n in sorted(rows, reverse=True) if a > 6])  # fmt: skip
 
 
+def widths(ob, lines, names, mm=1000.0):
+    """How wide each gap really is along its line, measured below the rolled lips from wall to wall, and how calm each of its two lips runs"""
+    from mathutils import Vector
+    from mathutils.bvhtree import BVHTree
+
+    dg = bpy.context.evaluated_depsgraph_get()
+    dg.update()
+    tree, rows = BVHTree.FromObject(ob, dg), []
+    ob.modifiers["Parting lines"].show_viewport = False
+    dg.update()
+    whole = BVHTree.FromObject(ob, dg)
+    ob.modifiers["Parting lines"].show_viewport = True
+    for n in names:
+        if n not in lines:
+            continue
+        P = np.asarray(lines[n], float)
+        s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))]
+        if s[-1] < 45:
+            continue
+        got = []
+        for u in np.arange(14, s[-1] - 13, 2.5):
+            at = lambda x: np.array([np.interp(x, s, c) for c in P.T])
+            t = at(u + 3) - at(u - 3)
+            hit = whole.find_nearest(Vector(at(u) / mm))
+            if hit[0] is None or hit[3] * mm > 6:
+                continue
+            k = np.array(hit[1])
+            for _ in range(2):
+                b = np.cross(k, t / (np.linalg.norm(t) + 1e-9))
+                b /= np.linalg.norm(b) + 1e-9
+                k = sum(np.array(whole.find_nearest(Vector((np.array(hit[0]) * mm + b * e) / mm))[1]) for e in (-5.0, 5.0))
+                k /= np.linalg.norm(k) + 1e-9
+            b = np.cross(k, t / (np.linalg.norm(t) + 1e-9))
+            b /= np.linalg.norm(b) + 1e-9
+            o = Vector((np.array(hit[0]) * mm - k * 5.0) / mm)
+            a, c = (tree.ray_cast(o, Vector(b * e), 0.02) for e in (1, -1))
+            if a[0] is not None and c[0] is not None:
+                got.append((u, (a[3] + c[3]) * mm, a[3] * mm, c[3] * mm))
+        if len(got) >= 8:
+            w = np.array([g[1] for g in got])
+            mid = float(np.median(w))
+            at_, rough = np.array([g[0] for g in got]), np.zeros(len(got))
+            for side in (2, 3):  # a lip may lie a little off, but never in teeth: what is left when 30 mm of it are taken as one calm curve
+                x = np.array([g[side] for g in got])
+                for i, u in enumerate(at_):
+                    k = np.abs(at_ - u) < 15
+                    if k.sum() >= 6:
+                        near = np.polyfit(at_[k] - u, x[k], 2)
+                        rough[i] = max(rough[i], abs(near[2] - x[i]))
+            teeth = np.flatnonzero(rough > 0.45)
+            off = np.abs(w - mid)
+            rows.append(dict(line=n, mm=round(mid, 2), least_mm=round(float(np.percentile(w, 4)), 2), most_mm=round(float(np.percentile(w, 96)), 2), even_percent=round(100 * float((off < max(0.3, 0.1 * mid)).mean())), at_mm=np.round([np.interp(got[int(off.argmax())][0], s, c) for c in P.T]).astype(int).tolist(), samples=len(got), teeth=int(len(teeth)), rough_mm=round(float(np.percentile(rough, 98)), 2), teeth_at_mm=np.round([np.interp(at_[int(rough.argmax())], s, c) for c in P.T]).astype(int).tolist()))
+    return rows
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("plan"), p.add_argument("lines"), p.add_argument("out"), p.add_argument("--look"), p.add_argument("--details"), p.add_argument("--sweeps"), p.add_argument("--report"), p.add_argument("--skin"), p.add_argument("--level", type=int, default=3)
     a = p.parse_args(sys.argv[sys.argv.index("--") + 1 :])
     z = np.load(a.plan, allow_pickle=False)
     plan = {k: z[k] for k in ("points", "control", "quads", "sharp", "strength", "side", "owner", "part", "part_mm", "part_deep", "pin", "pin_steps", "bevel")}
+    plan["joint_way"] = z["joint_way"] if "joint_way" in z.files else []
+    plan["part_lines"] = [str(n) for n in z["part_lines"]] if "part_lines" in z.files else []
     plan["pairs"] = [(int(v), str(n), float(t)) for v, n, t in zip(z["pair_v"], z["pair_line"], z["pair_t"])]
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.context.scene.unit_settings.system = "METRIC"
@@ -580,6 +746,8 @@ def main():
         dg = bpy.context.evaluated_depsgraph_get()
         me = ob.evaluated_get(dg).to_mesh()
         print("PARTED", len(me.vertices), len(me.polygons))
+        if a.report:
+            Path(a.report).with_name("gaps.json").write_text(json.dumps(widths(ob, json.loads(Path(a.lines).read_text(encoding="utf-8")), plan["part_lines"])), encoding="utf-8")
         opened.show_viewport = False
     if a.skin:  # the rounded skin as triangles, for wire
         dg = bpy.context.evaluated_depsgraph_get()

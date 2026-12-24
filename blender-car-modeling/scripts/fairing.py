@@ -6,7 +6,7 @@ lines and dents in the sheet. So every line point gets the certainty its photos 
 from collections import defaultdict
 import cv2 as cv
 import numpy as np
-from scipy.sparse import bsr_matrix, csr_matrix, diags, identity, kron, vstack
+from scipy.sparse import block_diag, bsr_matrix, csr_matrix, diags, identity, kron, vstack
 from scipy.optimize import isotonic_regression
 from scipy.sparse.linalg import splu
 import shell_net as net
@@ -582,7 +582,7 @@ def lay(T, V, quads, folds, held, onto, given=(), rounds=3):
         of[q[:, i]] = parent
     fine = np.arange(n, count)
     A3 = kron(own[h][:, h], identity(3), "csr")
-    firm = diags(np.repeat(np.where(np.isin(h, list(given)), 400.0, 0.5), 3))  # rims another part has settled are not touched
+    firm = diags(np.repeat(np.where(np.isin(h, list(given)), 400.0, 0.1), 3))  # rims another part has settled are not touched
     for _ in range(rounds):
         X = np.asarray(S @ V)
         Y, N = onto(X[fine], of[fine])
@@ -592,6 +592,92 @@ def lay(T, V, quads, folds, held, onto, given=(), rounds=3):
         K = D.T @ D + A3.T @ firm @ A3 + identity(3 * len(h)) * 1e-6
         b = D.T @ r + A3.T @ (firm @ (T[h] - X[h]).ravel())
         V[h] += splu(K.tocsc()).solve(b).reshape(-1, 3)
+    return V
+
+
+def lay_even(T, quads, folds, onto, on_line, curves, middle, rounds=4, slide=0.3):
+    """Control points that make the finished skin lie on the sheet and its edges on their lines, and are a good net themselves.
+
+    A point of the net only has to be right across the sheet and across its line. Along them it stays where the net wants it. Asking for more
+    pulls the control points of uneven squares far past each other, and what is modelled is no longer what the net was made for.
+    on_line: edges of the net -> the lines they lie on. T: where the points belong"""
+    n = len(T)
+    S, q, at, count, parent = None, quads, dict(folds[0]), n, np.arange(len(quads))
+    step = []
+    for _ in range(2):
+        M, q, at, edges, _of = subdivide(q, count, at)
+        step.append((count, {(int(a), int(b)): i for i, (a, b) in enumerate(edges)}))
+        S, count, parent = M if S is None else M @ S, M.shape[0], np.repeat(parent, 4)
+    S = S.tocsr()
+    of = np.zeros(count, int)
+    for i in range(4):
+        of[q[:, i]] = parent
+    new = lambda k, a, b: step[k][0] + step[k][1][min(a, b), max(a, b)]
+    names, rail = defaultdict(set), {}  # helpers only divide the sheet. A point on them needs the sheet and nothing else
+    for (a, b), found in on_line.items():
+        a, b = int(a), int(b)
+        real = sorted(k for k in found if not k.startswith(("F_", "C_")) and k in curves)
+        if not real or (min(a, b), max(a, b)) not in step[0][1]:
+            continue
+        X = np.asarray(curves[real[0]], float) * [1, -1 if T[a, 1] + T[b, 1] < 0 else 1, 1]
+        c = new(0, a, b)
+        for v in (a, b, c, new(1, a, c), new(1, c, b)):
+            rail[v] = X
+        names[a] |= set(real)
+        names[b] |= set(real)
+    sure = np.array(sorted({v for v, k in names.items() if len(k) > 1} | {k[0] for k in folds[0] if len(k) == 1}), int)
+    met = defaultdict(int)
+    for (a, b), found in on_line.items():
+        if any(not k.startswith(("F_", "C_")) and k in curves for k in found):
+            met[int(a)] += 1
+            met[int(b)] += 1
+    tips = np.array(sorted({v for v, k in met.items() if k == 1} - set(sure.tolist()) - set(middle)), int)  # a line that runs out keeps its end, but may give a little
+    loose = np.setdiff1d(np.arange(n), sure)
+    mid = np.array(sorted(middle), int)
+    bare = np.array([v for v in rail if v >= n or v not in set(sure.tolist())], int)
+    big = lambda A: kron(A, identity(3), "csr")
+    own = big(S[:n])
+    fine = np.arange(n, count)
+    V = np.array(T, float)
+    N0 = net.normals(T, quads)
+    sheet, line = big(S[fine]), big(S[bare])
+    sidew = csr_matrix((np.ones(len(mid)), (np.arange(len(mid)), 3 * mid + 1)), (len(mid), 3 * n))
+    fixed = own[np.repeat(3 * sure, 3) + np.tile(np.arange(3), len(sure))]
+    ends = own[np.repeat(3 * tips, 3) + np.tile(np.arange(3), len(tips))]
+    lone = defaultdict(int)
+    for f in np.asarray(quads).tolist():
+        for i in range(4):
+            lone[min(f[i], f[i - 1]), max(f[i], f[i - 1])] += 1
+    lip = np.array(sorted({v for e, k in lone.items() if k == 1 for v in e if v in rail} - set(sure.tolist()) - set(middle) - set(tips.tolist())), int)  # on a gap a point has one across from it, so it keeps its place there
+    lips = own[np.repeat(3 * lip, 3) + np.tile(np.arange(3), len(lip))]
+    for _ in range(rounds):
+        X = np.asarray(S @ V)
+        Y, N = onto(X[fine], of[fine])
+        ok = ~np.isnan(Y[:, 0])
+        rows = [across(np.where(ok[:, None], N, 0)) @ sheet]
+        want = [np.where(ok, (np.nan_to_num(Y - X[fine]) * np.nan_to_num(N)).sum(1), 0)]
+        G, along = np.zeros((len(bare), 3)), np.zeros((len(bare), 3))
+        for i, v in enumerate(bare):
+            L = rail[v]
+            a, d = L[:-1], np.diff(L, axis=0)
+            t = np.clip(((X[v] - a) * d).sum(1) / ((d * d).sum(1) + 1e-12), 0, 1)
+            g = a + t[:, None] * d - X[v]
+            k = int((g * g).sum(1).argmin())
+            along[i] = d[k] / (np.linalg.norm(d[k]) + 1e-12)
+            G[i] = g[k] - (g[k] @ along[i]) * along[i]
+        A = block_diag([np.eye(3) - np.outer(t, t) for t in along], "csr") if len(bare) else csr_matrix((0, 3 * n))
+        rows.append(6 * A @ line if len(bare) else A)
+        want.append(6 * G.ravel())
+        rows.append(20 * fixed), want.append(20 * (T[sure] - X[sure]).ravel())
+        rows.append(20 * sidew), want.append(-20 * V[mid, 1])
+        rows.append(lips), want.append((T[lip] - X[lip]).ravel())
+        rows.append(0.5 * ends), want.append(0.5 * (T[tips] - X[tips]).ravel())
+        # along the sheet a point stays where the net has it
+        free = block_diag([np.eye(3) - np.outer(k, k) * 0.99 for k in N0[loose]], "csr")
+        pick = csr_matrix((np.ones(3 * len(loose)), (np.arange(3 * len(loose)), np.repeat(3 * loose, 3) + np.tile(np.arange(3), len(loose)))), (3 * len(loose), 3 * n))
+        rows.append(slide * free @ pick), want.append(slide * np.asarray(free @ (T - V)[loose].ravel()))
+        D, r = vstack(rows).tocsr(), np.concatenate(want)
+        V = V + splu((D.T @ D + identity(3 * n) * 1e-6).tocsc()).solve(D.T @ r).reshape(-1, 3)
     return V
 
 

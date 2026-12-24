@@ -2,13 +2,63 @@
 
 A line needs no matching points. Every photo only says where the edge runs, and two photos from different sides fix it in space.
 
+Two ways. `joints` for everything with corners: bumpers, grille, lamps, number plate recess. `stroke` for long free lines. Start with the corners, long lines then end in points that are already true.
+
+## Corners first: joints
+
+A level edge seen from eye height looks the same at any depth. Drawn alone it may lie 20 to 50 mm wrong, and the bumper comes out crumpled. A corner is a point: two photos fix it in all three directions, three show whether you read the same corner.
+
+~~~json
+{"cameras": "traced/request.json",
+ "points": {
+   "A": {"P2 left": [828, 555], "P17 right": [902, 692], "P14 right": [226, 476]},
+   "Mid": {"start": [-2124, 0, 727], "hold_mm": 10, "middle": true}},
+ "lines": {
+   "FogTop": {"from": "A", "to": "E", "numbers": 1, "photos": {"P2 left": [[700, 560], [760, 556]], "P17 right": [[1010, 698]]}},
+   "FogSide": {"from": "A", "to": "B", "numbers": 0}},
+ "faces": {"Frame": {"lines": ["FogTop", "FogSide"], "off_mm": 1.5}},
+ "round": {"A": {"lines": ["FogTop", "FogSide"], "radius_mm": 22}}}
+~~~
+
+- Read the theoretical corner: where the two straight runs would meet. The radius goes into round. Leave readings inside the radius away.
+- numbers: 0 straight, 1 one bow, 2 or 3 when the bow changes. through ties a line to further points.
+- faces: which lines are one pressed face. This is design knowledge and worth more than another photo. The report says by how many mm the lines agree: under 2 mm the face is real, above 4 mm it is two.
+- start with hold_mm for a point no photo fixes, mostly on the centre line. middle keeps it on the centre.
+- PHOTOS_DISAGREE at one point: read that corner again in all photos at large scale with `zoom`, usually one reading sits on another edge. DEPTH_UNSURE: add a photo from another side or a face.
+- joints.json holds lines and points. Take both into the layout, the points as nodes.
+
+## Then the gaps that run up the side, then what crosses them
+
+Order matters more than care. A door gap is seen from the front, from behind and square on, so photos fix it to 1 or 2 mm in all directions. A level line (belt, shoulder, sill, crease) knows its height only. So:
+
+1. **Gaps first.** `section` with the heights where character lines cross it. From the side a gap is one calm curve, its depth may break at those heights. What comes out is the section of the body side: how far a ridge stands out, how deep a hollow lies. Without it the side is guessed and always too flat.
+2. **Level lines take their depth from the gaps**: `meets`. Arches meet the gap that ends on them, the sill meets all of them.
+3. **Lines that cross are the proof.** Solved apart, they pass each other within 2 or 3 mm. 10 mm means one of them follows another edge.
+
+~~~json
+{"cameras": "traced/request.json", "lines": {
+  "DoorGap": {"section": [988, 600, 474], "P1 left": [[414, 190], [399, 350]], "P2 left": [[1650, 385]], "P17 right": [[388, 165]]},
+  "Belt": {"meets": ["DoorGap"], "bends": 0, "P1 left": [[10, 211], [600, 192]], "P17 right": [[0, 237], [829, 247]]}}}
+~~~
+
+A photo square on to the side is worth the most: it gives the true shape of every side line in one look. Find one before you start.
+
+## A car line does not sway
+
+Clicks are shaky, the car is not. `bends` says how often a line may change the side it bends to: 0 for a bow, 1 for an S. With 0 the solver allows one way only, seen from the side, from above and from the front. More numbers may follow the clicks closer, but a rule that begins to sway is thrown away. Never raise bends to get closer to a click, read the clicks again.
+
+- Clear edges have two sides. For a lamp or a glass take the edge of the paint, not the inner edge of its bright rim.
+- A soft fold shows as a band of light that wanders with the photo. Take the middle of the band in three photos, the solver finds the ridge.
+- Two ends that meet are joined by going on in their own direction. Pushing an end sideways leaves a hook.
+- After every round `live` reports LINE_SWAYS. The list has to be empty.
+
 ## 1. Enlarge with rulers
 
 ~~~json
 {"images": "traced/request.json", "cuts": [{"photo": "P2", "box": [560, 380, 900, 620], "scale": 4}]}
 ~~~
 
-`zoom zoom.json cuts` writes the cut-out with rulers in photo pixels. Read the edge off to about half a pixel. Six to ten points are enough for a long bow, more only around a corner.
+`{"at": [-830, 850, 960], "half": 65}` instead of photo and box cuts the same place on the car out of every photo that has a camera, side by side. `zoom zoom.json cuts` writes the cut-out with rulers in photo pixels. Read the edge off to about half a pixel. Six to ten points are enough for a long bow, more only around a corner.
 
 ## 2. Type it, photo by photo
 

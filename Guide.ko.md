@@ -1,4 +1,4 @@
-# Blender 자동차 모델링 스킬 2.21
+# Blender 자동차 모델링 스킬 2.22
 
 ## 사용법
 
@@ -27,6 +27,10 @@
 | critique의 누락 장부 | 사진에 보이는 뚜렷한 경계 가운데 모델이 설명하지 못하는 것을 찾는다. 다른 시점에서도 차의 같은 자리에 있으면 빠진 선이고, 움직이면 반사다 |
 | zoom | 사진을 눈금과 함께 확대한다. 딴 선은 빨강, 만들어진 선은 초록으로 겹쳐 어디서 틀어졌는지 보여 준다 |
 | stroke | 사진 두 장 이상에서 읽은 점으로 3D 선을 만든다. 사진끼리 점을 맞출 필요가 없다. 결과는 직선, 완만한 곡선, 둥근 모서리로만 저장된다. [선 따기](blender-car-modeling/references/strokes.md) |
+| joints | 범퍼, 그릴, 램프처럼 각진 곳을 꼭짓점부터 푼다. 눈높이 사진에서 수평선만으로는 깊이를 알 수 없지만 꼭짓점은 사진 두 장이면 정해진다. 한 장으로 눌린 면은 한 면으로 묶는다. [선 따기](blender-car-modeling/references/strokes.md) |
+| critique의 세기 검사 | 캐릭터라인을 가로지르는 명암 변화를 사진과 모델에서 비교해, 어느 선이 몇 도 덜 꺾였는지 구간별로 알려 준다. live의 turn_deg와 step_mm으로 그만큼 각을 세운다 |
+| flow | 섭디비전 전 격자를 파트가 분리되고 파팅라인이 실제 폭으로 벌어진 상태로 보여 준다. 찌그러진 사각형, 폴, 맞은편에 짝이 없는 점을 표시한다. [격자 규칙](blender-car-modeling/references/topology.md) |
+| peek | 단면과 격자 흐름을 2초 만에 그려 왜 지저분하거나 밋밋한지 보여 준다. [반복 작업](blender-car-modeling/references/loop.md) |
 | live의 surface | 차체를 크고 차분한 면 몇 장으로 만든다. 면과 선을 함께 풀되 사진에 보이는 선 위치는 지키고 깊이만 움직인다. [면 만들기](blender-car-modeling/references/sheets.md) |
 | parts | 휠, 램프 속, 그릴, 미러, 손잡이, 와이퍼, 실내를 실제 형상으로 붙인다. [부품](blender-car-modeling/references/parts.md) |
 | asset | 문, 보닛, 트렁크를 경첩이 있는 별도 물체로 나누고 UV와 단계별 밀도를 만들어 glb, fbx, usd로 내보낸다. [납품](blender-car-modeling/references/asset.md) |

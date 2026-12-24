@@ -33,6 +33,65 @@ def turns(X, tiny=0.15):
     return int((s[1:] != s[:-1]).sum())
 
 
+def swings(X, least_deg=2.5, least_mm=0.6, soft=6.0):
+    """Places where a line changes the side it bends to, seen from the side, from above and from the front. The mark of a shaky line: a car line has none, a drawn S has one.
+
+    The direction of a calm line runs one way, up or down. Each time it turns round, by more than least_deg and with a bow of more than least_mm, counts.
+    -> [{view, at (place), share (0..1 of the length), deg (how far it swings back), mm (bow of that piece), long (its length)}]"""
+    X = np.asarray(X, float)
+    total = edit.measure(X)[-1]
+    if total < 25 or len(X) < 5:
+        return []
+    from scipy.ndimage import gaussian_filter1d
+
+    n = int(np.clip(total / 1.5, 60, 1500))
+    Y = even(X, n)
+    h = total / (n - 1)
+    pad = int(4 * soft / h) + 2  # continued straight past its ends, so that the filter invents no bend there
+    out = np.arange(1, pad + 1)[:, None]
+    m = max(2, int(soft / h))
+    Z = np.vstack([Y[0] - (Y[m] - Y[0]) / m * out[::-1], Y, Y[-1] + (Y[-1] - Y[-1 - m]) / m * out])
+    Z = gaussian_filter1d(Z, soft / h, axis=0, mode="nearest")[pad:-pad]
+    found = []
+    for view, (a, b) in dict(side=(0, 2), top=(0, 1), front=(1, 2)).items():
+        T = np.gradient(Z[:, [a, b]], h, axis=0)
+        size = np.linalg.norm(T, axis=1)
+        flat = size > 0.45  # nothing can be said where the line is seen end on
+        if flat.sum() < 20:
+            continue
+        cuts = np.flatnonzero(np.diff(np.r_[False, flat, False].astype(int)))
+        for lo, hi in zip(cuts[::2], cuts[1::2]):
+            if (hi - lo) * h < 25:
+                continue
+            way = np.degrees(np.unwrap(np.arctan2(T[lo:hi, 1], T[lo:hi, 0])))
+            keep, sign, i0 = [], 0, 0  # extremes that stand out by least_deg
+            top = low = 0
+            for i in range(1, len(way)):
+                top = i if way[i] > way[top] else top
+                low = i if way[i] < way[low] else low
+                if sign >= 0 and way[top] - way[i] > least_deg:
+                    if sign > 0 or way[top] - way[0] > least_deg:
+                        keep.append(top)
+                    sign, low = -1, i
+                elif sign <= 0 and way[i] - way[low] > least_deg:
+                    if sign < 0 or way[0] - way[low] > least_deg:
+                        keep.append(low)
+                    sign, top = 1, i
+            marks = [0, *keep, len(way) - 1]
+            P = Z[lo:hi][:, [a, b]]
+            for k in range(1, len(marks) - 1):
+                sides = []
+                for i, j in ((marks[k - 1], marks[k]), (marks[k], marks[k + 1])):
+                    e = P[j] - P[i]
+                    L = np.linalg.norm(e) + 1e-9
+                    bow = np.abs((P[i : j + 1, 0] - P[i, 0]) * e[1] - (P[i : j + 1, 1] - P[i, 1]) * e[0]).max() / L
+                    sides.append((float(bow), abs(float(way[j] - way[i])), (j - i) * h))
+                bow, deg, long_ = min(sides)
+                if bow > least_mm:
+                    found.append(dict(view=view, at=np.round(Z[lo + marks[k]], 0).tolist(), share=round((lo + marks[k]) / (n - 1), 3), deg=round(deg, 1), mm=round(bow, 1), long=round(long_)))
+    return found
+
+
 def run_fit(X, tol, most=5, bends=1):
     """The simplest bow through a run with both ends kept -> points, degree, largest distance"""
     s = edit.measure(X)

@@ -8,6 +8,7 @@ from pathlib import Path
 import cv2 as cv
 import numpy as np
 from scipy.spatial import cKDTree
+import bite
 import crooked
 import edit
 import fairing
@@ -17,7 +18,7 @@ from quality import check, read, write
 from tracer import pack, shoot
 
 # what a stage has to reach. mm on the car, grey levels for light
-PASS = dict(size_percent=0.8, outline_mm=8.0, outline_worst_mm=20.0, sheet=14.0, line_mm=5.0, wander_mm=1.0, missing_mm=120.0, parts=16.0)
+PASS = dict(size_percent=0.8, outline_mm=8.0, outline_worst_mm=20.0, sheet=14.0, line_mm=5.0, wander_mm=1.0, missing_mm=120.0, crease_deg=6.0, parts=16.0)
 STAGES = ("outline", "sheets", "lines", "parts")
 ZONES = dict(roof="Roof* Spoil* Rail*", bonnet="Hood*", screen="Screen PillarA Cowl*", nose="Nose* Brow* Frame* Guard? Grille Slot Lip* Fog Lamp Corner Clad* Low*", tail="Gate* Tail* Block Band* Recess Plate Shelf Ledge* GuardR* Mesh Ref* RearGlass", side="Door* Fender* Haunch Spear* Quarter* Fuel* Win* Glass? Side* Frame? Strip* Rocker Bevel* CStrip")
 
@@ -243,6 +244,18 @@ def lines(eyes, folder, major):
     return sorted(rows, key=lambda r: -max(abs(r["off_mm"] or 0) - 2, 2 * r["wander_mm"]) * np.sqrt(r["mm"]))
 
 
+def creases(eyes, folder, body, X, N, vert, paint):
+    """How hard the character lines break the light, photo against model. A line in the right place that turns too little is what makes a car look bland"""
+    with np.load(folder / "plan.npz") as z:
+        runs = crooked.runs(z)
+    names = [r["line"] for r in body.get("character_lines", []) if r.get("kind") in ("bevel", "soft crease", "none") and r["line"] in runs and not r["line"].startswith("F_")]
+    rows = [r for r in bite.measure(eyes, runs, X, N, vert, paint, names) if r["photos"]]
+    for r in rows:
+        r["sure"] = bool(r["photos"] >= 4 and r["unsure_deg"] < 3.5 and abs(r["lacks_deg"]) > 1.5 * r["unsure_deg"])
+        r["at_mm"] = (runs[r["line"]][0][len(runs[r["line"]][0]) // 2]).round().astype(int).tolist()
+    return sorted(rows, key=lambda r: -abs(r["lacks_deg"]) * r["sure"])
+
+
 def beside(e, g, X, reach=24.0):
     """Median distance from a line to the strongest edge beside it, in mm. None where the photo does not show the line"""
     s = edit.measure(X)
@@ -342,7 +355,7 @@ def explained(e):
 
 def verdict(score, old, limit):
     """Did this round help? Measured against what each number has to reach, so 1 mm of outline and 1 grey level do not get mixed up"""
-    ask = dict(outline_mm=limit["outline_mm"], sheets=limit["sheet"], lines_mm=limit["line_mm"], wander_mm=limit["wander_mm"], missing_m=1.0, parts=limit["parts"])
+    ask = dict(outline_mm=limit["outline_mm"], sheets=limit["sheet"], lines_mm=limit["line_mm"], wander_mm=limit["wander_mm"], missing_m=1.0, crease_deg=limit["crease_deg"], parts=limit["parts"])
     step = {k: (score[k] - old[k]) / ask[k] for k in ask if score.get(k) is not None and old.get(k) is not None}
     if not step:
         return None
@@ -423,6 +436,7 @@ def run(src, dst, background):
     zones.sort(key=lambda r: -max(r["typical_mm"], abs(r["worst_mm"]) / 2.5))
     light_ = sheets(eyes, X, q, owner, paint)
     strokes = lines(eyes, folder, spec.get("major"))
+    turns = creases(eyes, folder, body, X, N, vert, paint)
     have = {n: np.asarray(p, float) for n, p in read(folder / "used.json").items() if not n.startswith(("F_", "C_"))}
     have |= {"detail " + n: np.asarray(p["points_mm"], float) for n, p in read(folder / "details.json").items()} if (folder / "details.json").exists() else {}
     solid = {n for p in body.get("parts", []) if p["material"] in ledger.SOLID for n in p["panels"]}
@@ -433,11 +447,11 @@ def run(src, dst, background):
     bad = dict(
         outline=[z for z in zones if z["typical_mm"] > limit["outline_mm"] or abs(z["worst_mm"]) > limit["outline_worst_mm"]],
         sheets=[r for r in light_ if r["off"] > limit["sheet"]],
-        lines=[r for r in missing if r["mm"] >= limit["missing_mm"] and len(r["seen_in"]) > 2] + [r for r in strokes if abs(r["off_mm"] or 0) > limit["line_mm"] or r["wander_mm"] > limit["wander_mm"]],
+        lines=[r for r in missing if r["mm"] >= limit["missing_mm"] and len(r["seen_in"]) > 2] + [r for r in strokes if abs(r["off_mm"] or 0) > limit["line_mm"] or r["wander_mm"] > limit["wander_mm"]] + [r for r in turns if r["sure"] and abs(r["lacks_deg"]) > limit["crease_deg"]],
         parts=[r for r in tone if r["off"] > limit["parts"]],
     )
     score = dict(outline_mm=round(float(np.average([z["typical_mm"] for z in zones])), 2) if zones else None, sheets=round(float(np.average([r["off"] for r in light_], weights=[r["weight"] for r in light_])), 2) if light_ else None,
-                 lines_mm=round(float(np.average([abs(r["off_mm"]) for r in strokes if r["off_mm"] is not None], weights=[r["mm"] for r in strokes if r["off_mm"] is not None])), 2), wander_mm=round(float(np.average([r["wander_mm"] for r in strokes], weights=[r["mm"] for r in strokes])), 2), missing_m=round(sum(r["mm"] for r in missing if len(r["seen_in"]) > 2) / 1000, 2), parts=round(float(np.average([r["off"] for r in tone], weights=[r["weight"] for r in tone])), 2) if tone else None)  # fmt: skip
+                 lines_mm=round(float(np.average([abs(r["off_mm"]) for r in strokes if r["off_mm"] is not None], weights=[r["mm"] for r in strokes if r["off_mm"] is not None])), 2), wander_mm=round(float(np.average([r["wander_mm"] for r in strokes], weights=[r["mm"] for r in strokes])), 2), missing_m=round(sum(r["mm"] for r in missing if len(r["seen_in"]) > 2) / 1000, 2), crease_deg=round(float(np.average([min(abs(r["lacks_deg"]), 30) for r in turns if r["photos"] >= 4 and r["unsure_deg"] < 3.5], weights=[r["mm"] for r in turns if r["photos"] >= 4 and r["unsure_deg"] < 3.5])), 1) if any(r["photos"] >= 4 and r["unsure_deg"] < 3.5 for r in turns) else None, parts=round(float(np.average([r["off"] for r in tone], weights=[r["weight"] for r in tone])), 2) if tone else None)  # fmt: skip
     # the first thing anybody can check with a data sheet
     size = {k: round(float(np.ptp(X[:, i]))) if k != "height" else round(float(X[:, 2].max())) for i, k in enumerate(("length", "width", "height"))}
     told = spec.get("true_mm") or {}
@@ -451,7 +465,7 @@ def run(src, dst, background):
     for s in STAGES:  # everything is listed, but the work is on the first stage that does not hold
         for r in bad[s][: 8 if s == stage else 3]:
             what = r.get("zone") or r.get("panel") or r.get("line")
-            words = {"outline": lambda: f"outline {r['worst_mm']:+.0f} mm (+ too big)", "sheets": lambda: f"shape does not explain the light, {r['off']:.0f} grey levels", "lines": lambda: f"nobody drew this edge, {r['mm']} mm long, in {len(r['seen_in'])} photos" if "seen_in" in r else f"{r['off_mm'] or 0:+.0f} mm off the edge, wanders {r['wander_mm']:.1f} mm", "parts": lambda: f"tone off by {r['off']:.0f}"}[s]()
+            words = {"outline": lambda: f"outline {r['worst_mm']:+.0f} mm (+ too big)", "sheets": lambda: f"shape does not explain the light, {r['off']:.0f} grey levels", "lines": lambda: f"turns {r['model_deg']:.0f} deg, the photos ask for {r['model_deg'] + r['lacks_deg']:.0f}" if "lacks_deg" in r else f"nobody drew this edge, {r['mm']} mm long, in {len(r['seen_in'])} photos" if "seen_in" in r else f"{r['off_mm'] or 0:+.0f} mm off the edge, wanders {r['wander_mm']:.1f} mm", "parts": lambda: f"tone off by {r['off']:.0f}"}[s]()
             todo.append(dict(stage=s, where=what, what=words, view=r.get("view"), at_mm=r.get("at_mm")))
             e = eye.get(r.get("view")) or eyes[0]
             p = r.get("at_px")
@@ -470,7 +484,7 @@ def run(src, dst, background):
         judged = verdict(score, old, limit)
         change = {k: round(v - old[k], 2) for k, v in score.items() if v is not None and old.get(k) is not None}
     report = dict(status="REVIEW" if stage else "PASS", scope="The model against every photo from the same viewpoint", finished=not stage, stage=stage or "all hold", score=score, change=change, verdict=judged, size=sizes, missing=missing, reflections=wandered, todo=todo,
-                  outline=zones, sheets=light_, lines=strokes, parts=tone, limits=limit, issues=[dict(code="STAGE_" + s.upper(), severity="review", where=", ".join(str(r.get("zone") or r.get("panel") or r.get("line")) for r in bad[s][:10]), why=f"{len(bad[s])} places do not hold") for s in STAGES if bad[s]],
+                  outline=zones, sheets=light_, lines=strokes, creases=turns, parts=tone, limits=limit, issues=[dict(code="STAGE_" + s.upper(), severity="review", where=", ".join(str(r.get("zone") or r.get("panel") or r.get("line")) for r in bad[s][:10]), why=f"{len(bad[s])} places do not hold") for s in STAGES if bad[s]],
                   brief=dict(finished=not stage, stage=stage or "all hold", score=score, change=change, verdict=judged, first=[f"{t['where']}: {t['what']}" for t in todo[:5]], look_at=["next.jpg", "missing.jpg", "views.jpg"]))  # fmt: skip
     write(dst / "report.json", report)
     return report

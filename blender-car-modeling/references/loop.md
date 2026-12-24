@@ -23,12 +23,32 @@ A stage is open only when the one before holds. finished stays false until all h
 | --- | --- | --- |
 | outline | Rim of the car in the photo and rim of the model, mm by zone | proportions, a camera, a line at the wrong depth. What is not built yet (mirror, rack) shows here too |
 | sheets | The model in the light of that photo, grey levels by panel | two surfaces in one sheet, a line at the wrong depth, a crease missing |
-| lines | Distance of every line to the edge in the photos, how far it wanders from its own calm rule, and every edge nobody drew | drawn on another edge, or bent afterwards: look with `zoom` |
+| lines | Distance of every line to the edge in the photos, how far it wanders from its own calm rule, every edge nobody drew, and how hard each character line breaks the light | drawn on another edge, or bent afterwards: look with `zoom` |
 | parts | Tone and colour of each part | material, depth behind the glass, a part that is missing |
 
 ## The ledger of edges
 
 What nobody drew cannot be found by looking at the drawing. So `critique` goes the other way: it takes all clear edges out of the photos, strikes out what the model explains, and carries the rest over to the other photos. An edge that sits in the same place of the car from two viewpoints belongs to the car. One that moves is a reflection. missing in the report and missing.jpg list the first kind with length, panel, photos and points in mm. Each needs one of three answers: draw it (`stroke` or `wire`), build the part it belongs to, or say what you see in the photo that makes it neither. Do not go to parts with open entries longer than 120 mm that three photos show.
+
+## How strong is a character line
+
+creases in the report compares the jump of brightness across every fold in the photos with the same jump on the model, in the light of each photo. model_deg is how far the skin turns there now (+ ridge, - valley), lacks_deg what is missing, unsure_deg how sure that is, pieces the same every 110 mm. half_width_mm tells crisp from soft: up to 4 is crisp, 11 and more is a soft roll.
+
+- sure and more than 6 degrees off: give the line turn_deg in folds, one number or a list from start to end (model_deg + lacks_deg of the pieces). The line stays, the metal beside it bends a few mm. See [live](live.md).
+- The photo shows a clear line and lacks_deg says nothing: up, then down again within 40 mm is a pressed step, use step_mm.
+- Four photos or fewer, or a line between narrow bands: look at it yourself. The number is a hint there.
+
+## Why does it look wrong
+
+~~~json
+{"body": "body7", "cameras": "traced/request.json",
+ "cuts": [{"across": "y", "at_mm": 560, "box": [1820, 480, 2060, 790]}],
+ "nets": [{"photo": "P3", "box": [960, 560, 1300, 830], "scale": 3.5}]}
+~~~
+
+`flow flow.json seen` shows the net before subdivision with the gaps open, see [topology](topology.md). Always judge how the squares run there.
+
+`peek peek.json seen` takes two seconds. A cut shows the section of the finished skin with every line that passes it: a gutter, a belly between two lines, a line at the wrong depth. A net shows the squares over the shaded skin from a solved photo: rows that crowd at a sharp corner, a panel that folds over. Crowded rows mean the layout is wrong there, not the shape: let the border between two panels meet a line squarely instead of running into its end.
 
 ## One round
 

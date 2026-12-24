@@ -268,15 +268,19 @@ def edges(patches, tol):
 STARVE = 4.0
 
 
-def allocate(patches, rows, size, ideal=None, fixed=None, least=None):
-    """Smallest change from the ideal spacing that gives every patch equal opposite sides."""
-    n = len(rows)
+def allocate(patches, rows, size, ideal=None, fixed=None, least=None, twins=(), agree=2.5, wanted=None):
+    """Smallest change from the ideal spacing that gives every patch equal opposite sides.
+
+    twins: rows on both sides of a gap. They get the same count where that costs little, and their own where it would spoil the net.
+    wanted: {row: count} where the other side of the gap is a part that is finished already"""
+    twins = [*twins, *((k, -int(c)) for k, c in (wanted or {}).items())]  # a negative partner is a plain number
+    n, extra = len(rows), len(twins)
     ideal = np.array([max(1.0, r["length"] / size) for r in rows]) if ideal is None else ideal
     # x = [count, deviation]. Relative deviation keeps short edges from being starved.
     A, lo, hi = [], [], []
     for patch in patches:
         for i in (0, 1):
-            row = np.zeros(2 * n)
+            row = np.zeros(2 * n + extra)
             for p in patch["sides"][i]:
                 row[p["edge"]] += 1
             for p in patch["sides"][i + 2]:
@@ -286,7 +290,7 @@ def allocate(patches, rows, size, ideal=None, fixed=None, least=None):
             hi.append(0)
             count = (fixed or {}).get((patch["id"], i))
             if count:
-                row = np.zeros(2 * n)
+                row = np.zeros(2 * n + extra)
                 for p in patch["sides"][i]:
                     row[p["edge"]] += 1
                 A.append(row)
@@ -294,17 +298,27 @@ def allocate(patches, rows, size, ideal=None, fixed=None, least=None):
                 hi.append(count)
     for k in range(n):
         for sign in (1, -1):
-            row = np.zeros(2 * n)
+            row = np.zeros(2 * n + extra)
             # Too few quads leave a bulge between correct vertices. Too many only cost a little.
             row[k], row[n + k] = sign, -1 if sign > 0 else -1 / STARVE
             A.append(row)
             lo.append(-np.inf)
             hi.append(sign * ideal[k])
+    for k, (a, b) in enumerate(twins):
+        for sign in (1, -1):
+            row = np.zeros(2 * n + extra)
+            row[a], row[2 * n + k] = sign, -1 if b >= 0 or sign > 0 else -1 / 3  # a point too few cuts across a bend its neighbour follows, one too many does no harm
+            if b >= 0:
+                row[b] = -sign
+            A.append(row)
+            lo.append(-np.inf)
+            hi.append(0 if b >= 0 else -sign * b)
+    apart = np.array([(1 if b >= 0 else 1.6) * agree / min(ideal[a], ideal[b] if b >= 0 else max(-b, 1)) for a, b in twins])
     found = milp(
-        np.r_[np.zeros(n), 1 / ideal],
+        np.r_[np.zeros(n), 1 / ideal, apart],
         constraints=LinearConstraint(sparse.csr_matrix(np.array(A)), lo, hi),
-        integrality=np.r_[np.ones(n), np.zeros(n)],
-        bounds=Bounds(np.r_[np.ones(n) if least is None else least, np.zeros(n)], np.r_[np.full(n, 400), np.full(n, np.inf)]),
+        integrality=np.r_[np.ones(n), np.zeros(n + extra)],
+        bounds=Bounds(np.r_[np.ones(n) if least is None else least, np.zeros(n + extra)], np.r_[np.full(n, 400), np.full(n + extra, np.inf)]),
         options=dict(time_limit=20),
     )
     check(found.x is not None, "Opposite patch sides cannot be matched. Split a triangular patch into quads or change rows.")
@@ -393,7 +407,7 @@ def mesh(patches, rows, counts, corners, spread=None):
     return np.array(pts), np.array(quads), chain, owner
 
 
-def unify(quads):
+def unify(quads, owner=None):
     """Give all faces one winding across shared edges."""
     quads = quads.copy()
     by = defaultdict(list)
@@ -423,7 +437,8 @@ def unify(quads):
                         seen[g] = True
                         stack.append(g)
                     elif same and len(by[e]) == 2:
-                        check(False, "The patches form a one-sided strip. Check the side order.")
+                        who = "" if owner is None else f" near {owner[f]} and {owner[g]}"
+                        check(False, f"The patches form a one-sided strip{who}. Check the side order.")
     return quads
 
 

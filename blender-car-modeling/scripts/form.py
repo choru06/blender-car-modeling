@@ -168,9 +168,13 @@ class Form:
             for e in self.ends:
                 m = uv.copy()
                 m[:, self.even] = 2 * e - m[:, self.even]
-                near = np.abs(uv[:, self.even] - e) < 400
+                # Mirrored at the middle of the car. A sheet laid flat across it is the same on both sides everywhere; one that runs round the car hands over
+                # calmly to its own numbers, or there would be a step in the metal where the mirror stops
+                w = np.ones(len(uv)) if not isinstance(self.chart, Belt) else 1 - np.clip((np.abs(uv[:, self.even] - e) - 60) / 330, 0, 1)
+                w = (w * w * (3 - 2 * w))[:, None] / 2
+                near = w[:, 0] > 0
                 if near.any():
-                    A[near] = (A[near] + self.tile(m[near])) / 2
+                    A[near] = A[near] * (1 - w[near]) + self.tile(m[near]) * w[near]
         f = self.fold(uv)
         return np.hstack([A, *[c.rows(f) for c in self.creases]])
 

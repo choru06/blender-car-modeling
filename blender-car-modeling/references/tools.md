@@ -33,7 +33,10 @@ Use a new output directory each time except for iterate, which manages numbered 
 | wire wire.json more | [Fast lines](wire.md). Two to four clicks in one photo give a whole line on the body. Proposes edges nobody drew yet. |
 | zoom zoom.json cuts | [Enlargements](strokes.md) with rulers in photo pixels, on request with the drawing in red and the built line in green. |
 | stroke strokes.json drawn | [Lines from typed pixels](strokes.md) in two or more photos, no matching points. Gives each line as a calm rule and says how sure its depth is. |
-| critique critique.json seen | [The loop](loop.md). Model against every photo: outline, sheets, lines, edges nobody drew, parts. Names the stage, the worst places and whether the last change helped. |
+| joints joints.json corners | [Corners first](strokes.md). Corner points read in every photo and the edges between them solved together, pressed faces kept flat, hooks and false depth avoided. |
+| flow flow.json seen | [The net before subdivision](topology.md), every part apart and every gap open at its real width. Marks leaning squares, poles and points at a gap without a partner. No Blender. |
+| peek peek.json seen | [Why does it look wrong](loop.md). Sections through the skin with the lines that pass, and the net over a photo. Two seconds, no Blender. |
+| critique critique.json seen | [The loop](loop.md). Model against every photo: outline, sheets, lines, edges nobody drew, how hard each character line turns, parts. Names the stage, the worst places and whether the last change helped. |
 | parts parts.json car | [Parts](parts.md): wheels, lamps, grille, mirrors, handles, interior as real geometry on the body. |
 | asset asset.json out | [Hand over](asset.md): doors, bonnet and gate on hinges, UVs, several densities, glb, fbx, usd. |
 | gloss gloss.json light | [Reflections](gloss.md). Compares how light runs over the paint in the photos and over the model, panel by panel. |

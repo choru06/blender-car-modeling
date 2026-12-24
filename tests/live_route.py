@@ -246,4 +246,14 @@ print("FOLLOWS")
 """, encoding="utf8")
 p = subprocess.run([exe, "-b", "--factory-startup", "--python-exit-code", "1", "-P", str(work / "move.py")], capture_output=True, text=True)
 need("FOLLOWS" in p.stdout, p.stdout[-1500:], p.stderr[-800:])
+# a line gets the turn it is asked for, and a pressed step runs from border to border
+r = car("bent", dict(spec, look=[["*", "paint"]], even_mm=50, folds={"Belt": dict(radius_mm=6, turn_deg=24)}), (0, 2))
+before = car("calm", dict(spec, look=[["*", "paint"]], even_mm=50, folds={"Belt": dict(radius_mm=6)}), (0, 2))
+told = lambda n: next(x for x in json.loads((work / n / "report.json").read_text(encoding="utf8"))["character_lines"] if x["line"] == "Belt")["turn_deg"]
+need(abs(told("bent") - 24) < 8 and told("bent") > told("calm") + 4, "turn", told("bent"), told("calm"))
+car("pressed", dict(spec, look=[["*", "paint"]], folds={"Belt": dict(radius_mm=4, step_mm=8, step_side="Door", step_wide_mm=20, fade_mm=[150, 150])}), (0, 2))
+(work / "peek.json").write_text(json.dumps(dict(body="pressed", cuts=[dict(across="x", at_mm=0, box=[600, 300, 900, 1000])])), encoding="utf8")
+p = subprocess.run([sys.executable, "-B", str(code / "car.py"), "peek", str(work / "peek.json"), str(work / "seen")], capture_output=True, text=True)
+told = json.loads((work / "seen/report.json").read_text(encoding="utf8"))["pictures"][0]
+need(p.returncode == 0 and told["pieces"] > 10 and "Belt" in [x["line"] for x in told["lines"]] and (work / "seen/cut-1.png").exists(), "peek", p.stdout[-300:])
 print("Live route passed")
