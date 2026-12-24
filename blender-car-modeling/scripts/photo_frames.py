@@ -73,7 +73,7 @@ def descriptor(im, region):
     )
     sift = cv.SIFT_create(nfeatures=800, contrastThreshold=0.018)
     pts, m = sift.detectAndCompute(small, None)
-    if m is None:
+    if m is None or not len(pts):  # a plain picture: OpenCV gives None or, from 5.1 on, an empty table
         return np.empty((0, 130), np.float32)
     xy = (np.array([p.pt for p in pts]) + 0.5) * [
         gray.shape[1] / small.shape[1],
