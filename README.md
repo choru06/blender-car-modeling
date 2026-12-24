@@ -10,7 +10,7 @@ A Codex skill and local Blender tools for reconstructing car proportions from ph
 
 ## 작업 순서
 
-버전 2.22는 큰 것부터 작은 것으로 내려가는 한 가지 길을 따른다. 단계마다 [`critique`](blender-car-modeling/references/loop.md)가 모델을 모든 사진의 같은 시점에 다시 겹쳐 보고, 가장 틀린 곳과 지금 해야 할 단계를 알려 준다. 앞 단계가 맞지 않으면 다음 단계로 넘어가지 않는다.
+버전 2.23은 큰 것부터 작은 것으로 내려가는 한 가지 길을 따른다. 단계마다 [`critique`](blender-car-modeling/references/loop.md)가 모델을 모든 사진의 같은 시점에 다시 겹쳐 보고, 가장 틀린 곳과 지금 해야 할 단계를 알려 준다. 앞 단계가 맞지 않으면 다음 단계로 넘어가지 않는다.
 
 1. **자료와 차 읽기** — 여러 각도의 사진과 제원을 모으고, 비율·덩어리·선의 역할을 [디자인 기준](blender-car-modeling/references/design.md)으로 먼저 읽는다. [`gather`](blender-car-modeling/references/gather.md)가 빠진 각도를 알려 주고 `frames`가 영상에서 쓸 장면을 고른다.
 2. **화각과 구도** — [`aim`](blender-car-modeling/references/aim.md)이 사진마다 이름 붙은 점 몇 개로 모든 사진의 위치와 렌즈를 처음부터 구한다. 이어서 [`trace`](blender-car-modeling/references/trace.md)가 모든 사진의 카메라와 첫 선을 함께 푼다. 이 카메라는 선을 딸 때만이 아니라 면, 부품, 재질을 만질 때도 계속 기준이 된다.
