@@ -283,7 +283,7 @@ def visible(X, N, eye):
 
 
 # -------------------------------------------------------------------------------------------------------------------------------- the solver
-def solve(P0, W0, held, cams, sizes, marks, rows=(), lens=None, rounds=60, px=None, middle=(), known=(), outer=None, soft=3.0, off_centre=0.02, D=None):
+def solve(P0, W0, held, cams, sizes, marks, rows=(), lens=None, rounds=60, px=None, middle=(), known=(), outer=None, soft=3.0, off_centre=0.02, D=None, told=None):
     """All cameras and all places together. P0: places of the neutral car, W0: how they follow from the numbers of held (Bend).
 
     marks: {photo: [(index, mirrored, u, v, weight)]}. rows: {photo: (W, X0, mirrored, uv, normal, weight)} for points on lines, across the line only.
@@ -389,7 +389,8 @@ def solve(P0, W0, held, cams, sizes, marks, rows=(), lens=None, rounds=60, px=No
             cams[v] = cams[v] + x[3 * n + NC * k : 3 * n + NC * k + NC]
     if last is not None:
         D, cams = last[1], last[2]
-    globals()["LAST"] = (turn_, round(last[0], 1))
+        if told is not None:
+            told.update(cost=last[0], normal=last[3], rounds=turn_ + 1)
     miss, now = {}, P0 + moved(W0, D)
     for v in names:
         for m in marks.get(v) or []:
@@ -644,7 +645,8 @@ def run(src, dst):
         if sum(np.sum(np.minimum(m, 40)) for m in miss2.values()) >= 0.99 * sum(np.sum(np.minimum(m, 40)) for m in miss.values()):
             break
         D, cams, miss = D2, cams2, miss2
-    D, cams, miss = solve(P0, W0, bend, cams, sizes, marks, soft=4.0, D=D, **common)
+    told = {}
+    D, cams, miss = solve(P0, W0, bend, cams, sizes, marks, soft=4.0, D=D, told=told, **common)
     said = {}
     for v, M in marks.items():
         s = max(0.0025 * sizes[v][0], 2.5 * float(np.median(miss[v])))
@@ -664,7 +666,7 @@ def run(src, dst):
             T = blockers(panels, nodes, C)
             rows, found = look(C, W, facing(C, panels, nodes), T, cams, sizes, grey, float(reach), kinds)
             rows = {v: (r[0], r[1] - moved(r[0], D), *r[2:5], r[5] * 0.25) for v, r in rows.items()}
-            D, cams, miss = solve(P0, W0, bend, cams, sizes, marks, rows=rows, soft=2.5, rounds=12, D=D, **common)
+            D, cams, miss = solve(P0, W0, bend, cams, sizes, marks, rows=rows, soft=2.5, rounds=12, D=D, told=told, **common)
     C, P = now(D), P0 + moved(W0, D)
     for n in C:
         if n.startswith("C_") or np.abs(L[n][:, 1]).max() < 1e-6:
@@ -672,16 +674,25 @@ def run(src, dst):
     dst.mkdir(parents=True, exist_ok=True)
     nodes = {n: P[i] for i, n in enumerate(names)}
     C, nodes = knit(C, nodes, all_panels, bend.round)
+    # the photos say well where a line runs in the picture and less well how deep it lies. There the calm sheet knows better
+    live["surface"] = {k: x for k, x in (live.get("surface") or {}).items() if k not in ("fixed", "fixed_mm")}
+    cuts = live["surface"].get("cuts", ())
+    live["surface"]["sure"] = {n: x for n, x in depth_known(told, W, L, bend.size).items() if not any(fnmatchcase(n, k) for k in cuts)}
     live = dict(live, lines="lines.json", cameras="request.json", nodes={n: np.round(p, 3).tolist() for n, p in nodes.items() if n not in ("wf", "wr")})
     write(dst / "lines.json", {n: X.round(3).tolist() for n, X in C.items()})
     write(dst / "live.json", live)
     write(dst / "shape.json", d)
     world = {v: as_world(c, sizes[v]) for v, c in cams.items()}
     write(dst / "request.json", dict(cameras=world, paths=[]))
+    T, sides, at = blockers(panels, nodes, C), facing(C, panels, nodes), _lines_at(all_panels)
+    there = {n: np.vstack([sides[x] for x in at.get(n, ()) if x in sides]) for n in names if any(x in sides for x in at.get(n, ()))}
+    # what stands beside the first edge of a trim is known with it, and where a helper line touches a wheel opening nothing is to be seen
+    skip = {names[i] for i in bend.seat} | {n for n in names if any(x in bend.round for x in at.get(n, ())) and all(x in bend.round or x.startswith(HELP) for x in at[n])}
+    ask = click_next(names, np.array([nodes[n] for n in names]), unsure(told, W0, bend.size), there, T, cams, sizes, marks, skip)
     for v in cams:
-        cv2.imwrite(str(dst / f"{v}.jpg"), overlay(cv2.imread(str((base / spec["photos"][v]["image"]).resolve())), C, cams[v], sizes[v], marks[v], P, names))
-    brief = dict(photos=said, lines=len(C), seen_by_edges=len(found), contradicts=[i["where"] for i in issues][:12], look_at=[f"{v}.jpg" for v in cams], next="car.py live live.json body")
-    out = dict(status=result(issues), scope="The neutral car bent onto the photos. Lines no photo shows are carried along, not measured", brief=brief, found={n: sorted(v) for n, v in found.items()}, issues=issues)
+        cv2.imwrite(str(dst / f"{v}.jpg"), overlay(cv2.imread(str((base / spec["photos"][v]["image"]).resolve())), C, cams[v], sizes[v], marks[v], P, names, T, [(c["mark"], c["about_px"]) for a in ask for c in a["click"][:2] if c["photo"] == v]))
+    brief = dict(photos=said, lines=len(C), seen_by_edges=len(found), contradicts=[i["where"] for i in issues][:12], click_next=[f"{a['place']} (±{a['unsure_mm']} mm): " + (", ".join(f"{c['photo']} {c['mark']} near {c['about_px']}" for c in a["click"][:2]) or "no photo shows it, find one") for a in ask], look_at=[f"{v}.jpg" for v in cams], next="car.py live live.json body")
+    out = dict(status=result(issues), scope="The neutral car bent onto the photos. Lines no photo shows are carried along, not measured", brief=brief, found={n: sorted(v) for n, v in found.items()}, click_next=ask, issues=issues)
     write(dst / "report.json", out)
     return out
 
@@ -730,6 +741,70 @@ def knit(C, nodes, panels, ring):
     return C, P
 
 
+def unsure(told, W0, size):
+    """How far every place may still lie from where it was put, as (mm along the worst way, that way)"""
+    cov = np.linalg.inv(told["normal"])[: 3 * size, : 3 * size]
+    out = []
+    for w in W0:
+        F = np.zeros((3 * size, 3))
+        for a in range(3):
+            F[np.arange(size) * 3 + a, a] = w[:, a]
+        val, way = np.linalg.eigh(F.T @ cov @ F)
+        out.append((float(np.sqrt(max(val[-1], 0))), way[:, -1]))
+    return out
+
+
+def depth_known(told, W, L, size, every=9):
+    """mm: how well the marks say where each line lies, all in all"""
+    cov = np.linalg.inv(told["normal"])[: 3 * size, : 3 * size]
+    out = {}
+    for n in L:
+        if n.startswith(HELP):
+            continue
+        mm = []
+        for w in W[n][::every]:
+            F = np.zeros((3 * size, 3))
+            for a in range(3):
+                F[np.arange(size) * 3 + a, a] = w[:, a]
+            mm.append(np.sqrt(np.linalg.eigvalsh(F.T @ cov @ F)[-1]))
+        out[n] = round(float(np.clip(1.5 * np.median(mm), 4, 40)), 1)
+    return out
+
+
+def click_next(names, P, far, sides_of, T, cams, sizes, marks, skip=(), least=14.0, most=12):
+    """The places the photos say too little about, and in which photo a click would tell most"""
+    out = []
+    maps = {v: depth_map(T, c, sizes[v]) for v, c in cams.items()}
+    for i in np.argsort([-f[0] for f in far]):
+        mm, way = far[i]
+        if names[i] in skip:
+            continue
+        if mm < least or len(out) >= most:
+            break
+        N = sides_of.get(names[i])
+        if N is None:
+            continue
+        best = []
+        for v, c in cams.items():
+            z, k = maps[v]
+            for flip in (1.0, -1.0) if abs(P[i][1]) > 1e-6 else (1.0,):
+                if any(m[0] == i and bool(m[1]) == (flip < 0) for m in marks[v]):
+                    continue
+                X, w = P[i] * [1, flip, 1], way * [1, flip, 1]
+                u, u2 = shoot(c, np.stack([X, X + w]), sizes[v])
+                d = float(((X / 1000 - c[3:6]) @ turn(c[:3]).T)[2])
+                eye = c[3:6] * 1000 - X
+                a, b = int(u[1] * k), int(u[0] * k)
+                if d < 0.3 or not (8 < u[0] < sizes[v][0] - 8 and 8 < u[1] < sizes[v][1] - 8 and a < z.shape[0] and b < z.shape[1]):
+                    continue
+                if d > z[a, b] + 0.12 or ((N * [1, flip, 1]) @ (eye / np.linalg.norm(eye))).max() < 0.2:
+                    continue
+                best.append((float(np.linalg.norm(u2 - u)) / sizes[v][0], v, "left" if flip < 0 else "right", [round(float(x)) for x in u]))
+        best.sort(key=lambda b: -b[0])
+        out.append(dict(place=names[i], unsure_mm=round(mm), click=[dict(photo=v, mark=f"{side}:{names[i]}" if abs(P[i][1]) > 1e-6 else names[i], about_px=u) for _, v, side, u in best[:3]]))
+    return out
+
+
 def _lines_at(panels, turned=False):
     """place -> lines that meet there, or line -> places on it"""
     out = {}
@@ -744,9 +819,10 @@ def _lines_at(panels, turned=False):
     return out
 
 
-def overlay(im, C, cam, size, M, P, names):
+def overlay(im, C, cam, size, M, P, names, T=None, ask=()):
     k = max(1.0, 1500 / size[0])
     a = cv2.resize(im, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC)
+    hide = depth_map(T, cam, size) if T is not None else None
     for flip in (1, -1):
         for n, X in C.items():
             if n.startswith("F_"):
@@ -755,13 +831,27 @@ def overlay(im, C, cam, size, M, P, names):
             d = ((q / 1000 - cam[3:6]) @ turn(cam[:3]).T)[:, 2]
             if d.min() < 0.3:
                 continue
-            u = shoot(cam, q, size) * k
-            if np.abs(u).max() < 1e5:
-                cv2.polylines(a, [np.round(u * 8).astype(np.int32).reshape(-1, 1, 2)], False, (0, 0, 255) if flip > 0 else (255, 120, 0), 1, cv2.LINE_AA, 3)
+            u = shoot(cam, q, size)
+            if np.abs(u).max() > 1e5:
+                continue
+            ok = np.ones(len(u), bool)
+            if hide is not None:
+                z, kz = hide
+                c = np.round(u * kz).astype(int)
+                i = np.flatnonzero((c[:, 0] >= 0) & (c[:, 1] >= 0) & (c[:, 0] < z.shape[1]) & (c[:, 1] < z.shape[0]))
+                ok[i] = d[i] < z[c[i, 1], c[i, 0]] + 0.10
+            edges = np.flatnonzero(np.diff(np.r_[0, ok.astype(int), 0]))
+            for i, j in zip(edges[::2], edges[1::2]):
+                if j - i > 1:
+                    cv2.polylines(a, [np.round(u[i:j] * k * 8).astype(np.int32).reshape(-1, 1, 2)], False, (0, 0, 255) if flip > 0 else (255, 120, 0), 1, cv2.LINE_AA, 3)
     for m in M:
         cv2.circle(a, (int(m[2] * k), int(m[3] * k)), 5, (0, 255, 255), 1, cv2.LINE_AA)
         u = shoot(cam, (P[m[0]] * [1, -1 if m[1] else 1, 1])[None], size)[0] * k
         cv2.line(a, (int(m[2] * k), int(m[3] * k)), (int(u[0]), int(u[1])), (0, 255, 255), 1, cv2.LINE_AA)
+    for name, u in ask:
+        u = (int(u[0] * k), int(u[1] * k))
+        cv2.circle(a, u, 9, (255, 0, 255), 2, cv2.LINE_AA)
+        cv2.putText(a, name, (u[0] + 11, u[1] - 7), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 0, 255), 2, cv2.LINE_AA)
     return a
 
 

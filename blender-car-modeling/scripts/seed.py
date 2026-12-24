@@ -85,6 +85,8 @@ FOLDS = {
     "RoofRear": {"radius_mm": 8},
     "DoorTop": {"radius_mm": 8},
 }
+# These lines only cut the finished metal. They say nothing about its shape
+CUTS = ["LampF_*", "Grille*", "Air*", "Fog_*", "Tail*", "DoorF", "DoorM", "DoorR", "FenderBumper", "QuarterGap", "GateSide"]
 GAPS = {"DoorF": 4, "DoorM": 4, "DoorMU": 4, "DoorR": 4, "SillTop": [5, 10], "HoodSide": 4, "HoodLip_*": [4, 24], "FenderBumper": 3, "GateUp": 4, "GateSide": 4, "GateLow": [5, 12], "QuarterGap": 3}
 
 
@@ -479,7 +481,7 @@ def plan(spec):
 
 def live_of(d, L, N, panels, look):
     """Everything live needs to build it"""
-    return dict(lines="lines.json", weld_mm=0, nodes={n: np.round(p, 3).tolist() for n, p in N.items()}, panels=panels, folds=dict(FOLDS), frames=FRAMES, look=look, gaps=GAPS, even_mm=60, level=2, joint_mm=3, surface={"light": 0, "fixed": ["*"]})
+    return dict(lines="lines.json", weld_mm=0, nodes={n: np.round(p, 3).tolist() for n, p in N.items()}, panels=panels, folds=dict(FOLDS), frames=FRAMES, look=look, gaps=GAPS, even_mm=60, level=2, joint_mm=3, surface={"light": 0, "fixed": ["*"], "cuts": CUTS})
 
 
 def run(src, dst):

@@ -655,7 +655,7 @@ def stand(m, C, on, by, pairs, side, W, forms, fold_spec, middle, given, done, p
 def on_sheets(m, C, on, pairs, side, W, fold_spec, middle, given, done, paint, look, along, folds, surface, gaps=()):
     """Primary sheets that cross in the drawn edges. See sheets.py"""
     P, quads = m["points"], m["quads"]
-    ok = {"stiff", "steady", "step_mm", "sheets", "light", "depth_mm", "laid", "photo_mm", "finer", "firm_when_fine", "firm_small", "camera_mm", "sure", "fixed", "fixed_mm", "calm"}
+    ok = {"stiff", "steady", "step_mm", "sheets", "light", "depth_mm", "laid", "photo_mm", "finer", "firm_when_fine", "firm_small", "camera_mm", "sure", "fixed", "fixed_mm", "calm", "cuts"}
     check(set(surface) <= ok, "surface holds " + ", ".join(sorted(ok)))
     firm = float(surface.get("depth_mm", 7.0))
     shut = {int(v) for n, seq in on.items() if any(fnmatchcase(n.rstrip("~"), k) for k in gaps) for v in seq} - {int(v) for n, seq in on.items() if any(fnmatchcase(n.rstrip("~"), k) for k in fold_spec) for v in seq}
@@ -674,6 +674,10 @@ def on_sheets(m, C, on, pairs, side, W, fold_spec, middle, given, done, paint, l
             if mm:
                 sure[int(v)] = min(mm, sure.get(int(v), 99.0))
     W = {v: w + np.eye(3) / sure.get(v, 5 * firm if v in shut else firm) ** 2 for v, w in W.items()}  # how deep any other shut line lies is said by the sheets it is cut into
+    for v in sheets.cut_points(on, surface.get("cuts", ())) - given:  # the metal is made first and cut afterwards: a cut lies on it wherever it is
+        if v in W:
+            S = np.eye(3) - np.outer(N[v], N[v])
+            W[v] = S @ W[v] @ S + np.outer(N[v], N[v]) / sheets.CUT_MM**2
     made = sheets.Sheets(P, quads, m["owner"], on, W, fold_spec, middle, given, surface)
     made.fixed = known
     made.along(pairs, side, C).fit()
@@ -909,7 +913,7 @@ def follow(nodes, old, C, done):
             last, q = q, np.mean([near(C[n], q)[0] for n in names], 0) if names else q
             if np.linalg.norm(q - last) < 1e-3:
                 break
-        return q - p if np.linalg.norm(q - p) < 60 else np.zeros(3)
+        return q - p  # however far. A corner left behind while its lines moved on tears a hole into the metal
 
     moved = {k: shift_at(np.asarray(p, float)) for k, p in nodes.items() if not isinstance(p, str)}
     spots = [(np.asarray(nodes[k], float), d) for k, d in moved.items()]

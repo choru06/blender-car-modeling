@@ -31,10 +31,20 @@ def bending(f, stiff=0.05):
     return K
 
 
+CUT_MM = 15.0  # how well a mere cut knows its depth
+
+
+def cut_points(on, cuts):
+    """Points on lines that only cut the finished metal, as a door gap or the rim of a grille does. No line that shapes the metal passes there"""
+    mine = {n: any(fnmatchcase(n.rstrip("~"), c) for c in cuts) for n in on}
+    shaping = {int(v) for n, seq in on.items() if not mine[n] and not n.endswith("~") for v in seq}
+    return {int(v) for n, seq in on.items() if mine[n] for v in seq} - shaping
+
+
 class Growing:
     """Which panels are one piece of metal. Not those that merely touch: those that one calm sheet explains, lines and all"""
 
-    def __init__(self, quads, owner, on, folds, P, W=None, step=(700.0, 350.0), tight=1.5, hinge=7.0):
+    def __init__(self, quads, owner, on, folds, P, W=None, step=(700.0, 350.0), tight=1.5, hinge=7.0, cut=()):
         self.P, self.step, self.tight, self.hinge = P, step, tight, hinge
         half = P[quads, 1].mean(1) > 0
         self.panels = sorted(set(owner))
@@ -60,7 +70,7 @@ class Growing:
         # how far a point may lie off for all we know: photos leave depth open, drawings do not
         self.sure = np.full(len(P), tight)
         for v, w in (W or {}).items():
-            self.sure[v] = np.clip(1 / np.sqrt(max(normal[v] @ w @ normal[v], 1e-6)), tight, 5.0)
+            self.sure[v] = np.clip(1 / np.sqrt(max(normal[v] @ w @ normal[v], 1e-6)), tight, CUT_MM if v in cut else 5.0)
         self.kept = {}
 
     def sheet(self, group):
@@ -104,7 +114,7 @@ class Growing:
         return np.degrees(np.arccos(np.clip((g * h).sum(1), -1, 1)))
 
 
-def groups(quads, owner, on, folds, P, said=None, W=None, say=None, step=(700.0, 350.0)):
+def groups(quads, owner, on, folds, P, said=None, W=None, say=None, step=(700.0, 350.0), cuts=()):
     """panel -> sheet. Panels grow together over helper lines and shut lines where one calm sheet explains both, never across a crease"""
     panels = sorted(set(owner))
     faces = defaultdict(list)
@@ -132,7 +142,7 @@ def groups(quads, owner, on, folds, P, said=None, W=None, say=None, step=(700.0,
         shared[k] |= set(e)
         for n in mine:
             names[k][n] += 1
-    grow = Growing(quads, owner, on, folds, P, W, step)
+    grow = Growing(quads, owner, on, folds, P, W, step, cut=cut_points(on, cuts))
     root = {p: p for p in panels}
     for g, pats in (said or {}).items():
         mine = [p for p in panels if any(fnmatchcase(p, k) for k in pats)]
@@ -142,6 +152,9 @@ def groups(quads, owner, on, folds, P, said=None, W=None, say=None, step=(700.0,
     hidden = {}
     for k in touch:
         ids = np.array(sorted(shared[k]), int)
+        if names[k] and all(any(fnmatchcase(n, c) for c in cuts) for n in names[k]):
+            hidden[k] = 0.0  # a cut does not turn the metal
+            continue
         hidden[k] = float(np.median(grow.turns((k[0],), (k[1],), ids)))
     parts = defaultdict(set)
     for p in panels:
@@ -209,7 +222,7 @@ class Sheets:
         told = {g: (v if isinstance(v, dict) else dict(panels=v)) for g, v in (spec.get("sheets") or {}).items()}
         long_, high = spec.get("step_mm", (700.0, 350.0))
         self.grown = {}
-        root = self.root = groups(quads, who, on, folds, P, {g: v["panels"] for g, v in told.items()}, W, self.grown, (long_, high))
+        root = self.root = groups(quads, who, on, folds, P, {g: v["panels"] for g, v in told.items()}, W, self.grown, (long_, high), tuple(spec.get("cuts", ())))
         own = {}
         for g, v in told.items():
             for p, r in root.items():
