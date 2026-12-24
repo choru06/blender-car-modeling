@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bpy
 import numpy as np
 from mathutils import Vector
+from mathutils.kdtree import KDTree
 from cut_nodes import arrange, blank, feed, graph, info, knob, link, node, output
 from late_cut import components
 from panel_audit import Panel
@@ -492,6 +493,23 @@ def review(spec, made, sizes, lamps, mm):
     return issues, report, measured
 
 
+def moved(before, after):
+    """What is different between two evaluations of the cut: number of points and faces, and the largest distance, in the order of the points and to the nearest point"""
+    out = dict(points=len(after.p) - len(before.p), faces=len(after.faces) - len(before.faces), row_by_row_mm=float("inf"))
+    if not out["points"]:
+        out["row_by_row_mm"] = float(np.abs(after.p - before.p).max())
+        if out["row_by_row_mm"] < 1e-3:
+            return out
+    far = []
+    for a, b in ((before.p, after.p), (after.p, before.p)):
+        tree = KDTree(len(a))
+        for i, x in enumerate(a):
+            tree.insert(x, i)
+        tree.balance()
+        far.append(max(tree.find(x)[2] for x in b))
+    return dict(out, nearest_mm=float(max(far)))
+
+
 def run(spec, trial=None):
     scene = bpy.context.scene
     mm = scene.unit_settings.scale_length * 1000
@@ -503,7 +521,8 @@ def run(spec, trial=None):
     made, sizes, lamps = build(spec, mm)
     issues, report, measured = review(spec, made, sizes, lamps, mm)
     after = Panel(scene.objects[spec["output"]], bpy.context.evaluated_depsgraph_get(), mm)
-    check(len(after.p) == len(before.p) and np.abs(after.p - before.p).max() < 1e-3, "The audited cut changed")
+    change = moved(before, after)
+    check(change["points"] == 0 and change["faces"] == 0 and change["row_by_row_mm"] < 1e-3, f"The audited cut changed: {change}")
     from hierarchy import Vehicle
 
     issues += Vehicle(spec.get("root", "Vehicle")).audit()["issues"]
