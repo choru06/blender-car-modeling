@@ -7,6 +7,7 @@ where two calm sheets cross. All sheets and all lines are solved together in one
 from collections import Counter, defaultdict
 from fnmatch import fnmatchcase
 import numpy as np
+from scipy.linalg import LinAlgError, cho_factor, cho_solve
 from scipy.spatial import cKDTree
 from form import Belt, Flat, Form, half_ids
 from sheen import AIDS
@@ -568,7 +569,10 @@ class Sheets:
                     b[at[b_]] += w * J[1].T @ r
             if light and turn >= (1 if first else 0):
                 self.shine(light, X, others, at, n, A, b, trust)
-            z = np.linalg.solve(A, b)
+            try:
+                z = cho_solve(cho_factor(A, check_finite=False), b, check_finite=False)
+            except LinAlgError:
+                z = np.linalg.solve(A, b)
             step = 1.0 if first and turn == 0 or not light else 0.7
             self.c = self.c + step * (z[:n] - self.c)
             for v in lines:

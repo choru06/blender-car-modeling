@@ -341,6 +341,64 @@ def network(L, nodes, use, rounds=6, tie=12.0):
     return L, {**nodes, **{q: p.tolist() for q, p in N.items()}}, gaps
 
 
+def _sweep(P, h, free, ends=None, pin=1e4, keep=0.0):
+    """The points where free is set are drawn anew as one calm sweep through the rest: least change of bend. ends: {index: place} are held"""
+    n = len(P)
+    D = np.diff(np.eye(n), 3, axis=0) / h**3
+    w = np.where(free, keep, pin)
+    Q = P.copy()
+    for i, p in (ends or {}).items():
+        w[i], Q[i] = pin * 100, p
+    K = D.T @ D * 100.0**6 + np.eye(n) * 1e-7  # lengths in 100 mm
+    A = K + np.diag(w)
+    Y = np.linalg.solve(A, w[:, None] * Q + 1e-7 * Q)
+    return Y, float(sum(((D @ Y) ** 2).sum(1)) * 100.0**6)
+
+
+def anew(X, a, b, step=8.0, cut=500.0):
+    """The stretch from a to b mm of a line without its small shape: hooks and waves shorter than cut mm go, the great sweep stays. Clicks give it its place afterwards"""
+    X = np.asarray(X, float)
+    s = edit.measure(X)
+    n = int(np.clip(s[-1] / step, 24, 500))
+    u = np.linspace(0, s[-1], n)
+    P = np.stack([np.interp(u, s, c) for c in X.T], 1)
+    free = (u > a) & (u < b)
+    Y = _sweep(P, u[1], free, keep=(2 * np.pi * 100.0 / cut) ** 6)[0]
+    for e, way in ((0, 1 - u / u[-1]), (-1, u / u[-1])):  # what ends on the middle of the car goes on doing so
+        if abs(X[e, 1]) < 1e-6:
+            Y[:, 1] -= Y[e, 1] * way**2
+    return Y
+
+
+def run_on(X, end, Y, tail, reach=320.0, step=10.0):
+    """A line that fades out goes on the way it was going. It does not turn off to meet the next line at some corner.
+    The last tail mm are drawn anew, and the end slides along Y to where the whole is calmest -> points, how far the end went (mm)"""
+    X, Y = np.asarray(X, float), np.asarray(Y, float)
+    X = X[::-1] if end == 0 else X
+    s = edit.measure(X)
+    n = int(np.clip(s[-1] / step, 24, 400))
+    u = np.linspace(0, s[-1], n)
+    P = np.stack([np.interp(u, s, c) for c in X.T], 1)
+    free = u > max(s[-1] - tail, 0.25 * s[-1])
+    t = edit.measure(Y)
+    at0 = np.interp(edit.near(Y, X[-1])[2], np.arange(len(t)), t)
+    best = None
+    for off in np.arange(-reach, reach + 1, 10.0):
+        at = at0 + off
+        if at < 20 or at > t[-1] - 20:
+            continue
+        p = np.array([np.interp(at, t, c) for c in Y.T])
+        Z, cost = _sweep(P, u[1], free, {n - 1: p})
+        L = edit.measure(Z)
+        cost += 0.02 * ((L[-1] - s[-1]) / 100) ** 2
+        if best is None or cost < best[0]:
+            best = cost, Z, off
+    if best is None:
+        return (X[::-1] if end == 0 else X), 0.0
+    Z = even(best[1], len(X))
+    return (Z[::-1] if end == 0 else Z), float(best[2])
+
+
 def calm(X, cut=280.0, step=6.0, turn=13.0, span=90.0, rounds=14):
     """A line without bumps -> points, and where a bump was: [(mm along the line, mm high)].
 

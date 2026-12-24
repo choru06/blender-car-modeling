@@ -1019,7 +1019,7 @@ def on_their_lines(nodes, panels, C):
     return out
 
 
-def build(spec, C, sag, cams=None, paint=None, parts=None, ties=()):
+def build(spec, C, sag, cams=None, paint=None, parts=None, ties=(), quick=False):
     look = spec.get("look", [])
 
     def drawing():
@@ -1074,6 +1074,12 @@ def build(spec, C, sag, cams=None, paint=None, parts=None, ties=()):
             check(tidy or not carve, "inset needs sheets (surface not false, no forms) and weave")
             if tidy:
                 tie(C, [x for x in ties if x[0] in m["names"] and x[2] in done])
+            if quick:  # only the metal between the lines, which is all that is needed to judge the lines
+                made.append(dict(m, kind=kind))
+                if k + 1 < len(groups):
+                    plan["nodes"] = follow(plan["nodes"], before, C, done)
+                    lines = drawing()
+                continue
             if tidy or k + 1 < len(groups):
                 plan["nodes"] = follow(plan["nodes"], before, C, done)
                 lines = drawing()
@@ -1083,6 +1089,8 @@ def build(spec, C, sag, cams=None, paint=None, parts=None, ties=()):
             m["control"], m["target"] = cage.push(m["topo"], m["points"], 25, {v for e in m["on_line"] for v in e})
         m["kind"] = kind
         made.append(m)
+    if quick:
+        return made, lines
     # Now that all sheets and lines stand the final nets are laid. Paint sets the steps, narrow strips take them on both sides,
     # and what is one plain panel, like glass, comes last, because it can take any
     if later and spec.get("bands"):  # the sheets have moved each line a little in its own way. A moulding gets its one width back
