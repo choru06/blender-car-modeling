@@ -16,6 +16,11 @@ scene.render.resolution_x = 700
 scene.render.resolution_y = 400
 scene.render.resolution_percentage = 100
 scene.render.film_transparent = True
+# Which layer shows what does not depend on the renderer. Workbench needs a graphics card, and Blender crashes on a machine without one
+scene.render.engine = "CYCLES"
+scene.cycles.device = "CPU"
+scene.cycles.samples = 4
+scene.cycles.use_denoising = False
 scene.render.image_settings.file_format = "PNG"
 scene.render.image_settings.color_mode = "RGBA"
 for i, layer in enumerate(scene.view_layers):
