@@ -18,7 +18,7 @@ from scipy.spatial import cKDTree
 import blueprint
 import edit
 import law
-from fit import as_world, depth_map, from_world, shoot, turn
+from fit import _lines_at, as_world, depth_map, from_world, shoot, turn
 from quality import check, flag, read, result, write
 from rules import HELP
 
@@ -42,9 +42,30 @@ class Line:
         return self.X + self.B @ self.d
 
 
-def joints(lines, near=2.0):
-    """Where lines meet: (line, row, other line, row, may slide along the other)"""
+def joints(lines, near=2.0, plan=None):
+    """Where lines meet: (line, row, other line, row, may slide along itself, may slide along the other). plan: a live file, whose corners say what crosses"""
     out = []
+    if plan:
+        at = _lines_at(plan["panels"])
+        for k, p in plan["nodes"].items():
+            some = []
+            for n in sorted(at.get(k, ())) if not isinstance(p, str) else ():
+                if n in lines:
+                    _, gap, i = edit.near(lines[n].X, np.asarray(p, float))
+                    if gap < 6:
+                        r = int(round(i))
+                        some.append((n, r, 1 < r < len(lines[n].X) - 2))
+            for (n, r, a), (o, q, b) in zip(some[:-1], some[1:]):
+                out.append((n, r, o, q, a, b))
+        # two corners a finger's breadth apart move as one, or the short side between them closes
+        P = {k: np.asarray(p, float) for k, p in plan["nodes"].items() if not isinstance(p, str)}
+        for n, on in _lines_at(plan["panels"], turned=True).items():
+            on = sorted((edit.near(lines[n].X, P[k])[2], k) for k in on if k in P) if n in lines else []
+            for (_, a), (_, b) in zip(on[:-1], on[1:]):
+                if 0.5 < np.linalg.norm(P[a] - P[b]) < 40:
+                    la, lb = ([(o, int(round(edit.near(lines[o].X, P[k])[2]))) for o in sorted(at.get(k, ())) if o in lines and o != n] for k in (a, b))
+                    if la and lb and la[0][0] != lb[0][0]:
+                        out.append((*la[0], *lb[0], False, False))
     boxes = {n: (l.X.min(0) - near, l.X.max(0) + near) for n, l in lines.items()}
     for n, l in lines.items():
         for e in (0, len(l.X) - 1):
@@ -58,7 +79,7 @@ def joints(lines, near=2.0):
                 end = at < 0.6 or at > len(k.X) - 1.6
                 if end and n > o:
                     continue
-                out.append((n, e, o, int(round(at)), not end))
+                out.append((n, e, o, int(round(at)), False, not end))
     return out
 
 
@@ -178,17 +199,19 @@ def solve(lines, cams, sizes, seen, ties, stay=(), held=(), start=None, rounds=6
         if np.abs(l.X[:, 1]).max() < 1e-6:
             i = o + np.arange(l.m) * 3 + 1
             base[i, i] += 1e4
-    for n, e, o, r, slide in ties:
+    for n, e, o, r, *slide in ties:
         A = np.zeros((3, size))
-        for k, row, s in ((n, e, 1.0), (o, r, -1.0)):
+        free = []
+        for k, row, s, along in ((n, e, 1.0, slide[0]), (o, r, -1.0, slide[1])):
             if k in where:
                 for a in range(3):
                     A[a, where[k] + np.arange(lines[k].m) * 3 + a] += s * lines[k].B[row]
-        if slide:
-            X = lines[o].X
-            t = X[min(r + 1, len(X) - 1)] - X[max(r - 1, 0)]
-            t /= np.linalg.norm(t) + 1e-9
-            A = (np.eye(3) - np.outer(t, t)) @ A
+            if along:
+                X = lines[k].X
+                free.append(X[min(row + 1, len(X) - 1)] - X[max(row - 1, 0)])
+        if free:  # lines that cross may cross elsewhere, but cross they must
+            Q = np.linalg.qr(np.array([t / (np.linalg.norm(t) + 1e-9) for t in free]).T)[0]
+            A = (np.eye(3) - Q @ Q.T) @ A
         base += A.T @ A / 0.25**2
     for v, i in eyes.items():
         s = CAM.copy()
@@ -280,6 +303,59 @@ def table(seen, lines, cams, sizes):
     return rows
 
 
+def meet(C, nodes, panels):
+    """Corners after everything has moved. A line that runs through a corner stays as it is, and the lines that end there come to it, each as a whole and
+    calmly. The other way round every corner pulls a bump into the lines that pass"""
+    at, P = _lines_at(panels), {}
+    C = {n: np.array(X, float) for n, X in C.items()}
+    long = {n: edit.measure(X)[-1] for n, X in C.items()}
+    shifts = {}
+    for k, p in nodes.items():
+        p = np.asarray(p, float)
+        mine = [(n, *edit.near(C[n], p)) for n in sorted(at.get(k, ())) if n in C]
+        if not mine:
+            P[k] = p
+            continue
+        ends = lambda n, i: 0 if edit.measure(C[n])[int(round(i))] < min(9.0, 0.08 * long[n]) else 1 if long[n] - edit.measure(C[n])[int(round(i))] < min(9.0, 0.08 * long[n]) else None
+        host = [m for m in mine if ends(m[0], m[3]) is None]
+        guest = [m for m in mine if ends(m[0], m[3]) is not None]
+        q = p
+        if host:
+            for _ in range(40):
+                q = np.mean([edit.near(C[m[0]], q)[0] for m in host], 0)
+            if len(host) == 1 and guest:  # where the guests come from, the host is met in their own direction
+                q = edit.near(C[host[0][0]], np.mean([C[m[0]][0 if ends(m[0], m[3]) == 0 else -1] for m in guest], 0))[0]
+        else:
+            q = np.mean([C[m[0]][0 if ends(m[0], m[3]) == 0 else -1] for m in guest], 0)
+        if np.abs(p[1]) < 1e-6:
+            q = q * [1, 0, 1]
+        P[k] = q
+        for m in guest:
+            shifts.setdefault(m[0], {})[ends(m[0], m[3])] = q
+    for n, some in shifts.items():
+        X, s = C[n], edit.measure(C[n]) / long[n]
+        a, b = (some[e] - X[0 if e == 0 else -1] if e in some else None for e in (0, 1))
+        both = lambda u: 3 * u**2 - 2 * u**3
+        if a is None or b is None:
+            d = a if b is None else b
+            w = 1 - both(np.clip(s / 0.7, 0, 1)) if b is None else both(np.clip((s - 0.3) / 0.7, 0, 1))
+            C[n] = X + w[:, None] * d
+        else:
+            C[n] = X + (1 - both(s))[:, None] * a + both(s)[:, None] * b
+    # what lies on a line without ending there is read off again
+    for k in P:
+        some = [n for n in at.get(k, ()) if n in C]
+        if len(some) == 1:
+            P[k] = edit.near(C[some[0]], P[k])[0]
+    return C, P
+
+
+def _from(plan, f, dst):
+    import os
+
+    return os.path.relpath((Path(plan).resolve().parent / f).resolve(), Path(dst).resolve()).replace(os.sep, "/")
+
+
 def summary(rows):
     if not rows:
         return dict(places=0)
@@ -298,7 +374,7 @@ def per_line(rows):
 def run(src, dst):
     src, dst = Path(src), Path(dst)
     spec, base = read(src), Path(src).parent
-    ok = {"lines", "cameras", "images", "body", "hold_out", "stay", "gaps", "folds", "reach_px"}
+    ok = {"lines", "cameras", "images", "body", "hold_out", "stay", "gaps", "folds", "reach_px", "plan"}
     check(set(spec) <= ok, "adjust knows " + ", ".join(sorted(ok)))
     L = {n: np.array(X, float) for n, X in read((base / spec["lines"]).resolve(strict=True)).items()}
     lines = {n: Line(n, X) for n, X in L.items() if len(X) > 3}
@@ -322,12 +398,18 @@ def run(src, dst):
         with np.load((base / spec["body"]).resolve(strict=True) / "skin.npz") as z:
             T = z["points"][z["tri"]]
     held, gaps, stay = list(spec.get("hold_out") or ()), spec.get("gaps") or (), spec.get("stay") or ()
-    ties, first = joints(lines), {v: c.copy() for v, c in cams.items()}
+    plan = read((base / spec["plan"]).resolve(strict=True)) if spec.get("plan") else None
+    ties, first = joints(lines, plan=plan), {v: c.copy() for v, c in cams.items()}
     hide = {v: (*depth_map(T, c, sizes[v], 0.5), far_off(c)) for v, c in cams.items()} if T is not None else {}
     measure = lambda reach: looks(lines, cams, sizes, grey, hide, reach, gaps)
     # both times with the same rules: the nearest clear edge that belongs to no other line
     before = table(measure(7.0), lines, cams, sizes)
-    log = []
+    log, bumps = [], {}
+    for n, l in lines.items():  # what sticks out of a line and comes back is no shape of a car
+        if not n.startswith(HELP) and not any(fnmatchcase(n, k) for k in stay):
+            l.X, found = law.calm(l.X)
+            if found:
+                bumps[n] = found
     for reach in spec.get("reach_px") or (6.0, 5.0, 4.0, 4.0, 3.0):
         seen = measure(reach)
         for r in seen:
@@ -341,6 +423,18 @@ def run(src, dst):
     after = table(measure(7.0), lines, cams, sizes)
     dst.mkdir(parents=True, exist_ok=True)
     C = {n: (lines[n].now() if n in lines else X) for n, X in L.items()}
+    if plan:  # the corners go along, and every line runs exactly through its own
+        import live
+
+        live_nodes = live.follow(plan["nodes"], {n: L[n] for n in lines}, {n: C[n].copy() for n in lines}, set(lines))
+        P = {k: np.asarray(p, float) for k, p in live_nodes.items() if not isinstance(p, str)}
+        S, P = meet({n: X for n, X in C.items() if n in lines}, P, plan["panels"])
+        C.update(S)
+        plan = dict(plan, lines="lines.json", cameras="request.json", nodes={**live_nodes, **{k: np.round(p, 3).tolist() for k, p in P.items()}})
+        for k in ("details",):  # files beside the old plan are found from here too
+            if plan.get(k):
+                plan[k] = [_from(base / spec["plan"], f, dst) for f in plan[k]]
+        write(dst / "live.json", plan)
     write(dst / "lines.json", {n: X.round(3).tolist() for n, X in C.items()})
     out_cams = {**world, **{v: as_world(c, sizes[v]) for v, c in cams.items()}}
     import os
@@ -363,8 +457,8 @@ def run(src, dst):
         some = sum(r["photo"] == v and r["alone"] > 0.35 for r in before)
         if n > 0.15 * max(some, 8):
             flag(issues, "PHOTO_LOST", v, "Lines that lay on their edges in this photo no longer do. Its camera has slipped. Do not use the result.", "FAIL", lost=n, of=some)
-    brief = dict(before=summary(split(before, False)), after=summary(split(after, False)), held_out=dict(before=summary(split(before, True)), after=summary(split(after, True))) if held else None, lost=len(lost), moved_most=dict(sorted(moved.items(), key=lambda x: -x[1])[:8]), look_again=[i["where"] for i in issues][:12], no_photo_shows=unseen[:20], next="look at the lines on the photos, then build")
-    out = dict(status=result(issues), scope="Lines and cameras that agree with all photos at once. A line on the wrong edge stays wrong: look at it", brief=brief, rounds=log, lines=rows, before=per_line(before), moved_mm=moved, issues=issues)
+    brief = dict(before=summary(split(before, False)), after=summary(split(after, False)), held_out=dict(before=summary(split(before, True)), after=summary(split(after, True))) if held else None, bumps_removed={n: max(b[1] for b in some) for n, some in sorted(bumps.items(), key=lambda x: -max(b[1] for b in x[1]))[:12]}, lost=len(lost), moved_most=dict(sorted(moved.items(), key=lambda x: -x[1])[:8]), look_again=[i["where"] for i in issues][:12], no_photo_shows=unseen[:20], next="look at the lines on the photos, then build")
+    out = dict(status=result(issues), scope="Lines and cameras that agree with all photos at once. A line on the wrong edge stays wrong: look at it", brief=brief, rounds=log, lines=rows, before=per_line(before), moved_mm=moved, bumps=bumps, issues=issues)
     write(dst / "report.json", out)
     return out
 

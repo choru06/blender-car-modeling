@@ -737,6 +737,27 @@ def on_sheets(m, C, on, pairs, side, W, fold_spec, middle, given, done, paint, l
     return V, fairing.skin(V, quads, folds), dict(lines_mm=went)
 
 
+def faces_say(drawn, C, m, names, least=2.0):
+    """Which lines the metal could not take as they were drawn: how far they had to give way, whether out of the car or into it, and where most.
+    A photo hardly shows depth. The metal does: where a line has the wrong depth it dents, and the calm sheet says where the line should have been"""
+    tree, N = cKDTree(m["target"]), net.normals(m["target"], m["quads"])
+    out = []
+    for n in names:
+        if n not in drawn or n not in C or len(C[n]) < 4:
+            continue
+        X, Y = drawn[n], C[n]
+        s = edit.measure(X)
+        P = np.stack([np.interp(np.linspace(0, s[-1], 40), s, c) for c in X.T], 1)
+        d = np.array([near(Y, p)[0] for p in P]) - P
+        d[[0, -1]] = 0  # ends may be longer or shorter
+        way = N[tree.query(P)[1]]
+        deep = (d * way).sum(1)
+        i = int(np.abs(deep).argmax())
+        if abs(deep[i]) > least:
+            out.append(dict(line=n, mm=round(float(deep[i]), 1), way="out" if deep[i] > 0 else "in", usual_mm=round(float(np.median(deep)), 1), across_mm=round(float(np.percentile(np.linalg.norm(d - deep[:, None] * way, axis=1), 90)), 1), at_mm=P[i].round().astype(int).tolist()))
+    return sorted(out, key=lambda r: -abs(r["mm"]))
+
+
 def mean_of(rows):
     return round(float(np.mean([r["error"] for r in rows.values()])), 3) if rows else None
 
@@ -1696,6 +1717,8 @@ def run(src, dst, background, spec=None):
     missing = missing_work(spec, m, lines_now, gaps, part, deep, open_ends, issues)
     half = len(m["quads"]) // 2
     write(dst / "panels.json", [str(o) for o in m["owner"]])
+    write(dst / "lines.json", {n: C[n].round(3).tolist() for n in C})  # as they lie on the finished metal. Feed them to adjust and the photos have their say again
+    told_by_faces = faces_say(before, C, m, {n for n in shown if not n.startswith(("F_", "C_"))})
     write(dst / "nodes.json", spec["nodes"])
     with np.load(dst / "skin.npz") as z:
         on = {n: np.asarray(r["points_mm"], float) for n, r in read(dst / "details.json").items()}
@@ -1704,7 +1727,7 @@ def run(src, dst, background, spec=None):
     data = dict(status=result(issues), scope="Body bound to its lines. Change it with edits and run again, never by moving polygons.", issues=issues, edits=changes, sheets=m.get("forms"), lines_against_sheets=dict(sorted((m.get("strain") or {}).items(), key=lambda x: -x[1]["across_mm"])), ready_for_panel_trial=False,
                 how_made=dict(laid_out="panel plan and folds", computed="points on lines, rows between them, calm sheet between the lines, subdivision", hand_moved_polygons=0), rules=state["told"], character_lines=m["edges_made"], paint=m.get("paint"), parts=m["parts"],
                 line_depth_mm=dict(sorted(m.get("depth_open", {}).items(), key=lambda x: -x[1])),
-                gap_widths=widths, net=m.get("net"), metal=metal, still_only_drawn=sorted(details), closed_details=closed, missing=missing,
+                gap_widths=widths, net=m.get("net"), metal=metal, faces_say=told_by_faces, still_only_drawn=sorted(details), closed_details=closed, missing=missing,
                 brief=dict(finished=not missing, missing=missing, lines=sum(not n.startswith(("F_", "C_")) for n in shown), details=len(details), loose_ends=len(open_ends), snapped_details=snapped, quads_per_half=half, parts=len(m["parts"]), welded_ends=welded, skin_to_line_mm=skin["median_mm"], worst_line_mm=skin["max_mm"], waves_deg=metal and metal["waves_deg"], waves_most=[f"{r['panel']} {r['hot_deg']} deg" for r in metal["worst"][:4]] if metal else [], look_at="views.jpg", metal="stripes.jpg", body="Live.blend",
                            next="Write edits for what is wrong and run live again"))  # fmt: skip
     write(dst / "report.json", data)

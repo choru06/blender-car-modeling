@@ -339,3 +339,63 @@ def network(L, nodes, use, rounds=6, tie=12.0):
         t = np.linspace(0, 1, len(X))[:, None]
         L[n] = X + ends[0] * (1 - t) + ends[1] * t
     return L, {**nodes, **{q: p.tolist() for q, p in N.items()}}, gaps
+
+
+def calm(X, cut=280.0, step=6.0, turn=13.0, span=90.0, rounds=14):
+    """A line without bumps -> points, and where a bump was: [(mm along the line, mm high)].
+
+    A bump leaves the line and comes back: the line runs on behind it as it ran before. A corner does not: behind it the line runs another way. So corners stay,
+    with their own rounding, and everything between them is one calm sweep that lets a bump have no say. The ends stay where they are"""
+    X = np.asarray(X, float)
+    s = edit.measure(X)
+    if len(X) < 8 or s[-1] < 3 * span / 2:
+        return X.copy(), []
+    n = int(np.clip(s[-1] / step, 24, 600))
+    u = np.linspace(0, s[-1], n)
+    P = np.stack([np.interp(u, s, c) for c in X.T], 1)
+    h = u[1]
+    # how much the way changes for good within a hand's breadth
+    k = max(2, int(span / 2 / h))
+    soft = P.copy()
+    for _ in range(4):
+        soft[1:-1] = (soft[:-2] + 2 * soft[1:-1] + soft[2:]) / 4
+    way = np.gradient(soft, axis=0)
+    way /= np.linalg.norm(way, axis=1)[:, None] + 1e-9
+    lo, hi = np.clip(np.arange(n) - k, 0, n - 1), np.clip(np.arange(n) + k, 0, n - 1)
+    bend = lambda a, b: np.degrees(np.arccos(np.clip((way[a] * way[b]).sum(1), -1, 1)))
+    small = np.r_[0, np.cumsum(np.degrees(np.arccos(np.clip((way[1:] * way[:-1]).sum(1), -1, 1))))]
+    far_lo, far_hi = np.clip(np.arange(n) - 2 * k, 0, n - 1), np.clip(np.arange(n) + 2 * k, 0, n - 1)
+    net, full, wide = bend(lo, hi), small[hi] - small[lo] + 1e-9, bend(far_lo, far_hi)
+    corner = (net > turn) & (net > 0.7 * full) & (wide > 0.75 * net)
+    c = np.flatnonzero(corner)
+    if len(c):
+        around = np.zeros(n, bool)
+        for i in c:
+            around[max(0, i - k) : i + k + 1] = True
+        corner = around
+    D = np.diff(np.eye(n), 3, axis=0) / h**3
+    free = np.array([corner[i : i + 4].any() for i in range(n - 3)])
+    lam = np.where(free, 0.0, (cut / (2 * np.pi)) ** 6) + 1e3
+    K = D.T @ (D * lam[:, None])
+    w = np.ones(n)
+    pin = np.zeros(n)
+    pin[[0, -1]] = 200.0
+    for _ in range(rounds):
+        W = np.where(corner, 1.0, w)
+        Y = np.linalg.solve(np.diag(W + pin) + K, (W + pin)[:, None] * P)
+        r = np.linalg.norm(P - Y, axis=1)
+        m = max(1.4826 * float(np.median(r[~corner])) if (~corner).any() else 0.0, 0.12)
+        w = 1 / (1 + (r / (2.5 * m)) ** 2) ** 2
+    Y += np.outer(1 - u / u[-1], P[0] - Y[0]) + np.outer(u / u[-1], P[-1] - Y[-1])
+    r = np.where(corner, 0, np.linalg.norm(P - Y, axis=1))
+    bumps, i = [], 0
+    while i < n:
+        if r[i] > 0.8:
+            j = i
+            while j < n and r[j] > 0.4:
+                j += 1
+            top = i + int(r[i:j].argmax())
+            bumps.append((round(float(u[top])), round(float(r[top]), 1)))
+            i = j
+        i += 1
+    return np.stack([np.interp(s, u, c) for c in Y.T], 1), bumps
