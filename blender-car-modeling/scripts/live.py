@@ -14,7 +14,9 @@ import direct
 import edit
 import fairing
 import form
+import frames
 import law
+import rules
 import sheen
 import sheets
 import shell_net as net
@@ -23,7 +25,7 @@ import weave
 from edit import near
 from quality import check, flag, read, result, write
 
-FIELDS = {"weave", "bands", "forms", "surface", "lines", "layout", "names", "drop", "nodes", "panels", "folds", "look", "rows", "sag_mm", "longest_mm", "weld_mm", "level", "object", "edits", "fades", "details", "cameras", "fair", "gaps", "even_mm", "paint", "joint_mm", "strips", "inset", "sweeps", "calm", "loose", "trust", "hold", "one_side"}
+FIELDS = {"weave", "bands", "frames", "rules", "forms", "surface", "lines", "layout", "names", "drop", "nodes", "panels", "folds", "look", "rows", "sag_mm", "longest_mm", "weld_mm", "level", "object", "edits", "fades", "details", "cameras", "fair", "gaps", "even_mm", "paint", "joint_mm", "strips", "inset", "sweeps", "calm", "loose", "trust", "hold", "one_side"}
 
 
 def close_ends(C, tol):
@@ -653,12 +655,12 @@ def stand(m, C, on, by, pairs, side, W, forms, fold_spec, middle, given, done, p
 def on_sheets(m, C, on, pairs, side, W, fold_spec, middle, given, done, paint, look, along, folds, surface, gaps=()):
     """Primary sheets that cross in the drawn edges. See sheets.py"""
     P, quads = m["points"], m["quads"]
-    ok = {"stiff", "steady", "step_mm", "sheets", "light", "depth_mm", "laid", "photo_mm", "finer", "firm_when_fine", "firm_small", "camera_mm", "sure", "fixed", "fixed_mm"}
+    ok = {"stiff", "steady", "step_mm", "sheets", "light", "depth_mm", "laid", "photo_mm", "finer", "firm_when_fine", "firm_small", "camera_mm", "sure", "fixed", "fixed_mm", "calm"}
     check(set(surface) <= ok, "surface holds " + ", ".join(sorted(ok)))
     firm = float(surface.get("depth_mm", 7.0))
     shut = {int(v) for n, seq in on.items() if any(fnmatchcase(n.rstrip("~"), k) for k in gaps) for v in seq} - {int(v) for n, seq in on.items() if any(fnmatchcase(n.rstrip("~"), k) for k in fold_spec) for v in seq}
     loose = float(surface.get("camera_mm", 1.5))  # found cameras are a pixel or two off each other, and all of that lands in the depth
-    held = {n for n in C if any(fnmatchcase(n, k) for k in surface.get("fixed", ()))} - set(done)  # their place in space is known, so every sheet has to come to them
+    held = {n for n in C if not n.startswith(("F_", "C_")) and any(fnmatchcase(n, k) for k in surface.get("fixed", ()))} - set(done)  # their place in space is known, so every sheet has to come to them
     known = {int(v) for n, seq in on.items() if n.rstrip("~") in held for v in seq}
     given = set(given) | known
     slack = dict.fromkeys(held, float(surface.get("fixed_mm", 2.5)))
@@ -675,7 +677,7 @@ def on_sheets(m, C, on, pairs, side, W, fold_spec, middle, given, done, paint, l
     made = sheets.Sheets(P, quads, m["owner"], on, W, fold_spec, middle, given, surface)
     made.fixed = known
     made.along(pairs, side, C).fit()
-    for _ in range(int(surface.get("finer", 4))):
+    for _ in range(int(surface.get("finer", 7))):
         if not made.finer():
             break
         made.fit()
@@ -686,7 +688,6 @@ def on_sheets(m, C, on, pairs, side, W, fold_spec, middle, given, done, paint, l
     def finish():
         for n in C0:
             C[n] = C0[n].copy()
-        made.reach_lines()
         Q, went = direct.set_on_sheets(P, quads, made, pairs, side, C, done, middle, slack)
         turned = direct.Turned(Q, quads, pairs, side, fold_spec, made, middle)
         Q = turned.corners(Q)
@@ -1111,8 +1112,13 @@ def hooks(X, N, share=0.18, least=250.0, limit=6.0):
     s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(X, axis=0), axis=1))]
     if s[-1] < least or len(X) < 8:
         return []
+    # a line that one calm rule describes from end to end has no hook, however much it curves round a corner of the car
+    B = law.bezier(s / s[-1], 5)
+    calm = np.linalg.norm(X - B @ np.linalg.lstsq(B, X, rcond=None)[0], axis=1)
     out = []
     for e, S in ((0, s), (-1, s[-1] - s)):
+        if calm[S <= min(share * s[-1], 160.0)].max() < 0.25 * limit:
+            continue
         reach = min(share * s[-1], 160.0)
         near_, far = S <= reach, (S > reach) & (S <= 4 * reach)
         if far.sum() < 4:
@@ -1270,11 +1276,23 @@ def prepare(spec, base):
     small |= {o["name"] for o in ops if o.get("op") == "offset" and o.get("line") in small and o.get("name")}
     changes = edit.apply(both, ops, spec["nodes"])
     C, details = ({n: X for n, X in both.items() if (n in small) == k} for k in (False, True))
+    told = dict(widths=[], run_on=[])
+    if spec.get("rules", True):  # what is nearly equal is made equal, see rules.py
+        told["run_on"] = rules.run_on(C)
+        own = spec["rules"] if isinstance(spec.get("rules"), dict) else {}
+        check(not set(own) - {"leave"}, 'rules: false, or {"leave": [lines whose width is meant to change]}')
+        sheet = spec.get("surface") if isinstance(spec.get("surface"), dict) else {}
+        more, told["widths"] = rules.widths(C, spec["panels"], spec.get("look") or [], set(spec.get("bands") or ()), sheet.get("fixed", ()), own.get("leave", ()))
+        spec["bands"] = {**more, **(spec.get("bands") or {})}
     if spec.get("bands"):
         old = {n: X.copy() for n, X in C.items()}
         banded(C, spec["bands"])
         carry(C, old, set(spec["bands"]))
         spec["nodes"] = on_their_lines(spec["nodes"], spec["panels"], C)
+    if spec.get("frames"):
+        spec["panels"] = dict(spec["panels"])
+        table = cage.Lines({n: dict(points_mm=X.tolist(), cyclic=False) for n, X in C.items()}, {})
+        frames.framed(spec, C, lambda k: cage.locate(spec["nodes"][k], table, {}) if isinstance(spec["nodes"].get(k), str) else np.asarray(spec["nodes"][k], float))
     cams = read((base / spec["cameras"]).resolve(strict=True))["cameras"] if spec.get("cameras") else None
     if cams:
         shifts(changes, before, both, cams)
@@ -1295,7 +1313,7 @@ def prepare(spec, base):
             hit = min(((near(Y, X[e]), k) for k, Y in C.items() if k != n), key=lambda h: (h[0][1] > 1.0, h[1].startswith(("F_", "C_")), h[0][1]), default=((None, 9, 0), ""))  # a drawn line never follows a helper line if another drawn one meets it there
             if hit[0][1] < 1.0:
                 ties.append((n, e, hit[1], edit.share(C[hit[1]], hit[0][2])))
-    return dict(spec=spec, C=C, details=details, sides=sides, free=free, before=before, changes=changes, cams=cams, sweeps=sweeps, ties=ties, welded=welded, tol=tol,
+    return dict(spec=spec, C=C, details=details, sides=sides, free=free, before=before, changes=changes, cams=cams, sweeps=sweeps, ties=ties, welded=welded, tol=tol, told=told,
                 paint=paint_views(spec, base, cams, details) if spec.get("paint") else None)  # fmt: skip
 
 
@@ -1557,6 +1575,9 @@ def run(src, dst, background, spec=None):
     for n in sorted(set(C) - set(used)):
         if not any(n in parts for parts in lines.parts.values()):
             flag(issues, "LINE_NOT_USED", n, "This line shapes nothing yet. Give it a panel edge.", "REVIEW")
+    for r in state["told"]["widths"]:
+        if r["kind"] != "free" and not r["kept"] and r["material"] != "paint":
+            flag(issues, "WIDTH_VARIES", r["line"], f"This trim beside {r['beside']} was drawn {r['moves_mm']} mm off one even width. Trim has one width on nearly every car. Look at both lines in a photo, or name it in rules.leave with what the photo shows.", "REVIEW", mm=r["mm"], moves_mm=r["moves_mm"])
     for f in m["faults"]:
         flag(issues, "PANEL_CORNER", f[0], f[3], "REVIEW", xyz_mm=np.round(f[1], 1).tolist(), angle_deg=round(float(f[2])))
     fades = spec.get("fades", {})
@@ -1638,6 +1659,9 @@ def run(src, dst, background, spec=None):
     lines_now = [r for r in m["edges_made"] if "kind" in r and r["kind"] != "shut line"]
     for r in lines_now:
         if r["turn_deg"] < 4:
+            asked = next((v["turn_deg"] for k, v in (spec.get("folds") or {}).items() if isinstance(v, dict) and v.get("turn_deg") is not None and fnmatchcase(r["line"], k)), None)
+            if asked is not None and np.abs(asked).max() < 7:  # so little was wished for
+                continue
             flag(issues, "LINE_IS_FLAT", r["line"], "The sheet does not turn here, so no bevel can show an edge. Give the line its true depth, let paint find it, or take it out of folds.", "REVIEW", turn_deg=r["turn_deg"])
         elif r["kind"] == "none":
             flag(issues, "LINE_WITHOUT_EDGE", r["line"], "This line has no bevel of its own.", "REVIEW")
@@ -1650,7 +1674,7 @@ def run(src, dst, background, spec=None):
         on = {n: np.asarray(r["points_mm"], float) for n, r in read(dst / "details.json").items()}
         sight.sheet({k: z[k] for k in z.files}, {n: C[n] for n in shown}, on, dst / "views.jpg", sides, open_ends, free)
     data = dict(status=result(issues), scope="Body bound to its lines. Change it with edits and run again, never by moving polygons.", issues=issues, edits=changes, sheets=m.get("forms"), lines_against_sheets=dict(sorted((m.get("strain") or {}).items(), key=lambda x: -x[1]["across_mm"])), ready_for_panel_trial=False,
-                how_made=dict(laid_out="panel plan and folds", computed="points on lines, rows between them, calm sheet between the lines, subdivision", hand_moved_polygons=0), character_lines=m["edges_made"], paint=m.get("paint"), parts=m["parts"],
+                how_made=dict(laid_out="panel plan and folds", computed="points on lines, rows between them, calm sheet between the lines, subdivision", hand_moved_polygons=0), rules=state["told"], character_lines=m["edges_made"], paint=m.get("paint"), parts=m["parts"],
                 line_depth_mm=dict(sorted(m.get("depth_open", {}).items(), key=lambda x: -x[1])),
                 gap_widths=widths, net=m.get("net"), still_only_drawn=sorted(details), closed_details=closed, missing=missing,
                 brief=dict(finished=not missing, missing=missing, lines=sum(not n.startswith(("F_", "C_")) for n in shown), details=len(details), loose_ends=len(open_ends), snapped_details=snapped, quads_per_half=half, parts=len(m["parts"]), welded_ends=welded, skin_to_line_mm=skin["median_mm"], worst_line_mm=skin["max_mm"], look_at="views.jpg", body="Live.blend",

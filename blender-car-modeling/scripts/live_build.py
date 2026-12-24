@@ -674,6 +674,7 @@ def widths(ob, lines, names, mm=1000.0):
     dg.update()
     whole = BVHTree.FromObject(ob, dg)
     ob.modifiers["Parting lines"].show_viewport = True
+    ends = {n: [np.asarray(lines[n][e], float) for e in (0, -1)] for n in lines}
     for n in names:
         if n not in lines:
             continue
@@ -700,6 +701,10 @@ def widths(ob, lines, names, mm=1000.0):
             a, c = (tree.ray_cast(o, Vector(b * e), 0.02) for e in (1, -1))
             if a[0] is not None and c[0] is not None:
                 got.append((u, (a[3] + c[3]) * mm, a[3] * mm, c[3] * mm))
+        # Where another shut line runs in, the lip rolls into that one: an opening, no tooth
+        fine = np.stack([np.interp(np.linspace(0, s[-1], max(50, int(s[-1] / 3))), s, c) for c in P.T], 1)
+        doors = [float(np.linspace(0, s[-1], len(fine))[k]) for m, two in ends.items() if m != n and not m.startswith("C_") for q in two for q in (q, q * [1, -1, 1]) for k in [int(np.linalg.norm(fine - q, axis=1).argmin())] if np.linalg.norm(fine[k] - q) < 6]
+        got = [g for g in got if all(abs(g[0] - u) > 22 for u in doors)]
         if len(got) >= 8:
             w = np.array([g[1] for g in got])
             mid = float(np.median(w))

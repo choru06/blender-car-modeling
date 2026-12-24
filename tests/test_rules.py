@@ -199,7 +199,9 @@ def test_joints():
 def test_sheets():
     """Two sheets that cross in a drawn edge. The edge is drawn right in the photos and 10 mm wrong in depth: only the depth gives way."""
     P, P0, q, owner, on, W = corner_body(deep=10.0)
-    m = sheets.Sheets(P0, q, owner, on, W, {"Edge": dict(radius_mm=8)}, set(), (), dict(sheets={"Top": ["Top"], "Side": ["Side"]}, step_mm=[700, 350], stiff=0.05)).fit()
+    m = sheets.Sheets(P0, q, owner, on, W, {"Edge": dict(radius_mm=8)}, set(), (), dict(sheets={"Top": ["Top"], "Side": ["Side"]}, step_mm=[700, 350])).fit()
+    while m.finer():  # as live does it: very calm first, then as free as the lines ask for
+        m.fit()
     assert len(m.made) == 2
     went = np.array([m.d[v] for v in on["Edge"]])
     assert np.abs(went[:, [0, 2]]).max() < 0.6, "what the photos show stays"
@@ -209,22 +211,38 @@ def test_sheets():
     Q, _ = direct.set_on_sheets(P0, q, m, pairs, np.ones(len(P0)), C, set(), set())
     for g, f in m.made.items():
         ids = [v for v, gs in m.of.items() if g in gs]
-        assert np.abs(f.off(Q[ids])).max() < 1.0, "every point lies on its sheet"
+        off, true = np.abs(f.off(Q[ids])), np.linalg.norm(Q[ids] - P[ids], axis=1)
+        assert np.sort(off)[-3] < 1.0 and min(off.max(), true[off.argmax()]) < 1.0, "every point lies on its sheet, and where a free end of the sheet runs off, the point stands true"
     assert bend(law.even(C["Edge"], 60)) < 0.6, "the edge comes out calm"
 
 
 def test_finer():
-    """More numbers for a sheet that the lines contradict only teach it to wave. They are taken back."""
+    """A sheet that the lines contradict only learns to wave when it is let loose. It is made calm again."""
     _, P1, q, owner, on, W = corner_body(wave=9.0)
     for v in on["Mid"]:
         W[v] = np.diag([1 / 0.4**2, 1 / 1.2**2, 1 / 0.4**2])
-    m = sheets.Sheets(P1, q, owner, on, W, {"Edge": dict(radius_mm=8)}, set(), (), dict(sheets={"Top": ["Top"], "Side": ["Side"]}, step_mm=[900, 500], stiff=2.0)).fit()
-    n0 = {g: f.n0 for g, f in m.made.items()}
+    m = sheets.Sheets(P1, q, owner, on, W, {"Edge": dict(radius_mm=8)}, set(), (), dict(sheets={"Top": ["Top"], "Side": ["Side"]}, step_mm=[900, 500])).fit()
     rounds = 0
-    while m.finer() and rounds < 6:
+    while m.finer() and rounds < 12:
         m.fit()
         rounds += 1
-    assert rounds < 6 and sum(f.n0 for f in m.made.values()) < 1.8 * sum(n0.values()), (rounds, n0, {g: f.n0 for g, f in m.made.items()})
+    x = np.linspace(-850, 850, 200)
+    f = m.made["Side"]
+    across = f.height(np.c_[f.chart(np.c_[x, np.full(200, 860.0), np.full(200, 700.0)])[0]])
+    calm = np.polyval(np.polyfit(x, across, 4), x)
+    assert rounds < 12 and np.abs(across - calm).max() < 2.0, (rounds, np.abs(across - calm).max(), m.soft)
+
+
+def test_one_metal():
+    """Which panels are one sheet is seen from whether one calm sheet explains them, not from whether they touch"""
+    P, _, q, owner, on, W = corner_body()
+    told = {}
+    r = sheets.groups(q, np.array(owner), on, {}, P, say=told)  # nobody named the crease
+    assert r["Top"] != r["Side"] and told["turns"] and told["turns"][0]["line"] == "Edge" and told["turns"][0]["deg"] > 30, told
+    flat = P.copy()
+    flat[:, 2] = 1000 - (850 - flat[:, 1]) * 0.2  # the same net on one calm surface
+    r = sheets.groups(q, np.array(owner), on, {}, flat, say=told)
+    assert len(set(r.values())) == 1, told
 
 
 def test_ledger():

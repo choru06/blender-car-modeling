@@ -35,6 +35,17 @@ def four(t, x):
     return N, i - 3
 
 
+def grams(t):
+    """How the numbers of one direction work together: integrals of the products of value, slope, bend and change of bend. Lengths in 100 mm, any knots"""
+    a = np.unique(t)
+    g, w = np.polynomial.legendre.leggauss(4)
+    x = ((a[:-1] + a[1:])[:, None] / 2 + np.diff(a)[:, None] / 2 * g).ravel()
+    w = (np.diff(a)[:, None] / 2 * w).ravel() / 100
+    B = BSpline(t, np.eye(len(t) - 4), 3)
+    D = [B(x)] + [B.derivative(k)(x) * 100.0**k for k in (1, 2, 3)]
+    return [(d * w[:, None]).T @ d for d in D]
+
+
 def basis(t, x):
     N, i = four(t, np.asarray(x, float))
     out = np.zeros((len(N), len(t) - 4))
@@ -45,7 +56,7 @@ def basis(t, x):
 class Flat:
     """Heights over a plane: top looks down, side looks across, flat looks square on to the part itself"""
 
-    def __init__(self, axes=None, P=None):
+    def __init__(self, axes=None, P=None, way=None):
         if P is None:
             self.R, self.at = np.eye(3)[list(axes)], np.zeros(3)
         else:
@@ -57,6 +68,9 @@ class Flat:
             n = np.linalg.svd(Q, full_matrices=False)[2]
             n = np.linalg.svd(Q[:, [0, 2]], full_matrices=False)[2][1] if across else n[2]
             n = np.array([n[0], 0, n[1]]) if across else n
+            if way is not None:  # which way the metal faces on the whole. A long thin strip does not tell that by its points
+                n = np.asarray(way, float) * ([1, 0, 1] if across else 1)
+                n = n / np.linalg.norm(n)
             v = np.array([0, 1.0, 0]) if across else np.cross(n, [1.0, 0, 0]) if abs(n[0]) < 0.8 else np.cross(n, [0, 0, 1.0])
             v /= np.linalg.norm(v)
             self.R = np.array([np.cross(v, n), v, n])
@@ -164,6 +178,13 @@ class Form:
         if turning is not None:  # where the sheet runs round a corner of the car it needs its numbers closer together than along the flank
             self.t[0] = knots_where(lo[0], hi[0], step[0], *turning)
         self.n0 = (len(self.t[0]) - 4) * (len(self.t[1]) - 4)
+
+    def energy(self, soft=0.02):
+        """What a designer calls fair: a surface may be round, but its roundness may not change quickly (minimum variation, third derivatives in every
+        direction). A little of plain bending is added, so that a corner no line holds stays quiet"""
+        U, V = grams(self.t[0]), grams(self.t[1])
+        third = np.kron(U[3], V[0]) + 3 * np.kron(U[2], V[1]) + 3 * np.kron(U[1], V[2]) + np.kron(U[0], V[3])
+        return third + soft * (np.kron(U[2], V[0]) + 2 * np.kron(U[1], V[1]) + np.kron(U[0], V[2]))
 
     def tile(self, uv):
         A, B = basis(self.t[0], uv[:, 0]), basis(self.t[1], uv[:, 1])

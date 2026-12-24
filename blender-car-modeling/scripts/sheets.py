@@ -18,10 +18,95 @@ def helper(n):
     return n.startswith(("F_", "C_"))
 
 
-def groups(quads, owner, on, folds, P, said=None):
-    """panel -> sheet. Panels grow together over helper lines and shut lines, never so that both sides of a crease end up in one sheet"""
+def bending(f, stiff=0.05):
+    """How much a sheet minds being bent: third differences. It may be round, but its roundness may not change quickly"""
+    K = np.eye(f.n0) * 1e-6
+    a, b = len(f.t[0]) - 4, len(f.t[1]) - 4
+    for ax, (m, other) in enumerate(((a, b), (b, a))):
+        for k, w in ((3, 1.0), (2, 0.02)):
+            if m > k:
+                D = np.diff(np.eye(m), k, axis=0)
+                D = np.kron(D, np.eye(other)) if ax == 0 else np.kron(np.eye(other), D)
+                K += D.T @ D * w * stiff / 2.0**2
+    return K
+
+
+class Growing:
+    """Which panels are one piece of metal. Not those that merely touch: those that one calm sheet explains, lines and all"""
+
+    def __init__(self, quads, owner, on, folds, P, W=None, step=(700.0, 350.0), tight=1.5, hinge=7.0):
+        self.P, self.step, self.tight, self.hinge = P, step, tight, hinge
+        half = P[quads, 1].mean(1) > 0
+        self.panels = sorted(set(owner))
+        N = np.cross(P[quads[:, 2]] - P[quads[:, 0]], P[quads[:, 3]] - P[quads[:, 1]]) / 2
+        lined = {int(v) for n, seq in on.items() if not n.endswith("~") for v in seq}
+        # The rim of a panel is known, its inside is only a guess of the scaffold
+        rim = Counter(tuple(sorted((int(q[i]), int(q[(i + 1) % 4])))) for q in quads for i in range(4))
+        rim = {v for e, k in rim.items() if k == 1 for v in e}
+        self.way, self.faces, self.at = {}, {}, {}
+        for p in self.panels:
+            mine = quads[(owner == p) & half]
+            if not len(mine):
+                mine = quads[owner == p]
+            n = N[(owner == p) & half] if ((owner == p) & half).any() else N[owner == p]
+            self.faces[p], self.way[p] = n, n.sum(0)
+            ids = np.unique(mine)
+            line = [v for v in ids if int(v) in lined or int(v) in rim]
+            self.at[p] = np.array(line if len(line) > 5 else ids, int)
+        normal = np.zeros_like(P)
+        for i in range(4):
+            np.add.at(normal, quads[:, i], N)
+        normal /= np.linalg.norm(normal, axis=1)[:, None] + 1e-12
+        # how far a point may lie off for all we know: photos leave depth open, drawings do not
+        self.sure = np.full(len(P), tight)
+        for v, w in (W or {}).items():
+            self.sure[v] = np.clip(1 / np.sqrt(max(normal[v] @ w @ normal[v], 1e-6)), tight, 5.0)
+        self.kept = {}
+
+    def sheet(self, group):
+        """The calmest sheet through the lines of these panels -> sheet, misses in units of what is allowed, or None where they turn round a corner"""
+        k = tuple(sorted(group))
+        if k in self.kept:
+            return self.kept[k]
+        n = np.vstack([self.faces[p] for p in k])
+        way = n.sum(0)
+        way = way / (np.linalg.norm(way) + 1e-9)
+        size = np.linalg.norm(n, axis=1)
+        lean = (n @ way) / (size + 1e-9)
+        out = None
+        if np.average(lean < np.cos(np.radians(58)), weights=size) < 0.03:
+            ids = np.unique(np.concatenate([self.at[p] for p in k]))
+            X = self.P[ids]
+            chart = Flat(P=X, way=way)
+            uv, h = chart(X)
+            f = Form(chart, uv, [], self.step)
+            R = f.rows(uv)
+            w = 1 / (0.35 * self.sure[ids] / self.tight) ** 2
+            f.c = np.linalg.solve(R.T @ (R * w[:, None]) + bending(f), R.T @ (w * h))
+            e = np.abs(f.off(X)) / np.maximum(np.linalg.norm(f.slope(X), axis=1), 1e-9) / self.sure[ids]
+            out = f, dict(zip(ids.tolist(), e))
+        self.kept[k] = out
+        return out
+
+    def fits(self, group):
+        s = self.sheet(group)
+        return np.inf if s is None else max(float(np.percentile(list(s[1].values()), 92)), 0.4 * max(s[1].values()))
+
+    def turns(self, a, b, ids):
+        """Degrees between two sheets at every point of the border they share"""
+        s, t = self.sheet(a), self.sheet(b)
+        if s is None or t is None:
+            return np.zeros(len(ids))
+        X = self.P[ids]
+        g, h = (x[0].slope(X) for x in (s, t))
+        g, h = (x / (np.linalg.norm(x, axis=1)[:, None] + 1e-9) for x in (g, h))
+        g, h = g * np.sign(g @ sum(self.way[p] for p in a))[:, None], h * np.sign(h @ sum(self.way[p] for p in b))[:, None]
+        return np.degrees(np.arccos(np.clip((g * h).sum(1), -1, 1)))
+
+
+def groups(quads, owner, on, folds, P, said=None, W=None, say=None, step=(700.0, 350.0)):
+    """panel -> sheet. Panels grow together over helper lines and shut lines where one calm sheet explains both, never across a crease"""
     panels = sorted(set(owner))
-    at = {n: i for i, n in enumerate(panels)}
     faces = defaultdict(list)
     for f, q in enumerate(quads.tolist()):
         for i in range(4):
@@ -31,46 +116,72 @@ def groups(quads, owner, on, folds, P, said=None):
         n = n.rstrip("~")
         for a, b in zip(seq[:-1], seq[1:]):
             line.setdefault(tuple(sorted((int(a), int(b)))), set()).add(n)
-    touch, crease, turn = defaultdict(float), set(), defaultdict(list)
-    N = np.cross(P[quads[:, 2]] - P[quads[:, 0]], P[quads[:, 3]] - P[quads[:, 1]])
-    N /= np.linalg.norm(N, axis=1)[:, None] + 1e-9
-    way = {p: N[owner == p].mean(0) for p in panels}
+    touch, crease, shared, names = defaultdict(float), set(), defaultdict(set), defaultdict(Counter)
     for e, two in faces.items():
-        if len(two) != 2:
+        if len(two) != 2 or P[list(e), 1].mean() < -1e-6:
             continue
         a, b = owner[two[0]], owner[two[1]]
         if a == b:
             continue
-        names = line.get(e, set())
         k = tuple(sorted((a, b)))
-        if any(fnmatchcase(n, p) for n in names for p in folds):
+        mine = line.get(e, set())
+        if any(fnmatchcase(n, p) for n in mine for p in folds):
             crease.add(k)
         else:
             touch[k] += float(np.linalg.norm(P[e[0]] - P[e[1]]))
-            turn[k].append(float(N[two[0]] @ N[two[1]]))
-    for k, t in turn.items():  # the metal turns away there, named as a crease or not
-        if np.median(t) < np.cos(np.radians(22)):
-            crease.add(k)
+        shared[k] |= set(e)
+        for n in mine:
+            names[k][n] += 1
+    grow = Growing(quads, owner, on, folds, P, W, step)
     root = {p: p for p in panels}
-    said = said or {}
-    for g, pats in said.items():
+    for g, pats in (said or {}).items():
         mine = [p for p in panels if any(fnmatchcase(p, k) for k in pats)]
         for p in mine:
             root[p] = mine[0]
-    fixed = {p for pats in said.values() for p in panels if any(fnmatchcase(p, k) for k in pats)}
-    for (a, b), _ in sorted(touch.items(), key=lambda x: -x[1]):
-        if a in fixed or b in fixed:
-            continue
-        ra, rb = root[a], root[b]
-        if ra == rb:
-            continue
-        A, B = [p for p in panels if root[p] == ra], [p for p in panels if root[p] == rb]
-        if any(tuple(sorted((x, y))) in crease for x in A for y in B):
-            continue
-        if min(float(way[x] @ way[y] / (np.linalg.norm(way[x]) * np.linalg.norm(way[y]) + 1e-9)) for x in A for y in B) < np.cos(np.radians(50)):
-            continue  # nose and side are two sheets that lean on each other, not one
-        for p in B:
+    fixed = {p for pats in (said or {}).values() for p in panels if any(fnmatchcase(p, k) for k in pats)}
+    hidden = {}
+    for k in touch:
+        ids = np.array(sorted(shared[k]), int)
+        hidden[k] = float(np.median(grow.turns((k[0],), (k[1],), ids)))
+    parts = defaultdict(set)
+    for p in panels:
+        parts[root[p]].add(p)
+    apart = {k for k in crease}
+    no = set()
+    while True:  # the pair that fits best grows together first
+        best = None
+        for (a, b), long in touch.items():
+            ra, rb = root[a], root[b]
+            if ra == rb or a in fixed or b in fixed or (ra, rb) in no or (rb, ra) in no:
+                continue
+            A, B = parts[ra], parts[rb]
+            if any(tuple(sorted((x, y))) in apart for x in A for y in B) or hidden[a, b] > grow.hinge:
+                no.add((ra, rb))
+                continue
+            miss = grow.fits(A | B)
+            if miss > max(1.0, 1.15 * max(grow.fits(A), grow.fits(B))):
+                no.add((ra, rb))
+                continue
+            rank = miss - min(long, 800) / 800
+            if best is None or rank < best[0]:
+                best = rank, ra, rb
+        if best is None:
+            break
+        _, ra, rb = best
+        for p in parts[rb]:
             root[p] = ra
+        parts[ra] |= parts.pop(rb)
+        no = {x for x in no if ra not in x and rb not in x}
+    if say is not None:
+        # Where the metal turns although nobody named a crease, as at many shut lines, the two sheets must not be forced to run on into each other
+        say["at"] = {}
+        for (a, b), ids in shared.items():
+            if (a, b) in touch and root[a] != root[b]:
+                ids = np.array(sorted(ids), int)
+                for v, d in zip(ids.tolist(), grow.turns(tuple(parts[root[a]]), tuple(parts[root[b]]), ids)):
+                    say["at"][v] = max(say["at"].get(v, 0.0), float(d) * grow.tight / grow.sure[v])
+        say["groups"] = {r: dict(panels=sorted(p), miss=round(grow.fits(p), 2)) for r, p in parts.items()}
+        say["turns"] = [dict(line=names[k].most_common(1)[0][0], panels=list(k), deg=round(d, 1)) for k, d in sorted(hidden.items(), key=lambda x: -x[1]) if d > grow.hinge and names[k]]
     return {p: root[p] for p in panels}
 
 
@@ -85,32 +196,20 @@ def span_wide(f):
     return f.t[0][-1] - f.t[0][0] > 1200
 
 
-class Rest:
-    """What is left between a sheet and the lines around it, spread over it as calmly as possible (thin plate)"""
-
-    def __init__(self, at, by, fade):
-        from scipy.interpolate import RBFInterpolator
-
-        self.near, self.fade = cKDTree(at), fade / 100
-        self.f = RBFInterpolator(at, by, kernel="thin_plate_spline", smoothing=3.0, neighbors=None if len(at) < 500 else 120)  # softer, and the filler bends up to 30 degrees per 100 mm: ripples
-
-    def __call__(self, uv):
-        far = np.clip(self.near.query(uv)[0] / self.fade, 0, 1)
-        return np.clip(self.f(uv), -16, 16) * (1 - far * far * (3 - 2 * far))
-
-
 class Sheets:
     """All sheets of one part of the car"""
 
     def __init__(self, P, quads, owner, on, W, folds, middle, given=(), spec=None):
         self.P0, self.quads, self.on, self.W, self.middle, self.given = P, quads, on, W, middle, set(given)
-        self.fixed, self.ease = set(), {}
+        self.fixed = set()
         spec = spec or {}
         self.spec = spec
         who = np.array([str(o).split("~")[0].split(".")[0] for o in owner])
         half = np.array([P[q, 1].mean() > 0 for q in quads])
         told = {g: (v if isinstance(v, dict) else dict(panels=v)) for g, v in (spec.get("sheets") or {}).items()}
-        root = self.root = groups(quads, who, on, folds, P, {g: v["panels"] for g, v in told.items()})
+        long_, high = spec.get("step_mm", (700.0, 350.0))
+        self.grown = {}
+        root = self.root = groups(quads, who, on, folds, P, {g: v["panels"] for g, v in told.items()}, W, self.grown, (long_, high))
         own = {}
         for g, v in told.items():
             for p, r in root.items():
@@ -118,9 +217,9 @@ class Sheets:
                     own[r] = v
         self.belongs = np.array([root[w] for w in who], object)
         self.of, self.made, self.log, self.lit, self.plan, self.more = {}, {}, {}, {}, {}, {}
-        self.tried, self.settled = {}, set()
+        self.tried, self.settled, self.soft = {}, set(), {}
+        calm = float(spec.get("calm", 1.0))
         ring = Belt(P[half_ids(P)]) if np.ptp(P[:, 0]) > 2500 else None
-        long_, high = spec.get("step_mm", (700.0, 350.0))
         for g in sorted(set(self.belongs)):
             face = half & (self.belongs == g)
             if not face.any():
@@ -137,16 +236,23 @@ class Sheets:
             over = say.get("over")
             size = 0.5 * np.linalg.norm(np.cross(P[quads[face][:, 2]] - P[quads[face][:, 0]], P[quads[face][:, 3]] - P[quads[face][:, 1]]), axis=1).sum() / 1e6
             self.lit[g] = float(say.get("light", np.clip(size / 0.35, 0.05, 1.0)))  # a small sheet mirrors its neighbours, a large one the sky
-            chart = ring if over == "belt" and ring is not None else Flat((0, 1, 2)) if over == "top" else Flat((0, 2, 1)) if over == "side" else Flat(P=X) if over == "flat" else Flat((0, 1, 2)) if level and X[:, 1].min() < 1 else ring if bent and ring is not None and not level else Flat(P=X)
+            told_so = over is not None or bool(say)
+            if told_so:
+                chart = ring if over == "belt" and ring is not None else Flat((0, 1, 2)) if over == "top" else Flat((0, 2, 1)) if over == "side" else Flat(P=X) if over == "flat" else Flat((0, 1, 2)) if level and X[:, 1].min() < 1 else ring if bent and ring is not None and not level else Flat(P=X)
+            else:
+                chart = Flat(P=X, way=(N * np.linalg.norm(np.cross(P[quads[face][:, 2]] - P[quads[face][:, 0]], P[quads[face][:, 3]] - P[quads[face][:, 1]]), axis=1)[:, None]).sum(0))
             uv, _ = chart(X)
             cen, _ = chart(P[quads[face]].mean(1))
             turning = None
             if chart is ring and ring is not None and len(cen) > 8:
                 way = N * np.sign((N * (P[quads[face]].mean(1) - [P[:, 0].mean(), 0, P[:, 2].mean()])).sum())
                 turning = (cen[:, 0], np.degrees(np.arctan2(way[:, 0], np.maximum(way[:, 1], 0))))
-            step = tuple(say.get("step_mm", (long_, high)))
+            # Numbers enough for any calm shape. Which of all shapes it takes is said by the energy, not by a lack of numbers
+            box = np.ptp(np.vstack([uv, cen]), axis=0) + 60
+            step = tuple(min(float(x), max(float(L) / 16, min(170.0, float(L) / 3))) for x, L in zip(say.get("step_mm", (long_, high)), box))
             self.plan[g] = (chart, np.vstack([uv, cen]), step, turning)
             self.made[g] = Form(chart, np.vstack([uv, cen]), [], step, turning)
+            self.soft[g] = float(say.get("calm", calm))
             for v in ids:
                 self.of.setdefault(int(v), []).append(g)
         self.real = defaultdict(set)
@@ -201,6 +307,9 @@ class Sheets:
                         t = t * k * k * (3 - 2 * k)
             for v, x in zip(seq, t):
                 self.edge[v] = max(self.edge.get(v, 0.0), float(x))
+        for v, d in self.grown.get("at", {}).items():
+            k = np.clip((d - 5) / 7, 0, 1)
+            self.edge[v] = max(self.edge.get(v, 0.0), float(k * k * (3 - 2 * k)))
         N = np.cross(P[quads[:, 2]] - P[quads[:, 0]], P[quads[:, 3]] - P[quads[:, 1]])
         N /= np.linalg.norm(N, axis=1)[:, None] + 1e-9
         at = defaultdict(dict)
@@ -218,7 +327,7 @@ class Sheets:
     def over(self, P, quads, owner, on, folds, middle, host=None, gaps=()):
         """The same sheets under another net. The sheets say how the metal lies, a net only says how it is divided"""
         new = object.__new__(Sheets)
-        new.__dict__.update(P0=P, quads=quads, on=on, W={}, middle=middle, given=set(), spec=self.spec, root=self.root, made=self.made, log=self.log, lit=self.lit, plan=self.plan, more={}, d={}, blend={}, ease=self.ease, fixed=set(), tried={}, settled=set(), edge={})
+        new.__dict__.update(P0=P, quads=quads, on=on, W={}, middle=middle, given=set(), spec=self.spec, root=self.root, made=self.made, log=self.log, lit=self.lit, plan=self.plan, more={}, d={}, blend={}, soft=self.soft, fixed=set(), tried={}, settled=set(), edge={})
         who = [str(o).split("~")[0].split(".")[0] for o in owner]
         new.belongs = np.array([self.root[(host or {}).get(w, w)] for w in who], object)
         new.of, new.real, new.crossed, two = {}, defaultdict(set), defaultdict(set), defaultdict(set)
@@ -285,26 +394,13 @@ class Sheets:
         first = not hasattr(self, "c")
         if first:
             self.c, self.d = np.zeros(n), {v: np.zeros(3) for v in lines}
-        stiff = float(self.spec.get("stiff", 0.05))
         base = np.zeros((size, size))
         for g in names:
             f = self.made[g]
             f.c = self.c[at[g]]
-            K = np.zeros((f.n0, f.n0))
-            a, b = len(f.t[0]) - 4, len(f.t[1]) - 4
-            box = [t[-1] - t[0] for t in f.t]
-            for ax, (m, other, L) in enumerate(((a, b, box[0]), (b, a, box[1]))):
-                # third differences: a sheet may be round, but its roundness may not change quickly. Second differences only a little
-                tight = max(1.0, (500.0 if ax == 0 else 250.0) / (L / max(m - 3, 1))) ** (float(self.spec.get("firm_when_fine", 2.0)) if span_wide(f) else float(self.spec.get("firm_small", 1.0)))  # numbers closer together must not make the sheet limper
-                for k, w in ((3, 1.0 * tight), (2, 0.02)):
-                    if m > k:
-                        D = np.diff(np.eye(m), k, axis=0) 
-                        D = np.kron(D, np.eye(other)) if ax == 0 else np.kron(np.eye(other), D)
-                        K += D.T @ D * w
-            if a > 2 and b > 1 and span_wide(f):  # from one end to the other the section of a body side changes steadily, it does not come and go
-                D = np.kron(np.diff(np.eye(a), 2, axis=0), np.diff(np.eye(b), 1, axis=0))
-                K += D.T @ D * float(self.spec.get("steady", 2.0))
-            base[at[g], at[g]] += K * stiff / 2.0**2 + np.eye(f.n0) * 1e-6
+            if not hasattr(f, "K"):
+                f.K = f.energy()
+            base[at[g], at[g]] += f.K * self.soft[g] + np.eye(f.n0) * 1e-7
         for n_, seq in self.on.items():  # what a line moves by is one calm sweep
             if n_.endswith("~"):
                 continue
@@ -438,7 +534,7 @@ class Sheets:
         for g in names:
             v = [v for v in lines if g in self.of[v]]
             off = self.made[g].off(np.array([self.P0[k] + self.d[k] for k in v])) if v else np.zeros(1)
-            self.log[g] = dict(numbers=self.made[g].n0, panels=sorted({p for p, r in self.root.items() if r == g}), points=len(v), miss_mm=round(float(np.sqrt(np.mean(off**2))), 1), lines_moved_mm=round(float(np.sqrt(np.mean([self.d[k] @ self.d[k] for k in v]))) if v else 0.0, 1))
+            self.log[g] = dict(numbers=self.made[g].n0, calm=float(f"{self.soft[g]:.2g}"), panels=sorted({p for p, r in self.root.items() if r == g}), points=len(v), miss_mm=round(float(np.sqrt(np.mean(off**2))), 1), lines_moved_mm=round(float(np.sqrt(np.mean([self.d[k] @ self.d[k] for k in v]))) if v else 0.0, 1))
         return self
 
     def shine(self, light, X, others, at, n, A, b, trust):
@@ -489,7 +585,7 @@ class Sheets:
         for _ in range(rounds):
             last = p
             S = [f.slope(p) for f in forms]
-            r = np.stack([f.off(p) - (self.rest(g, p) * np.linalg.norm(s, axis=1) if g in self.ease else 0) for g, f, s in zip(names, forms, S)], 1)
+            r = np.stack([f.off(p) for f in forms], 1)
             G = np.stack(S, 1)
             if flat is not None:
                 G[flat, :, 1] = 0
@@ -515,8 +611,6 @@ class Sheets:
                 s = f.slope(p)
                 L = np.linalg.norm(s, axis=1)
                 q = p - (f.off(p) / L**2)[:, None] * s
-                if g in self.ease:
-                    q += self.rest(g, q)[:, None] * s / L[:, None]
                 if g in getattr(self, "blend", {}):
                     q += self.blend[g](q)
                 N[i], T[i] = s / L[:, None] * m, q * m
@@ -533,48 +627,29 @@ class Sheets:
                 out[g] = p, f.off(p) / np.linalg.norm(f.slope(p), axis=1)
         return out
 
-    def reach_lines(self, fade=320.0):
-        """A calm sheet passes such a line at a millimetre or three. The slow part of that is taken over by the sheet, softly, like metal drawn over
-        the edge of a tool. The quick part is where two drawings contradict each other: there the line gives way by the last millimetres, not the metal"""
-        self.ease = {}
-        for g, (p, r) in self.beyond().items():
-            uv = self.made[g].chart(p)[0] / 100
-            _, i = np.unique(np.round(uv * 100 / 14), axis=0, return_index=True)
-            if len(i) < 6:
-                continue
-            self.ease[g] = Rest(uv[i], np.clip(r[i], -14, 14), fade)
-
-    def rest(self, g, p):
-        return self.ease[g](self.made[g].chart(p)[0] / 100) if g in self.ease else np.zeros(len(p))
-
-    def finer(self, limit=1.0, least=130.0, gain=0.75):
-        """A sheet too stiff for the lines drawn on the photos gets more numbers, the others keep the few they have. More numbers that do not help
-        are taken back: then the lines contradict each other, and the sheet would only learn to wave. True while something changed"""
+    def finer(self, limit=1.0, least=2e-4, gain=0.8):
+        """The calmest sheet that still says what the lines say. It starts very calm, and one that leaves its lines gets a little freer, step by step.
+        Where that does not help the lines contradict each other, and it is made calm again. True while something changed"""
         bad = defaultdict(list)
         for v, x in self.d.items():
             if v in self.W and v not in self.given and self.real.get(v) and any(not n.startswith(("F_", "C_")) for n in self.real[v]):
                 for g in self.of[v]:
                     bad[g].append(aside(self.W[v], x))
         for g, (p, r) in self.beyond().items():
-            bad[g] += (r**2).tolist()
-        now = {g: float(np.sqrt(np.mean(r))) for g, r in bad.items()}
+            bad[g] += ((r / 0.4) ** 2).tolist()  # these lines are known, a sheet has to meet them
         changed = False
-        for g, off in now.items():
-            chart, uv, step, turning = self.plan[g]
+        for g, r in bad.items():
+            off = float(np.sqrt(np.mean(r)))
             if g in self.tried:
                 old, before = self.tried.pop(g)
-                if off > (gain if span_wide(self.made[g]) else 0.97) * before:
-                    self.plan[g] = (chart, uv, old, turning)
-                    self.made[g] = Form(chart, uv, [], old, turning)
+                if off > gain * before:
+                    self.soft[g] = old
                     self.settled.add(g)
                     changed = True
                     continue
-            least_ = [2.2 * least, 1.4 * least] if span_wide(self.made[g]) else [least, least]  # the flank of a car is calm. What a few numbers cannot say there is dirt or a reflection
-            if g not in self.settled and off > limit and any(s > l for s, l in zip(step, least_)):
-                self.tried[g] = (step, off)
-                step = tuple(s if s <= l else max(l, 0.62 * s) for s, l in zip(step, least_))
-                self.plan[g] = (chart, uv, step, turning)
-                self.made[g] = Form(chart, uv, [], step, turning)
+            if g not in self.settled and off > limit and self.soft[g] > least:
+                self.tried[g] = (self.soft[g], off)
+                self.soft[g] /= 5.0
                 changed = True
         if changed:
             del self.c, self.d
