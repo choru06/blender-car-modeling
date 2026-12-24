@@ -498,7 +498,7 @@ def moved(before, after):
     """What is different between two evaluations of the cut, whatever the order of points and faces. Blender on Windows numbers the same cut anew each time.
 
     Every point of one must lie on a point of the other, and every face must join the same points"""
-    if len(before.p) == len(after.p) and before.faces == after.faces:
+    if len(before.p) == len(after.p) and len(before.faces) == len(after.faces) and all(tuple(f) == tuple(g) for f, g in zip(before.faces, after.faces)):
         far = float(np.abs(after.p - before.p).max())
         if far < 1e-3:
             return dict(points=0, faces=0, far_mm=far)

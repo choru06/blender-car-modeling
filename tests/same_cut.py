@@ -19,7 +19,8 @@ Q = np.empty_like(P)
 Q[new] = P
 G = [tuple(int(new[v]) for v in np.roll(F[i], int(rng.integers(4)))) for i in rng.permutation(len(F))]
 ok = lambda c: c["points"] == 0 and c["faces"] == 0 and c["far_mm"] < 1e-3
-assert ok(moved(body(P, F), body(P, F))) and ok(moved(body(P, F), body(Q, G))), "the same cut with other numbers"
+for kind in (list, np.array):  # faces come as tuples, or as one table when all have as many corners
+    assert ok(moved(body(P, kind(F)), body(P, kind(F)))) and ok(moved(body(P, kind(F)), body(Q, kind(G)))), "the same cut with other numbers"
 shifted = Q.copy()
 shifted[7, 2] += 0.01
 assert not ok(moved(body(P, F), body(shifted, G))), "one point 0.01 mm off"
