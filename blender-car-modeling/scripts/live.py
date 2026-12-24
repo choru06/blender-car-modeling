@@ -21,6 +21,7 @@ import sheen
 import sheets
 import shell_net as net
 import sight
+import stripes
 import weave
 from edit import near
 from quality import check, flag, read, result, write
@@ -652,10 +653,28 @@ def stand(m, C, on, by, pairs, side, W, forms, fold_spec, middle, given, done, p
     return V, X, dict(lines_mm=went)
 
 
+def as_known(on, P, C, certain, given):
+    """Weights of line points where the fit of the whole car has said how well it knows them, every way on its own. certain: {line: [[share of its length, xx, yy, zz, xy, xz, yz in mm²], ..]}"""
+    best = {}
+    for n, seq in on.items():
+        rows, name = certain.get(n.rstrip("~")), n.rstrip("~")
+        if rows is None or name not in C:
+            continue
+        rows, s = np.array(rows, float), edit.measure(C[name])
+        for v in seq:
+            flip = -1.0 if P[v, 1] < 0 else 1.0
+            _, _, at = near(C[name], P[v] * [1, flip, 1])
+            xx, yy, zz, xy, xz, yz = (np.interp(np.interp(at, np.arange(len(s)), s) / s[-1], rows[:, 0], rows[:, i]) for i in range(1, 7))
+            V = np.array([[xx, flip * xy, xz], [flip * xy, yy, flip * yz], [xz, flip * yz, zz]])
+            if int(v) not in given and (int(v) not in best or np.trace(V) < np.trace(best[int(v)])):
+                best[int(v)] = V
+    return {v: np.linalg.inv(V + np.eye(3) * 0.6**2) for v, V in best.items()}
+
+
 def on_sheets(m, C, on, pairs, side, W, fold_spec, middle, given, done, paint, look, along, folds, surface, gaps=()):
     """Primary sheets that cross in the drawn edges. See sheets.py"""
     P, quads = m["points"], m["quads"]
-    ok = {"stiff", "steady", "step_mm", "sheets", "light", "depth_mm", "laid", "photo_mm", "finer", "firm_when_fine", "firm_small", "camera_mm", "sure", "fixed", "fixed_mm", "calm", "cuts"}
+    ok = {"stiff", "steady", "step_mm", "sheets", "light", "depth_mm", "laid", "photo_mm", "finer", "firm_when_fine", "firm_small", "camera_mm", "sure", "fixed", "fixed_mm", "calm", "cuts", "certain"}
     check(set(surface) <= ok, "surface holds " + ", ".join(sorted(ok)))
     firm = float(surface.get("depth_mm", 7.0))
     shut = {int(v) for n, seq in on.items() if any(fnmatchcase(n.rstrip("~"), k) for k in gaps) for v in seq} - {int(v) for n, seq in on.items() if any(fnmatchcase(n.rstrip("~"), k) for k in fold_spec) for v in seq}
@@ -673,7 +692,8 @@ def on_sheets(m, C, on, pairs, side, W, fold_spec, middle, given, done, paint, l
             mm = turned(surface.get("sure"), n.rstrip("~"), 0.0)
             if mm:
                 sure[int(v)] = min(mm, sure.get(int(v), 99.0))
-    W = {v: w + np.eye(3) / sure.get(v, 5 * firm if v in shut else firm) ** 2 for v, w in W.items()}  # how deep any other shut line lies is said by the sheets it is cut into
+    exact = as_known(on, P, C, surface.get("certain") or {}, given)
+    W = {v: exact[v] if v in exact else w + np.eye(3) / sure.get(v, 5 * firm if v in shut else firm) ** 2 for v, w in W.items()}  # how deep any other shut line lies is said by the sheets it is cut into
     for v in sheets.cut_points(on, surface.get("cuts", ())) - given:  # the metal is made first and cut afterwards: a cut lies on it wherever it is
         if v in W:
             S = np.eye(3) - np.outer(N[v], N[v])
@@ -1298,6 +1318,8 @@ def prepare(spec, base):
         table = cage.Lines({n: dict(points_mm=X.tolist(), cyclic=False) for n, X in C.items()}, {})
         casing.framed(spec, C, lambda k: cage.locate(spec["nodes"][k], table, {}) if isinstance(spec["nodes"].get(k), str) else np.asarray(spec["nodes"][k], float))
     cams = read((base / spec["cameras"]).resolve(strict=True))["cameras"] if spec.get("cameras") else None
+    if isinstance(spec.get("surface"), dict) and isinstance(spec["surface"].get("certain"), str):
+        spec["surface"] = dict(spec["surface"], certain=read((base / spec["surface"]["certain"]).resolve(strict=True)))
     if cams:
         shifts(changes, before, both, cams)
     welded += close_ends(C, tol) if tol and spec.get("edits") else 0
@@ -1677,11 +1699,12 @@ def run(src, dst, background, spec=None):
     with np.load(dst / "skin.npz") as z:
         on = {n: np.asarray(r["points_mm"], float) for n, r in read(dst / "details.json").items()}
         sight.sheet({k: z[k] for k in z.files}, {n: C[n] for n in shown}, on, dst / "views.jpg", sides, open_ends, free)
+    metal = stripes.look(m, lambda p: next((x for k, x in spec.get("look") or [] if fnmatchcase(p, k)), "paint"), dst / "stripes.jpg") if len(m["quads"]) > 200 else None
     data = dict(status=result(issues), scope="Body bound to its lines. Change it with edits and run again, never by moving polygons.", issues=issues, edits=changes, sheets=m.get("forms"), lines_against_sheets=dict(sorted((m.get("strain") or {}).items(), key=lambda x: -x[1]["across_mm"])), ready_for_panel_trial=False,
                 how_made=dict(laid_out="panel plan and folds", computed="points on lines, rows between them, calm sheet between the lines, subdivision", hand_moved_polygons=0), rules=state["told"], character_lines=m["edges_made"], paint=m.get("paint"), parts=m["parts"],
                 line_depth_mm=dict(sorted(m.get("depth_open", {}).items(), key=lambda x: -x[1])),
-                gap_widths=widths, net=m.get("net"), still_only_drawn=sorted(details), closed_details=closed, missing=missing,
-                brief=dict(finished=not missing, missing=missing, lines=sum(not n.startswith(("F_", "C_")) for n in shown), details=len(details), loose_ends=len(open_ends), snapped_details=snapped, quads_per_half=half, parts=len(m["parts"]), welded_ends=welded, skin_to_line_mm=skin["median_mm"], worst_line_mm=skin["max_mm"], look_at="views.jpg", body="Live.blend",
+                gap_widths=widths, net=m.get("net"), metal=metal, still_only_drawn=sorted(details), closed_details=closed, missing=missing,
+                brief=dict(finished=not missing, missing=missing, lines=sum(not n.startswith(("F_", "C_")) for n in shown), details=len(details), loose_ends=len(open_ends), snapped_details=snapped, quads_per_half=half, parts=len(m["parts"]), welded_ends=welded, skin_to_line_mm=skin["median_mm"], worst_line_mm=skin["max_mm"], waves_deg=metal and metal["waves_deg"], waves_most=[f"{r['panel']} {r['hot_deg']} deg" for r in metal["worst"][:4]] if metal else [], look_at="views.jpg", metal="stripes.jpg", body="Live.blend",
                            next="Write edits for what is wrong and run live again"))  # fmt: skip
     write(dst / "report.json", data)
     return data

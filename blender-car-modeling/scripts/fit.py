@@ -8,6 +8,7 @@ other one is written "left:name" or "right:name". edges: afterwards the lines lo
 
 from fnmatch import fnmatchcase
 import json
+import os
 from pathlib import Path
 
 import cv2
@@ -466,6 +467,28 @@ def depth_map(T, cam, size, k=0.25):
     return z, k
 
 
+def clicked(on, X, W, cams, sizes):
+    """Clicks anywhere along a line: such a point only says how far the line lies to its side. on: {photo: [(line, mirrored, [[x, y], ..])]}, X: lines now"""
+    rows = {}
+    for v, some in on.items():
+        out = []
+        for n, flip, uv in some:
+            q = shoot(cams[v], X[n] * [1, -1 if flip else 1, 1], sizes[v])
+            t = np.gradient(q, axis=0)
+            t /= np.linalg.norm(t, axis=1)[:, None] + 1e-9
+            for p in np.asarray(uv, float):
+                i = int(np.linalg.norm(q - p, axis=1).argmin())
+                out.append((W[n][i], X[n][i], -1.0 if flip else 1.0, p, [-t[i, 1], t[i, 0]], 1.0))
+        if out:
+            rows[v] = tuple(np.array(c) for c in zip(*out))
+    return rows
+
+
+def both(a, b):
+    """Two sets of rows for solve as one"""
+    return {v: tuple(np.concatenate([x, y]) for x, y in zip(a[v], b[v])) if v in a and v in b else a.get(v) or b.get(v) for v in {**a, **b}}
+
+
 def at_line(at, a, q):
     """Where in the picture the line was before it looked for its edge"""
     i = np.clip(at - a, 0, len(q) - 1)
@@ -537,7 +560,7 @@ def look(L, W, sides, T, cams, sizes, grey, reach, kinds, every=26.0):
                     take = np.flatnonzero(good)[:: max(1, int(np.ceil(good.sum() / max(4, long / (every * 0.5)))))]
                     i0 = np.clip(at[take].astype(int), 0, len(X) - 2)
                     u = (at[take] - i0)[:, None]
-                    out.append((W[n][i0] * (1 - u[:, None]) + W[n][i0 + 1] * u[:, None], X[i0] * (1 - u) + X[i0 + 1] * u, np.full(len(take), flip), p[take], normal[take], np.full(len(take), 1.0), n, flip, at_line(at[take], a, q)))
+                    out.append((W[n][i0] * (1 - u[:, None]) + W[n][i0 + 1] * u[:, None], X[i0] * (1 - u) + X[i0 + 1] * u, np.full(len(take), flip), p[take], normal[take], np.full(len(take), min(0.25, 4.0 / len(take))), n, flip, at_line(at[take], a, q)))
         out = one_owner(out, 0.45 * reach)
         for o in out:
             seen.setdefault(o[6], set()).add(v)
@@ -562,7 +585,7 @@ def run(src, dst):
     spec = read(src)
     base = src.parent
     check(isinstance(spec.get("photos"), dict) and spec["photos"], "Give photos with marks")
-    check(not set(spec) - {"seed", "photos", "lens", "edges", "reach_px", "off_centre", "sizes"}, "fit knows seed, photos, lens, edges, reach_px, off_centre, sizes")
+    check(not set(spec) - {"seed", "photos", "lens", "edges", "reach_px", "off_centre"}, "fit knows seed, photos, lens, edges, reach_px, off_centre")
     if isinstance(spec.get("seed"), dict):
         d = seed.plan(spec["seed"])
         L, N, panels, look_ = seed.draw(d)
@@ -579,7 +602,7 @@ def run(src, dst):
     N = {**N, "wf": np.array([-axle, hub, d["tyre"] / 2]), "wr": np.array([axle, hub, d["tyre"] / 2])}
     names = list(N)
     held, middle = [N[n] for n in names], {i for i, n in enumerate(names) if abs(N[n][1]) < 1e-6}
-    grey, sizes, marks, issues = {}, {}, {}, []
+    grey, sizes, marks, on, issues = {}, {}, {}, {}, []
     for v, o in spec["photos"].items():
         im = cv2.imread(str((base / o["image"]).resolve(strict=True)), 0)
         check(im is not None, f"{v}: no picture")
@@ -591,6 +614,11 @@ def run(src, dst):
             check(len(uv) == 2, f"{v} {t}: [x, y] in pixels")
             rows.append((names.index(n), flip and abs(N[n][1]) > 1e-6, float(uv[0]), float(uv[1]), 1.0))
         check(len(rows) >= 6, f"{v}: six marks at least, better fifteen")
+        for t, uv in (o.get("lines") or {}).items():
+            n, flip = named(t, o.get("side", "right"))
+            check(n in L and not n.startswith(HELP), f"{v}: no line is called {n}. See lines.json of seed")
+            check(np.ndim(uv) == 2 and np.shape(uv)[1] == 2, f"{v} {t}: a list of [x, y] in pixels")
+            on.setdefault(v, []).append((n, flip and np.abs(L[n][:, 1]).max() > 1e-6, uv))
         marks[v] = rows
     P0 = np.array(held)
     all_panels = {**panels, **{f: list(r["around"]) for f, r in (live.get("frames") or {}).items()}}
@@ -615,8 +643,10 @@ def run(src, dst):
     common = dict(lens=lens, middle=middle, known=known, outer=outer, off_centre=off)
     # first the marks may miss by a lot, so the cameras settle on a car that is still nearly neutral. Then they are taken at their word step by step
     D, anneal = None, ((10.0, 12.0), (4.0, 12.0), (2.0, 6.0), (1.0, 6.0))
+    now = lambda D: {n: X + moved(W[n], D) for n, X in L.items()}
+    pulled = lambda D, cams: {v: (r[0], r[1] - moved(r[0], D), *r[2:]) for v, r in clicked(on, now(D), W, cams, sizes).items()}  # for solve they are written on the neutral car
     for loose, soft in anneal:
-        D, cams, miss = solve(P0, W0, bend, cams, sizes, marks, soft=soft, D=D, px={v: 0.0013 * sizes[v][0] * loose for v in marks}, **common)
+        D, cams, miss = solve(P0, W0, bend, cams, sizes, marks, rows=pulled(D, cams) if D is not None else (), soft=soft, D=D, px={v: 0.0013 * sizes[v][0] * loose for v in marks}, **common)
     for _ in range(3):  # a camera may have settled on a wrong view of a car that was still the wrong shape: look for each anew
         better = {}
         for v, M in marks.items():
@@ -641,12 +671,13 @@ def run(src, dst):
                 X, uv = np.array([Q[m[0]] * [1, -1 if m[1] else 1, 1] for m in marks[v]]), np.array([m[2:4] for m in marks[v]], float)
                 better[v] = first_camera(X, uv, sizes[v], lens.get(v))
         cams = {**cams, **better}
-        D2, cams2, miss2 = solve(P0, W0, bend, cams, sizes, marks, soft=6.0, **common)
+        D2, cams2, miss2 = solve(P0, W0, bend, cams, sizes, marks, rows=pulled(D, cams), soft=6.0, **common)
         if sum(np.sum(np.minimum(m, 40)) for m in miss2.values()) >= 0.99 * sum(np.sum(np.minimum(m, 40)) for m in miss.values()):
             break
         D, cams, miss = D2, cams2, miss2
     told = {}
-    D, cams, miss = solve(P0, W0, bend, cams, sizes, marks, soft=4.0, D=D, told=told, **common)
+    for _ in range(2):
+        D, cams, miss = solve(P0, W0, bend, cams, sizes, marks, rows=pulled(D, cams), soft=4.0, D=D, told=told, **common)
     said = {}
     for v, M in marks.items():
         s = max(0.0025 * sizes[v][0], 2.5 * float(np.median(miss[v])))
@@ -655,7 +686,6 @@ def run(src, dst):
                 flag(issues, "MARK_CONTRADICTS", f"{names[m[0]]}@{v}", "The other marks and photos say this place lies elsewhere. Look again: another corner, the other side of the car, or a slip.", "REVIEW", px=round(e, 1), at=[round(m[2]), round(m[3])])
         said[v] = dict(px=round(float(np.median(miss[v])), 1), marks=len(M), eye_m=[round(float(x), 2) for x in cams[v][3:6]], lens_px=round(float(np.exp(cams[v][6]) * sizes[v][0])))
     # and now the lines themselves
-    now = lambda D: {n: X + moved(W[n], D) for n, X in L.items()}
     found = {}
     if spec.get("edges", True):
         kinds = {n: "gap" if any(fnmatchcase(n, g) for g in live["gaps"]) else "border" for n in L}
@@ -665,25 +695,28 @@ def run(src, dst):
             nodes = {n: P[i] for i, n in enumerate(names)}
             T = blockers(panels, nodes, C)
             rows, found = look(C, W, facing(C, panels, nodes), T, cams, sizes, grey, float(reach), kinds)
-            rows = {v: (r[0], r[1] - moved(r[0], D), *r[2:5], r[5] * 0.25) for v, r in rows.items()}
+            rows = {v: (r[0], r[1] - moved(r[0], D), *r[2:5], r[5]) for v, r in rows.items()}
+            rows = both(rows, pulled(D, cams))
             D, cams, miss = solve(P0, W0, bend, cams, sizes, marks, rows=rows, soft=2.5, rounds=12, D=D, told=told, **common)
     C, P = now(D), P0 + moved(W0, D)
     for n in C:
         if n.startswith("C_") or np.abs(L[n][:, 1]).max() < 1e-6:
             C[n][:, 1] = 0
-    dst.mkdir(parents=True, exist_ok=True)
     nodes = {n: P[i] for i, n in enumerate(names)}
     C, nodes = knit(C, nodes, all_panels, bend.round)
+    dst.mkdir(parents=True, exist_ok=True)
     # the photos say well where a line runs in the picture and less well how deep it lies. There the calm sheet knows better
     live["surface"] = {k: x for k, x in (live.get("surface") or {}).items() if k not in ("fixed", "fixed_mm")}
-    cuts = live["surface"].get("cuts", ())
-    live["surface"]["sure"] = {n: x for n, x in depth_known(told, W, L, bend.size).items() if not any(fnmatchcase(n, k) for k in cuts)}
+    live["surface"]["certain"] = "certain.json"
+    rough = max(1.0, float(np.median([np.median(m) / (0.0013 * sizes[v][0]) for v, m in miss.items() if m])) / 1.18)
+    write(dst / "certain.json", certain(told, W, L, bend.size, rough))
     live = dict(live, lines="lines.json", cameras="request.json", nodes={n: np.round(p, 3).tolist() for n, p in nodes.items() if n not in ("wf", "wr")})
     write(dst / "lines.json", {n: X.round(3).tolist() for n, X in C.items()})
     write(dst / "live.json", live)
     write(dst / "shape.json", d)
     world = {v: as_world(c, sizes[v]) for v, c in cams.items()}
-    write(dst / "request.json", dict(cameras=world, paths=[]))
+    images = {v: os.path.relpath((base / spec["photos"][v]["image"]).resolve(), dst.resolve()).replace(os.sep, "/") for v in world}
+    write(dst / "request.json", dict(cameras=world, images=images, paths=[]))
     T, sides, at = blockers(panels, nodes, C), facing(C, panels, nodes), _lines_at(all_panels)
     there = {n: np.vstack([sides[x] for x in at.get(n, ()) if x in sides]) for n in names if any(x in sides for x in at.get(n, ()))}
     # what stands beside the first edge of a trim is known with it, and where a helper line touches a wheel opening nothing is to be seen
@@ -754,20 +787,22 @@ def unsure(told, W0, size):
     return out
 
 
-def depth_known(told, W, L, size, every=9):
-    """mm: how well the marks say where each line lies, all in all"""
-    cov = np.linalg.inv(told["normal"])[: 3 * size, : 3 * size]
+def certain(told, W, L, size, rough=1.0, places=14):
+    """How well the photos know every line, along all three ways at once: {line: [[share of its length, xx, yy, zz, xy, xz, yz], ..]} in mm²"""
+    cov = np.linalg.inv(told["normal"])[: 3 * size, : 3 * size] * rough**2
     out = {}
-    for n in L:
+    for n, X in L.items():
         if n.startswith(HELP):
             continue
-        mm = []
-        for w in W[n][::every]:
+        s = edit.measure(X)
+        rows = []
+        for i in np.unique(np.linspace(0, len(X) - 1, places).astype(int)):
             F = np.zeros((3 * size, 3))
             for a in range(3):
-                F[np.arange(size) * 3 + a, a] = w[:, a]
-            mm.append(np.sqrt(np.linalg.eigvalsh(F.T @ cov @ F)[-1]))
-        out[n] = round(float(np.clip(1.5 * np.median(mm), 4, 40)), 1)
+                F[np.arange(size) * 3 + a, a] = W[n][i][:, a]
+            V = F.T @ cov @ F
+            rows.append([round(float(s[i] / s[-1]), 4)] + [round(float(x), 2) for x in (V[0, 0], V[1, 1], V[2, 2], V[0, 1], V[0, 2], V[1, 2])])
+        out[n] = rows
     return out
 
 

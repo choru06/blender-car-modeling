@@ -34,6 +34,9 @@ def rebase(spec, old, new):
             out[k] = [move(f) for f in out[k]]
     if out.get("layout") and (old / out["layout"]).is_file():
         out["layout"] = move(out["layout"])
+    s = out.get("surface")
+    if isinstance(s, dict) and isinstance(s.get("certain"), str):
+        s["certain"] = move(s["certain"])
     p = out.get("paint")
     if p:
         for k in ("images", "cameras"):
