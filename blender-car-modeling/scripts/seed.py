@@ -284,7 +284,7 @@ def draw(d):
     L["FenderBumper"] = side((l3[0], l3[2]), (N["fba"][0], N["fba"][2]), up=-4)
 
     # belt, shoulder, doors
-    dt, bb, br = -ax + 1.41 * R, 0.165 * ax, 0.945 * ax
+    dt, bb, br = max(-ax + 1.41 * R, xo + 120), 0.165 * ax, 0.945 * ax  # the door begins behind the wheel and behind the foot of the pillar
     x = np.r_[np.linspace(N["co"][0], dt, 30)[:-1], np.linspace(dt, br, 90)]
     q = S.side(x, S.belt_at(x))
     q[0] = N["co"]

@@ -431,7 +431,7 @@ def facing(L, panels, nodes):
 
 def blockers(panels, nodes, L):
     """The car as a few hundred triangles, enough to know what hides what"""
-    from frames import between
+    from casing import between
 
     T = []
     for p, sides in panels.items():

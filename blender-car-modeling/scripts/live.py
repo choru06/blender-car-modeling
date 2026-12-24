@@ -10,11 +10,11 @@ from scipy.sparse.linalg import splu
 from scipy.spatial import cKDTree
 import cv2 as cv
 import cage
+import casing
 import direct
 import edit
 import fairing
 import form
-import frames
 import law
 import rules
 import sheen
@@ -1296,7 +1296,7 @@ def prepare(spec, base):
     if spec.get("frames"):
         spec["panels"] = dict(spec["panels"])
         table = cage.Lines({n: dict(points_mm=X.tolist(), cyclic=False) for n, X in C.items()}, {})
-        frames.framed(spec, C, lambda k: cage.locate(spec["nodes"][k], table, {}) if isinstance(spec["nodes"].get(k), str) else np.asarray(spec["nodes"][k], float))
+        casing.framed(spec, C, lambda k: cage.locate(spec["nodes"][k], table, {}) if isinstance(spec["nodes"].get(k), str) else np.asarray(spec["nodes"][k], float))
     cams = read((base / spec["cameras"]).resolve(strict=True))["cameras"] if spec.get("cameras") else None
     if cams:
         shifts(changes, before, both, cams)
