@@ -60,6 +60,8 @@ Clicks are shaky, the car is not. `bends` says how often a line may change the s
 
 `{"at": [-830, 850, 960], "half": 65}` instead of photo and box cuts the same place on the car out of every photo that has a camera, side by side. `zoom zoom.json cuts` writes the cut-out with rulers in photo pixels. Read the edge off to about half a pixel. Six to ten points are enough for a long bow, more only around a corner.
 
+`{"at": [1600, 250, 1530], "half_mm": 260, "photos": ["P3", "P5"], "lines": ["Spoiler*"], "dark": true}` puts the untouched photo beside the same cut with the drawn lines, one row per photo. dark pulls black places apart until the edges in them can be seen.
+
 ## 2. Type it, photo by photo
 
 ~~~json

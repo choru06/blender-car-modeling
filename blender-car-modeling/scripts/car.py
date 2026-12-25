@@ -286,12 +286,12 @@ def job(a, folder):
         from shell import run
 
         return run(src, folder, a.blend, background, a.trial)
-    if tool in ("frames", "gather", "snap", "hunt", "wire", "stroke", "joints", "peek", "flow", "zoom", "gloss", "partline", "seed", "fit"):
+    if tool in ("frames", "gather", "snap", "hunt", "wire", "stroke", "joints", "peek", "flow", "zoom", "gloss", "partline", "seed", "fit", "adjust", "outline", "suspect", "settle"):
         if any((a.blend, a.trial, a.registration, a.request, a.controls)):
             raise ValueError(tool + " takes one JSON and a fresh output folder")
         from importlib import import_module
 
-        return import_module(tool).run(src, folder)
+        return import_module({"suspect": "doubt"}.get(tool, tool)).run(src, folder)
     if tool == "trace":
         if any((a.blend, a.trial, a.registration, a.request, a.controls)):
             raise ValueError("trace takes one JSON and a fresh output folder")
@@ -500,6 +500,10 @@ def main():
             "partline",
             "seed",
             "fit",
+            "adjust",
+            "outline",
+            "suspect",
+            "settle",
             "hunt",
             "confirm",
             "photos",

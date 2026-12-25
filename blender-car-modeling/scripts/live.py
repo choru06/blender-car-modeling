@@ -1516,7 +1516,8 @@ def banded(C, bands):
             continue
         step = fine[1]
         i = np.flatnonzero(free)
-        foot = gaussian_filter1d(np.maximum.accumulate(u[i]) if u[i][-1] > u[i][0] else np.minimum.accumulate(u[i]), 20 / step, mode="nearest")
+        foot, more = np.maximum.accumulate(u[i]) if u[i][-1] > u[i][0] else np.minimum.accumulate(u[i]), min(len(i) - 1, int(80 / step))
+        foot = gaussian_filter1d(np.pad(foot, more, mode="reflect", reflect_type="odd"), 20 / step)[more:-more] if more > 0 else foot  # carried on past its ends, or both ends creep inwards
         P = np.stack([np.interp(foot, s, c) for c in A.T], 1)
         way = B[i] - np.stack([np.interp(u[i], s, c) for c in A.T], 1)
         way = gaussian_filter1d(way / (np.linalg.norm(way, axis=1)[:, None] + 1e-9), 45 / step, axis=0, mode="nearest")

@@ -8,12 +8,20 @@ from fnmatch import fnmatchcase
 from quality import check, read, write
 
 
-def ruled(im, box, k, step=10):
-    x0, y0, x1, y1 = box
-    im = cv.resize(im[y0:y1, x0:x1], None, fx=k, fy=k, interpolation=cv.INTER_CUBIC)
+def clear(im, k, tiles, dark=False):
+    """Edges in black plastic and in bright paint have to be seen alike. dark: only what lies in the shade, drawn far apart, and everything bright goes white"""
+    if dark:
+        im = cv.GaussianBlur(im, (0, 0), max(k / 2.2, 0.3)).astype(np.float32)
+        lo, hi = np.percentile(im, 2), np.percentile(im, 60)
+        return (255 * np.clip((im - lo) / (min(hi, lo + 70) - lo + 1), 0, 1) ** 0.8).astype(np.uint8)
     lab = cv.cvtColor(im, cv.COLOR_BGR2LAB)
-    lab[..., 0] = cv.createCLAHE(2.0, (4, 4)).apply(lab[..., 0])  # edges in black plastic and in bright paint have to be seen alike
-    im = cv.cvtColor(lab, cv.COLOR_LAB2BGR)
+    lab[..., 0] = cv.createCLAHE(2.0, (tiles, tiles)).apply(lab[..., 0])
+    return cv.cvtColor(lab, cv.COLOR_LAB2BGR)
+
+
+def ruled(im, box, k, step=10, dark=False):
+    x0, y0, x1, y1 = box
+    im = clear(cv.resize(im[y0:y1, x0:x1], None, fx=k, fy=k, interpolation=cv.INTER_CUBIC), k, 4, dark)
     for axis, (a, b) in enumerate(((x0, x1), (y0, y1))):
         for v in range(-(-a // step) * step, b, step):
             p, long = int((v - a) * k), v % (5 * step) == 0
@@ -64,9 +72,7 @@ def beside(images, at, cams, c, lines, wide=980):
         x0, y0 = q[0] - [wide / 2 / k, tall / 2 / k]
         im = cv.imread(str((at / images[v]).resolve(strict=True)))
         g = cv.warpAffine(im, np.array([[k, 0, -k * x0], [0, k, -k * y0]]), (wide, tall), flags=cv.INTER_CUBIC)
-        lab = cv.cvtColor(g, cv.COLOR_BGR2LAB)
-        lab[..., 0] = cv.createCLAHE(2.0, (2, 2)).apply(lab[..., 0])
-        g = cv.cvtColor(lab, cv.COLOR_LAB2BGR)
+        g = clear(g, k, 2, bool(c.get("dark")))
         d = g.copy()
         for n, colour in zip(names, COLOURS):
             cv.polylines(d, [np.round((view.px(lines[n]) - [x0, y0]) * k * 16).astype(np.int32)], False, colour, 1, cv.LINE_AA, 4)
@@ -129,7 +135,7 @@ def run(src, dst):
             x, y = View(cams[v], side).px(np.asarray(c["at"], float)[None])[0]
             half = float(c.get("half", 70))
             if -half / 2 < x < cams[v]["width"] + half / 2 and -half / 2 < y < cams[v]["height"] + half / 2:
-                cuts.append(dict({k: c[k] for k in ("scale", "ruler", "side") if k in c}, photo=v, name=f"{c.get('name', 'at')}-{v}", box=[x - half, y - half, x + half, y + half]))
+                cuts.append(dict({k: c[k] for k in ("scale", "ruler", "side", "dark") if k in c}, photo=v, name=f"{c.get('name', 'at')}-{v}", box=[x - half, y - half, x + half, y + half]))
     check(cuts or files, "zoom: no photo shows that place")
     for i, c in enumerate(cuts):
         check(c.get("photo") in images and len(c.get("box", ())) == 4, "zoom: a cut needs photo and box [x0, y0, x1, y1] in photo pixels")
@@ -139,7 +145,7 @@ def run(src, dst):
         box = [max(0, x0), max(0, y0), min(w, x1), min(h, y1)]
         check(box[2] - box[0] > 8 and box[3] - box[1] > 8, f"zoom: box of cut {i + 1} lies outside {c['photo']} ({w} x {h})")
         k = float(c.get("scale", np.clip(1500 / max(box[2] - box[0], box[3] - box[1]), 1, 8)))
-        out = ruled(im, box, k, int(c.get("ruler", 10)))
+        out = ruled(im, box, k, int(c.get("ruler", 10)), bool(c.get("dark")))
         if sets:
             cam = cams[c["photo"]]
             side = {"right": 1, "left": -1}.get(c.get("side"), 1 if cam["matrix_world"][1][3] > 0 else -1)

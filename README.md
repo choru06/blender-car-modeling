@@ -15,7 +15,7 @@ A Codex skill and local Blender tools for reconstructing car proportions from ph
 1. **자료와 차 읽기** — 여러 각도의 사진과 제원을 모으고, 비율·덩어리·선의 역할을 [디자인 기준](blender-car-modeling/references/design.md)으로 먼저 읽는다. [`gather`](blender-car-modeling/references/gather.md)가 빠진 각도를 알려 주고 `frames`가 영상에서 쓸 장면을 고른다.
 2. **화각과 구도** — [`trace`](blender-car-modeling/references/trace.md)가 모든 사진의 카메라와 첫 선을 함께 푼다. 이 카메라는 선을 딸 때만이 아니라 면, 부품, 재질을 만질 때도 계속 기준이 된다.
 3. **초안** — 큰 선 몇 개로 차 전체를 먼저 세운다. 카메라가 풀린 뒤 15분 안에 거칠어도 전체 모습을 보는 것이 목표다.
-4. **큰 덩어리** — 외곽선과 큰 면부터 맞춘다. 차체는 크고 차분한 [면 몇 장](blender-car-modeling/references/sheets.md)이 선에서 만나는 구조다.
+4. **큰 덩어리** — 외곽선과 큰 면부터 맞춘다. [`outline`과 `settle`](blender-car-modeling/references/settle.md)이 차 윤곽, 선, 카메라, 면을 서로 대조해 함께 고친다. 면이 울면 다듬지 않고 어느 선이 틀렸는지 찾아 다시 딴다. 차체는 크고 차분한 [면 몇 장](blender-car-modeling/references/sheets.md)이 선에서 만나는 구조다.
 5. **선** — 눈금이 있는 확대 사진에서 읽은 점으로 [선을 딴다](blender-car-modeling/references/strokes.md). 범퍼나 램프처럼 각진 곳은 `joints`로 꼭짓점부터 푼다. 선은 직선, 완만한 곡선, 둥근 모서리라는 규칙으로만 저장되므로 손떨림이 남지 않는다. 사진에는 있는데 아무도 따지 않은 선은 누락 장부가 찾아낸다. 반사는 시점마다 움직이므로 걸러진다.
    디자인권으로 공개된 부품 도면이 있으면 [`partline`](blender-car-modeling/references/designs.md)이 범퍼, 램프, 그릴의 선을 도면에서 읽고 `seat`가 사진 카메라와 함께 차체 위 제자리에 놓는다. 이렇게 확정된 선은 면을 만들 때 밀려나지 않는다.
    캐릭터라인마다 꺾이는 세기를 사진의 명암과 비교해 각도로 알려 주므로 밋밋한 선이 남지 않는다.

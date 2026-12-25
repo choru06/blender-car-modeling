@@ -15,6 +15,9 @@ These points were asked for by users again and again. They hold for every body w
 | Other material or colour, other mesh | look | parts in the report |
 | Fuel door, tow cover, plates are cut too | inset, then gaps | still_only_drawn |
 | Roof rails and other bars are parts | sweeps | still_only_drawn |
+| Lines first. Ugly metal is a sign that a line is wrong: its depth, its edge, or that it is a mirror image. Metal is not smoothed over it | [settle](settle.md): the metal names the line, the line is read again, the metal is laid again | suspect, zoom.json |
+| The car fills its outline in every photo | [outline](settle.md) | outline_px, stage outline of `critique` |
+| A small part that crowds the edge of its panel does not bend the squares of that panel | it gets a net of its own and lies on the panel | parts in the report |
 | Lines are straight or calm curves, connected, mirrored. None sways, none has a hook at its end | [stroke](strokes.md) with bends 0 or 1, gaps first, then what crosses them | LINE_SWAYS, loose_ends, END_STANDS_OUT, wander in `critique` |
 | A moulding has one width from end to end, or changes it once and slowly | bands in [live](live.md) | gap between its two lines, measured along the whole length |
 | No edge of the photos is missing | stroke, wire | the ledger: missing.jpg of `critique` |

@@ -7,6 +7,7 @@ folds: lines where the metal only turns. The edge a photo shows there wanders wi
 
 from fnmatch import fnmatchcase
 import json
+import os
 from pathlib import Path
 
 import cv2
@@ -556,6 +557,22 @@ def _from(plan, f, dst):
     return os.path.relpath((Path(plan).resolve().parent / f).resolve(), Path(dst).resolve()).replace(os.sep, "/")
 
 
+def rebased(d, old, new, keys=("lines", "cameras", "details", "paint", "surface", "images", "body")):
+    """A live file that goes to another folder: whatever names a file beside the old place is named from the new one"""
+    old, new = Path(old).resolve(), Path(new).resolve()
+
+    def walk(x):
+        if isinstance(x, dict):
+            return {k: walk(v) for k, v in x.items()}
+        if isinstance(x, list):
+            return [walk(v) for v in x]
+        if isinstance(x, str) and 0 < len(x) < 300 and ("/" in x or "." in x or "\\" in x) and (old / x).exists():
+            return os.path.relpath((old / x).resolve(), new).replace(os.sep, "/")
+        return x
+
+    return {k: walk(v) if k in keys else v for k, v in d.items()}
+
+
 def summary(rows):
     if not rows:
         return dict(places=0)
@@ -623,12 +640,13 @@ def run(src, dst):
     # both times with the same rules: the nearest clear edge that belongs to no other line
     before = table(measure(7.0), lines, cams, sizes)
     log, bumps = [], {}
-    if spec.get("bands"):  # a moulding of one width
+    bands = spec.get("bands") or (plan or {}).get("bands") or {}
+    if bands:  # a moulding of one width
         import live
 
         B = {n: l.X.copy() for n, l in lines.items()}
-        live.banded(B, {b: r for b, r in spec["bands"].items() if b in B and r["beside"] in B})
-        for b in spec["bands"]:
+        live.banded(B, {b: r for b, r in bands.items() if b in B and r["beside"] in B})
+        for b in bands:
             if b in B:
                 lines[b] = Line(b, B[b])
     pairs = side_by_side(lines)
@@ -692,10 +710,7 @@ def run(src, dst):
         P = {k: np.asarray(p, float) for k, p in live_nodes.items() if not isinstance(p, str)}
         S, P = meet({n: X for n, X in C.items() if n in lines}, P, plan["panels"], L, plan["nodes"])
         C.update(S)
-        plan = dict(plan, lines="lines.json", cameras="request.json", nodes={**live_nodes, **{k: np.round(p, 3).tolist() for k, p in P.items()}})
-        for k in ("details",):  # files beside the old plan are found from here too
-            if plan.get(k):
-                plan[k] = [_from(base / spec["plan"], f, dst) for f in plan[k]]
+        plan = dict(rebased(plan, (base / spec["plan"]).resolve().parent, dst), lines="lines.json", cameras="request.json", nodes={**live_nodes, **{k: np.round(p, 3).tolist() for k, p in P.items()}})
         if isinstance(plan.get("surface", {}), dict):
             plan["surface"] = {**plan.get("surface", {}), "certain": "certain.json"}
         write(dst / "live.json", plan)
@@ -705,8 +720,6 @@ def run(src, dst):
     write(dst / "certain.json", certain(known, lines, cams, sizes))
     write(dst / "lines.json", {n: X.round(3).tolist() for n, X in C.items()})
     out_cams = {**world, **{v: as_world(c, sizes[v]) for v, c in cams.items()}}
-    import os
-
     write(dst / "request.json", dict(cameras=out_cams, images={v: os.path.relpath((at / images[v]).resolve(), dst.resolve()).replace(os.sep, "/") for v in cams}, paths=[]))
     issues, rows = [], per_line(after)
     for n, r in sorted(rows.items(), key=lambda x: -x[1]["disagree_mm"]):

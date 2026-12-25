@@ -37,6 +37,10 @@ Use a new output directory each time except for iterate, which manages numbered 
 | joints joints.json corners | [Corners first](strokes.md). Corner points read in every photo and the edges between them solved together, pressed faces kept flat, hooks and false depth avoided. |
 | flow flow.json seen | [The net before subdivision](topology.md), every part apart and every gap open at its real width. Marks leaning squares, poles and points at a gap without a partner. No Blender. |
 | peek peek.json seen | [Why does it look wrong](loop.md). Sections through the skin with the lines that pass, and the net over a photo. Two seconds, no Blender. |
+| outline outline.json rim1 | [The car cut out of every photo](settle.md), with the body as it stands drawn over it. Shows wrong cameras, wrong depths and missing bulges at one look. |
+| settle settle.json set1 | [Lines, cameras and metal correct each other](settle.md) until they agree with all photos and outlines. Writes the live file with the better lines. |
+| suspect live.json metal1 | One half of settle: calm metal through all lines, and which lines it does not believe. Ten seconds. |
+| adjust adjust.json round1 | The other half: all lines and cameras against all photos at once, with clicks along lines that were read again. |
 | critique critique.json seen | [The loop](loop.md). Model against every photo: outline, sheets, lines, edges nobody drew, how hard each character line turns, parts. Names the stage, the worst places and whether the last change helped. |
 | parts parts.json car | [Parts](parts.md): wheels, lamps, grille, mirrors, handles, interior as real geometry on the body. |
 | asset asset.json out | [Hand over](asset.md): doors, bonnet and gate on hinges, UVs, several densities, glb, fbx, usd. |
