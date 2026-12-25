@@ -7,11 +7,16 @@ line, and the car gets a hump where the mistake was.
 out of this come two things: names of lines to look at again in the photos, and a wish for every line point (which way, how far, how surely) that
 adjust takes together with what the photos say: "metal": "suspect1"."""
 
+from fnmatch import fnmatchcase
+from pathlib import Path
+
 import numpy as np
 from quality import flag, read, result, write
+from sheets import evidence
 
-STIFF = (3.0, 1.0, 0.3, 0.1, 0.03, 0.01)  # from very calm down to where a sheet follows anything
-NEAR, SHARE = 2.0, 0.8  # so many mm off counts as lying on it, and so many of the points have to
+import outline
+import shell_net
+from fit import from_world
 
 
 def points_of(S, g):
@@ -40,37 +45,65 @@ def stiff_fit(R, y, s2, K, rounds=40, first=30.0, last=2.0):
 def ask(S, g):
     """One sheet -> its points with how far they lie off the calm metal (mm, along the way out), or None if this sheet cannot judge"""
     f, P, names, V = points_of(S, g)
+    seen = S.rim.get(g, ()) if hasattr(S, "rim") else ()
+    if len(seen):  # where the metal stands against the background
+        P = np.vstack([P, [r["at"] + r["out"] * r["mm"] for r in seen]])
+        names = names + [{"~" + r["photo"]} for r in seen]
+        V = np.concatenate([V, [np.eye(3) * r["sure"] ** 2 for r in seen]])
     if len(P) < 12:
         return None
     wide = float(np.linalg.svd(P - P.mean(0), compute_uv=False)[1] / np.sqrt(len(P)) * 3.5)
     if wide < 70:  # a narrow strip turns with any of its edges
         return None
     uv, h = f.chart(P)
-    R, G = f.rows(uv), f.slope(P)
-    L = np.linalg.norm(G, axis=1)
-    s2 = np.einsum("ni,nij,nj->n", G, V, G) + 0.35**2
+    R = f.rows(uv)
     K = f.K if hasattr(f, "K") else f.energy()
     rest = S.rest.get(g)
     y = h - R @ rest if rest is not None else h
-    for stiff in STIFF:
-        r, w, A = stiff_fit(R, y, s2, K * stiff + np.eye(len(K)) * 1e-7)
-        off = r / L
-        if (np.abs(off) < NEAR).mean() >= SHARE:
-            break
-    else:
-        return None  # it follows its lines only when it may do anything. Then it holds two surfaces, and says nothing about lines
+    if not hasattr(f, "c"):  # nobody laid it yet. Its first shape only serves to know which way is out
+        f.c = np.linalg.solve(K * 0.1 + np.eye(len(K)) * 1e-7 + R.T @ R, R.T @ y) + (rest if rest is not None else 0)
+    G = f.slope(P)
+    L = np.linalg.norm(G, axis=1)
+    s2 = np.einsum("ni,nij,nj->n", G, V, G) + 0.35**2
+    stiff, w, _ = evidence(R, y, s2, K)
+    if stiff < 1e-3:  # it follows its lines only when it may do anything. Then it holds two surfaces, and says nothing about lines
+        return None
+    r, w, A = stiff_fit(R, y, s2 * 3.0, K * stiff + np.eye(len(K)) * 1e-7, first=12.0, last=2.5)
+    off = r / L
     sd = np.sqrt(np.einsum("ni,in->n", R, np.linalg.solve(A, R.T))) / L
     out = G / L[:, None]
     away = np.sign((out * (P - [np.clip(P[:, 0].mean(), -900, 900), 0, 700])).sum())  # which way leads out of the car
     return dict(sheet=str(g), stiff=stiff, P=P, names=names, off=off * away, out=out * away, sd=sd, know=np.sqrt(s2) / L)
 
 
+def laid(m):
+    """The net of the car lying on the sheets as they are now"""
+    S, P, quads = m["sheets_made"], m["points"].copy(), m["quads"]
+    T, n = np.zeros_like(P), np.zeros(len(P))
+    for g, f in S.made.items():
+        if not hasattr(f, "c") or g in S.silent:
+            continue
+        i = np.unique(quads[S.belongs == g])
+        flip = np.where(P[i, 1:2] < 0, [[1, -1, 1]], [[1, 1, 1]])
+        p = P[i] * flip
+        for _ in range(2):
+            s = f.slope(p)
+            p = p - np.clip(f.off(p) / (s**2).sum(1), -80, 80)[:, None] * s
+        T[i] += p * flip
+        n[i] += 1
+    P[n > 0] = T[n > 0] / n[n > 0, None]
+    return P
+
+
 def judge(sheets):
     """All sheets of a car -> {line: {sheet: rows}}, worst first"""
     found = {}
     for S in sheets:
+        S.silent = set()
         for g in S.made:
             r = ask(S, g)
+            if r is None:
+                S.silent.add(g)
             if r is None:
                 continue
             for i, ns in enumerate(r["names"]):
@@ -79,10 +112,14 @@ def judge(sheets):
     return found
 
 
-def wishes(found, least=1.5, most=160.0):
+def wishes(found, most=110.0, cuts=()):
     """What adjust can use: place, way, how far the metal lies from there, and how surely it says so"""
     out = {}
     for n, by in found.items():
+        if any(fnmatchcase(n, c) for c in cuts) and np.median([r[2] for rows in by.values() for r in rows]) < -6:
+            continue  # a pane sits a finger's breadth deep in its seal all the way round. That is no mistake
+        if n.startswith("~"):
+            continue
         for g, rows in by.items():
             for p, way, off, sd in rows:
                 if sd < 6 and abs(off) < most:
@@ -93,7 +130,7 @@ def wishes(found, least=1.5, most=160.0):
 def rows_of(found, least=4.0):
     out = []
     for n, by in found.items():
-        if n.startswith(("F_", "C_")):
+        if n.startswith(("F_", "C_", "~")):
             continue
         for g, rows in by.items():
             off = np.array([r[2] for r in rows])
@@ -111,10 +148,37 @@ def run(src, dst, spec=None):
 
     spec = dict(spec if spec is not None else read(src))
     if spec.get("surface") is not False:
-        spec["surface"] = {**(spec.get("surface") or {}), "light": 0}
+        spec["surface"] = {**(spec.get("surface") or {}), "light": 0, "ask": True, "whole": True}
     state = live.prepare(spec, src.parent)
     made, _ = live.build(state["spec"], state["C"], float(spec.get("sag_mm", 2)), state["cams"], None, None, state["ties"], quick=True)
-    found = judge([m["sheets_made"] for m in made if "sheets_made" in m])
+    sheets_ = [m["sheets_made"] for m in made if "sheets_made" in m]
+    found = judge(sheets_)
+    rims, dst = [], Path(dst)
+    dst.mkdir(parents=True, exist_ok=True)
+    O = spec["surface"].get("outline") if spec["surface"] else None
+    if O:
+        O = read(Path(src.parent / O).resolve(strict=True) / "outline.json")
+        whose, O = O["whose"], O["photos"]
+        world = read((src.parent / spec["cameras"]).resolve(strict=True))["cameras"]
+        cams, sizes = {v: from_world(world[v]) for v in O}, {v: (world[v]["width"], world[v]["height"]) for v in O}
+        for turn in range(2):  # what the outline changes changes where the outline is
+            rims = []
+            for m in made:
+                P = laid(m)
+                m["laid"] = P
+                rims += outline.against(P, m["quads"], m["owner"], shell_net.normals(P, m["quads"]), O, cams, sizes, whose)
+            if turn:
+                break
+            for S in sheets_:
+                S.rim = {}
+                for r in rims:
+                    if r["panel"] in S.root and r["round"]:
+                        S.rim.setdefault(S.root[r["panel"]], []).append(r)
+            found = judge(sheets_)
+        n = np.cumsum([0] + [len(m["laid"]) for m in made])
+        q = np.vstack([m["quads"] + k for m, k in zip(made, n)])
+        np.savez(dst / "skin.npz", points=np.vstack([m["laid"] for m in made]), tri=np.vstack([q[:, [0, 1, 2]], q[:, [0, 2, 3]]]))  # a rough body for depth and outlines
+        write(dst / "rim.json", [{k: (np.round(v, 3).tolist() if k in ("at", "out", "uv", "way") else round(v, 3) if isinstance(v, float) else v) for k, v in r.items()} for r in rims])
     rows, issues = rows_of(found), []
     places = []
     for r in rows:
@@ -127,10 +191,10 @@ def run(src, dst, spec=None):
     for q in places[:40]:
         flag(issues, "LINE_OFF_METAL", " ".join(q["lines"][:4]), "The metal around it is calm and these lines leave it here. Look at this place in every photo with zoom at. Where the photos show the line elsewhere, click it again for adjust. Where they show it exactly here, there is an edge or a step in the metal that is not drawn yet.", "REVIEW", mm=q["mm"], at_mm=q["at_mm"].astype(int).tolist())
     dst.mkdir(parents=True, exist_ok=True)
-    write(dst / "wishes.json", wishes(found))
+    write(dst / "wishes.json", wishes(found, cuts=(spec.get("surface") or {}).get("cuts", ())))
     write(dst / "zoom.json", dict(cuts=[dict(at=q["at_mm"].astype(int).tolist(), half_mm=max(90, 40 + 2 * q["mm"]), lines=q["lines"], name=f"{i + 1:02d}") for i, q in enumerate(places[:24])]))
     out = dict(status=result(issues), scope="Which lines the metal does not believe. It judges depth, which photos hardly show, and nothing on strips narrower than a hand", issues=issues, suspects=rows,
-               brief=dict(places=len(places), worst=[f"{' '.join(q['lines'][:3])} {q['mm']} mm" for q in places[:8]], next="zoom the places, click again what is wrong, then adjust with clicks and metal"))  # fmt: skip
+               sheets=[dict(sheet=str(g), panels=sorted(str(p) for p, r in m['sheets_made'].root.items() if r == g)) for m in made for g in m['sheets_made'].made], brief=dict(places=len(places), worst=[f"{' '.join(q['lines'][:3])} {q['mm']} mm" for q in places[:8]], next="zoom the places, click again what is wrong, then adjust with clicks and metal"))  # fmt: skip
     write(dst / "report.json", out)
     return out
 

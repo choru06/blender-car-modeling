@@ -8,6 +8,8 @@ from collections import Counter, defaultdict
 from fnmatch import fnmatchcase
 import numpy as np
 from scipy.linalg import LinAlgError, cho_factor, cho_solve
+from scipy.sparse import csc_matrix
+from scipy.sparse.linalg import splu
 from scipy.spatial import cKDTree
 from form import Belt, Flat, Form, half_ids
 from sheen import AIDS
@@ -77,7 +79,7 @@ class Growing:
         # how far a point may lie off for all we know: photos leave depth open, drawings do not
         self.sure = np.full(len(P), tight)
         for v, w in (W or {}).items():
-            self.sure[v] = np.clip(1 / np.sqrt(max(normal[v] @ w @ normal[v], 1e-6)), tight, CUT_MM if v in cut else 5.0)
+            self.sure[v] = np.clip(1 / np.sqrt(max(normal[v] @ w @ normal[v], 1e-6)), tight, CUT_MM if v in cut else 2.5)  # what a photo cannot say is no leave to join two panels
         self.kept, self.cut = {}, set(cut)
         self.metal = {p: metal_of(metal, [p]) for p in self.panels} if metal else {}
 
@@ -92,7 +94,7 @@ class Growing:
         size = np.linalg.norm(n, axis=1)
         lean = (n @ way) / (size + 1e-9)
         # every panel by itself has to face that way. In a long sheet a small piece round the corner would pass unnoticed
-        round_corner = any((self.way[p] @ way) / (np.linalg.norm(self.way[p]) + 1e-9) < np.cos(np.radians(48)) for p in k)
+        round_corner = any((self.way[p] @ way) / (np.linalg.norm(self.way[p]) + 1e-9) < np.cos(np.radians(38)) for p in k)
         out = None
         if round_corner:
             pass
@@ -125,6 +127,20 @@ class Growing:
         s = self.sheet(group)
         return np.inf if s is None else max(float(np.percentile(list(s[1].values()), 92)), 0.4 * max(s[1].values()))
 
+    def agree(self, a, b):
+        """Whether one sheet serves both as well as each its own. Taken together a small panel round the corner drowns in the good news of a large one"""
+        s = self.sheet(set(a) | set(b))
+        if s is None:
+            return False
+        for g in (a, b):
+            alone = self.sheet(g)
+            ids = {int(v) for p in g for v in self.at[p]} & set(s[1])
+            if ids and not (alone is None and len(g) == 1 and self.metal):
+                e = float(np.percentile([s[1][v] for v in ids], 92))
+                if e > max(1.0, 0.7 + (0 if alone is None else self.fits(g) / 1.3)):
+                    return False
+        return True
+
     def turns(self, a, b, ids):
         """Degrees between two sheets at every point of the border they share"""
         s, t = self.sheet(a), self.sheet(b)
@@ -137,7 +153,7 @@ class Growing:
         return np.degrees(np.arccos(np.clip((g * h).sum(1), -1, 1)))
 
 
-def groups(quads, owner, on, folds, P, said=None, W=None, say=None, step=(700.0, 350.0), cuts=(), metal=None):
+def groups(quads, owner, on, folds, P, said=None, W=None, say=None, step=(700.0, 350.0), cuts=(), metal=None, kinds=None):
     """panel -> sheet. Panels grow together over helper lines and shut lines where one calm sheet explains both, never across a crease"""
     panels = sorted(set(owner))
     faces = defaultdict(list)
@@ -183,6 +199,8 @@ def groups(quads, owner, on, folds, P, said=None, W=None, say=None, step=(700.0,
     for p in panels:
         parts[root[p]].add(p)
     apart = {k for k in crease}
+    if kinds:  # glass in its seal lies flush and is only cut in. Anything else of another make is another part
+        apart |= {k for k in touch if kinds.get(k[0]) != kinds.get(k[1]) and not (names[k] and all(any(fnmatchcase(n, c) for c in cuts) for n in names[k]))}
     no = set()
 
     def one(ra, rb):
@@ -195,7 +213,7 @@ def groups(quads, owner, on, folds, P, said=None, W=None, say=None, step=(700.0,
         ra, rb = root[a], root[b]
         if names[a, b] or ra == rb or a in fixed or b in fixed or any(tuple(sorted((x, y))) in apart for x in parts[ra] for y in parts[rb]):
             continue
-        if grow.fits(parts[ra] | parts[rb]) < max(2.5, 1.5 * max(grow.fits(parts[ra]), grow.fits(parts[rb]))):  # but for a strip that winds around an opening, which no single sheet can follow
+        if grow.agree(parts[ra], parts[rb]):  # but for a strip that winds around an opening, which no single sheet can follow
             one(ra, rb)
     while True:  # the pair that fits best grows together first
         best = None
@@ -208,7 +226,7 @@ def groups(quads, owner, on, folds, P, said=None, W=None, say=None, step=(700.0,
                 no.add((ra, rb))
                 continue
             miss = grow.fits(A | B)
-            if miss > max(1.0, 1.15 * max(grow.fits(A), grow.fits(B))):
+            if not grow.agree(A, B) or miss > max(1.0, min(1.15 * max(grow.fits(A), grow.fits(B)), 3.5)):  # what fits no sheet by itself takes no neighbour in
                 no.add((ra, rb))
                 continue
             rank = miss - min(long, 800) / 800
@@ -226,7 +244,7 @@ def groups(quads, owner, on, folds, P, said=None, W=None, say=None, step=(700.0,
             if (a, b) in touch and root[a] != root[b]:
                 ids = np.array(sorted(ids), int)
                 for v, d in zip(ids.tolist(), grow.turns(tuple(parts[root[a]]), tuple(parts[root[b]]), ids)):
-                    say["at"][v] = max(say["at"].get(v, 0.0), float(d) * grow.tight / grow.sure[v])
+                    say["at"][v] = max(say["at"].get(v, 0.0), float(d) - 3.0 * float(grow.sure[v] - grow.tight))  # a poorly known depth turns a sheet by a few degrees, it makes no 40 degree corner
         say["groups"] = {r: dict(panels=sorted(p), miss=round(grow.fits(p), 2)) for r, p in parts.items()}
         say["turns"] = [dict(line=names[k].most_common(1)[0][0], panels=list(k), deg=round(d, 1)) for k, d in sorted(hidden.items(), key=lambda x: -x[1]) if d > grow.hinge and names[k]]
     return {p: root[p] for p in panels}
@@ -243,6 +261,30 @@ def span_wide(f):
     return f.t[0][-1] - f.t[0][0] > 1200
 
 
+def evidence(R, y, s2, K, stiff=(10.0, 3.0, 1.0, 0.3, 0.1, 0.03, 0.01, 3e-3, 1e-3, 3e-4), c=3.0, alike=3.0):
+    """How stiff a sheet is, told by its lines and not by taste: the stiffness under which these heights, as well as each is known, are most likely
+    (restricted maximum likelihood, the way smoothing splines are set). A few points that fit no calm sheet get no say, at a price.
+    alike: neighbours on one line err together -> stiffness, how likely each was"""
+    s2 = s2 * alike
+    lam = np.linalg.eigvalsh(K)
+    rank = int((lam > lam[-1] * 1e-9).sum())
+    best, says = None, []
+    w = np.ones(len(y))
+    for k in stiff:
+        P = K * k + np.eye(len(K)) * 1e-7
+        w = np.ones(len(y))
+        for _ in range(12):
+            A = P + R.T @ (R * (w / s2)[:, None])
+            z = np.linalg.solve(A, R.T @ (w / s2 * y))
+            r = (y - R @ z) ** 2 / s2
+            w = 1 / (1 + r / c**2) ** 2
+        L = -0.5 * float((w * r).sum() + c**2 * ((np.sqrt(w) - 1) ** 2).sum() + z @ P @ z) + 0.5 * rank * np.log(k) - 0.5 * float(np.linalg.slogdet(A)[1])
+        says.append(L)
+        if best is None or L > best[0]:
+            best = L, k, w
+    return best[1], best[2], says
+
+
 class Sheets:
     """All sheets of one part of the car"""
 
@@ -256,7 +298,7 @@ class Sheets:
         told = {g: (v if isinstance(v, dict) else dict(panels=v)) for g, v in (spec.get("sheets") or {}).items()}
         long_, high = spec.get("step_mm", (700.0, 350.0))
         self.grown = {}
-        root = self.root = groups(quads, who, on, folds, P, {g: v["panels"] for g, v in told.items()}, W, self.grown, (long_, high), tuple(spec.get("cuts", ())), spec.get("metal"))
+        root = self.root = groups(quads, who, on, folds, P, {g: v["panels"] for g, v in told.items()}, W, self.grown, (long_, high), tuple(spec.get("cuts", ())), spec.get("metal"), spec.get("kinds"))
         own = {}
         for g, v in told.items():
             for p, r in root.items():
@@ -265,6 +307,11 @@ class Sheets:
         self.belongs = np.array([root[w] for w in who], object)
         self.of, self.made, self.log, self.lit, self.plan, self.more, self.give = {}, {}, {}, {}, {}, {}, {}
         self.tried, self.settled, self.soft, self.rest = {}, set(), {}, {}
+        self.rim = {}
+        for r in spec.get("rim") or ():  # where a photo shows the metal against the background, see outline.py
+            g = root.get(r["panel"])
+            if g is not None and r["round"]:
+                self.rim.setdefault(g, []).append(dict(r, at=np.asarray(r["at"], float), out=np.asarray(r["out"], float)))
         calm = float(spec.get("calm", 1.0))
         ring = Belt(P[half_ids(P)]) if np.ptp(P[:, 0]) > 2500 else None
         for g in sorted(set(self.belongs)):
@@ -472,6 +519,20 @@ class Sheets:
                 for x in range(3):
                     i = [pos[v] + x for v in (a, b, c)]
                     base[np.ix_(i, i)] += np.outer(w, w) / (0.8**2)
+        # Two lines close to each other err together. Let go one by one they would swallow the strip between them
+        if len(lines) > 3:
+            at_ = np.array([self.P0[v] for v in lines])
+            next_ = {tuple(sorted((int(a), int(b)))) for seq in self.on.values() for a, b in zip(seq[:-1], seq[1:])}
+            for i, j in cKDTree(at_).query_pairs(26.0):
+                a, b = lines[i], lines[j]
+                if tuple(sorted((a, b))) in next_:
+                    continue
+                w = 1 / (0.4 + 0.15 * float(np.linalg.norm(at_[i] - at_[j]))) ** 2
+                p, q = pos[a] + np.arange(3), pos[b] + np.arange(3)
+                base[p, p] += w
+                base[q, q] += w
+                base[p, q] -= w
+                base[q, p] -= w
         for v in lines:
             i = pos[v]
             w = np.eye(3) / (0.8 if v in self.fixed else 0.05) ** 2 if v in self.given else self.W.get(v, np.eye(3) / 40.0**2)
@@ -539,6 +600,20 @@ class Sheets:
                     J = J[:, cols]
                     A[np.ix_(cols, cols)] += J.T @ J / 0.5**2
                     b[cols] -= J.T @ r0 / 0.5**2
+            for g, rows in self.rim.items():
+                if g not in at:
+                    continue
+                f = self.made[g]
+                p = np.array([r["at"] + r["out"] * r["mm"] for r in rows])
+                uv, h = f.chart(p)
+                R = f.rows(uv)
+                L = np.ones(len(p)) if first and turn == 0 else np.linalg.norm(f.slope(p), axis=1)
+                sd = np.array([r["sure"] for r in rows])
+                off = (h - R @ self.c[at[g]]) / L / sd
+                wide = max(3.0, 12.0 - 3 * turn) if first else 3.0
+                w = 0.4 / (1 + (0 if first and turn == 0 else 1) * (off / wide) ** 2) ** 2 / (L * sd) ** 2
+                A[at[g], at[g]] += R.T @ (R * w[:, None])
+                b[at[g]] += R.T @ (w * h)
             # where no crease lies between two sheets, the way across is the same on both sides
             for g, ii in by.items():
                 p = now[ii]
@@ -575,8 +650,8 @@ class Sheets:
             if light and turn >= (1 if first else 0):
                 self.shine(light, X, others, at, n, A, b, trust)
             try:
-                z = cho_solve(cho_factor(A, check_finite=False), b, check_finite=False)
-            except LinAlgError:
+                z = splu(csc_matrix(A)).solve(b) if size > 3000 else cho_solve(cho_factor(A, check_finite=False), b, check_finite=False)  # a sheet knows only its own lines, so most of it is empty
+            except (LinAlgError, RuntimeError):
                 z = np.linalg.solve(A, b)
             step = 1.0 if first and turn == 0 or not light else 0.7
             self.c = self.c + step * (z[:n] - self.c)
@@ -692,6 +767,34 @@ class Sheets:
             f.K = f.energy()
         return (f.K if g not in self.give else f.uneven(self.give[g])) * self.soft[g] + np.eye(f.n0) * 1e-7
 
+    def told(self, g):
+        """What one sheet was told: rows, heights, how well each is known (mm² along the height), whose the points are, where, and which way is out"""
+        f, on = self.made[g], [v for v in self.of if g in self.of[v] and v in self.real]
+        far = lambda v: np.linalg.inv(self.W[v]) if v in self.W else np.eye(3) * (0.8**2 if v in self.fixed else 0.05**2 if v in self.given else 40.0**2)
+        rows = [(self.P0[v], {n for n in self.real[v] if not n.startswith("F_")}, far(v)) for v in on]
+        for a, b, t, X in (x[:4] for x in self.more.get(g, ())):
+            rows.append((X, {n for n in self.real[a] & self.real[b] if not n.startswith("F_")}, (1 - t) * far(a) + t * far(b)))
+        rows = [r for r in rows if r[1]]
+        rows += [(r["at"] + r["out"] * r["mm"], {"~" + r["photo"]}, np.eye(3) * r["sure"] ** 2 * 2.5) for r in self.rim.get(g, ())]
+        if len(rows) < 6:
+            return None
+        P, V = np.array([r[0] for r in rows]), np.array([r[2] for r in rows])
+        uv, h = f.chart(P)
+        R, G = f.rows(uv), f.slope(P)
+        if self.rest.get(g) is not None:
+            h = h - R @ self.rest[g]
+        return R, h, np.einsum("ni,nij,nj->n", G, V, G) + 0.35**2, [r[1] for r in rows], P, G
+
+    def weigh(self):
+        """Sets every sheet as stiff as its lines say it is, before all are laid together"""
+        for g, f in self.made.items():
+            if not hasattr(f, "K"):
+                f.K = f.energy()
+            t = self.told(g)
+            if t is not None:
+                self.soft[g] = float(evidence(*t[:3], f.K)[0])
+        return self
+
     def loosen(self, g, places, by=5.0):
         """Lets a sheet give way where it leaves its lines, and only there: around these places, [point, how badly 0..1]"""
         f = self.made[g]
@@ -727,6 +830,12 @@ class Sheets:
                     bad[g].append((self.P0[v], float(x @ self.W[v] @ x) / 4 if v in self.weighed else aside(self.W[v], x)))  # what is known by its own spread may lie two of them off
         for g, (p, r) in self.beyond().items():
             bad[g] += list(zip(p, ((r / 0.4) ** 2).tolist()))  # these lines are known, a sheet has to meet them
+        for g, rows in self.rim.items():
+            if g in self.made:
+                p = np.array([r["at"] + r["out"] * r["mm"] for r in rows])
+                f = self.made[g]
+                r_ = f.off(p) / np.linalg.norm(f.slope(p), axis=1) / np.array([r["sure"] for r in rows])
+                bad[g] += [(q, float(min(x * x / 4, 9.0))) for q, x in zip(p, r_)]
         changed = False
         for g, rows in bad.items():
             r = np.array([x[1] for x in rows])

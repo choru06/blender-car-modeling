@@ -95,7 +95,7 @@ class Paint:
         ok &= np.linalg.norm(X - eye, axis=1) < near + 45
         self.at = np.flatnonzero(ok)
         p = uv[self.at].astype(np.float32)
-        look = lambda im: cv.remap(im, p[None, :, 0], p[None, :, 1], cv.INTER_LINEAR)[0] if len(p) else np.zeros(0)  # a sheet may show nothing of a body that is only half there
+        look = lambda im: np.concatenate([cv.remap(im, q[None, :, 0], q[None, :, 1], cv.INTER_LINEAR)[0] for q in np.array_split(p, len(p) // 30000 + 1)]) if len(p) else np.zeros(0)  # a sheet may show nothing of a body that is only half there
         self.g = look(grey).astype(float)
         self.eye = eye
         self.co = None

@@ -261,7 +261,7 @@ def edges(patches, tol):
                              length=abs(p["b"] - p["a"]) * p["path"].length)
                     )  # fmt: skip
     for r in rows:
-        check(len(r["users"]) <= 2, f"{sorted(r['names'])}: more than two patches share this edge")
+        check(len(r["users"]) <= 2, f"{sorted(r['names'])}: more than two patches share this edge, {', '.join(map(str, r['users']))} near {np.round(r['probe'].mean(0)).astype(int).tolist()}. Two corners there have fallen together")
     return rows
 
 

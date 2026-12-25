@@ -1,5 +1,6 @@
 """Lines in, body out, for an agent. Every change is a command on a line, the answer is numbers and one picture. Polygons are never touched."""
 
+import re
 from collections import defaultdict
 from fnmatch import fnmatchcase
 import numpy as np
@@ -456,9 +457,11 @@ def material(owner, look):
     return next((c for p, c in look if fnmatchcase(o, p)), "paint")
 
 
-def parts_of(plan, lines, look):
+def parts_of(plan, lines, look, lids=None):
     """Panels of one material that touch are one part. Glass, plastic and paint are bolted together on a real car, not grown together,
     so each part gets a mesh of its own. They share the drawn line between them, never the rhythm of their polygons."""
+    lids = lids or {}  # a reflector set into black plastic is laid together with it. It gets its own mesh where the gap parts them
+    of = lambda k: material(lids.get(k, k), look)
     raw = cage.net.resolve(cage.layout(plan, lines)[0], lines.curves)
     edge = {p["id"]: np.vstack([q["path"].at(np.linspace(q["a"], q["b"], max(3, int(abs(q["b"] - q["a"]) * q["path"].length / 8)))) for s in p["sides"] for q in s]) for p in raw}
     ids = list(edge)
@@ -466,14 +469,14 @@ def parts_of(plan, lines, look):
     for a, k in enumerate(ids):
         tree = cKDTree(edge[k])
         for n in ids[:a]:
-            if material(k, look) == material(n, look) and (tree.query(edge[n])[0] < 6).sum() >= 4:  # an edge, not only a corner
+            if of(k) == of(n) and (tree.query(edge[n])[0] < 6).sum() >= 4:  # an edge, not only a corner
                 old, new = group[n], group[k]
                 group = {x: new if g == old else g for x, g in group.items()}
     out = defaultdict(list)
     for k in ids:
         out[group[k]].append(k)
     size = {g: sum(np.prod(np.sort(np.ptp(edge[k], axis=0))[1:]) for k in v) for g, v in out.items()}
-    return [(material(g, look), out[g], size[g]) for g in sorted(out, key=lambda g: (material(g, look) != "paint", -size[g]))]
+    return [(of(g), out[g], size[g]) for g in sorted(out, key=lambda g: (of(g) != "paint", -size[g]))]
 
 
 def inset(spec, C, name, panel):
@@ -674,7 +677,7 @@ def as_known(on, P, C, certain, given):
 def on_sheets(m, C, on, pairs, side, W, fold_spec, middle, given, done, paint, look, along, folds, surface, gaps=()):
     """Primary sheets that cross in the drawn edges. See sheets.py"""
     P, quads = m["points"], m["quads"]
-    ok = {"stiff", "steady", "step_mm", "sheets", "light", "depth_mm", "laid", "photo_mm", "finer", "firm_when_fine", "firm_small", "camera_mm", "sure", "fixed", "fixed_mm", "calm", "cuts", "certain", "metal"}
+    ok = {"stiff", "steady", "step_mm", "sheets", "light", "depth_mm", "laid", "photo_mm", "finer", "firm_when_fine", "firm_small", "camera_mm", "sure", "fixed", "fixed_mm", "calm", "cuts", "certain", "metal", "evidence", "whole", "ask", "kinds", "outline", "rim"}
     check(set(surface) <= ok, "surface holds " + ", ".join(sorted(ok)))
     firm = float(surface.get("depth_mm", 7.0))
     shut = {int(v) for n, seq in on.items() if any(fnmatchcase(n.rstrip("~"), k) for k in gaps) for v in seq} - {int(v) for n, seq in on.items() if any(fnmatchcase(n.rstrip("~"), k) for k in fold_spec) for v in seq}
@@ -696,12 +699,23 @@ def on_sheets(m, C, on, pairs, side, W, fold_spec, middle, given, done, paint, l
     W = {v: exact[v] if v in exact else w + np.eye(3) / sure.get(v, 5 * firm if v in shut else firm) ** 2 for v, w in W.items()}  # how deep any other shut line lies is said by the sheets it is cut into
     for v in sheets.cut_points(on, surface.get("cuts", ())) - given:  # the metal is made first and cut afterwards: a cut lies on it wherever it is
         if v in W:
+            if v in exact:  # its own spread already says what is open. It may lie a little below the metal, as glass in its seal does
+                W[v] = np.linalg.inv(np.linalg.inv(W[v]) + np.outer(N[v], N[v]) * 5.0**2)
+                continue
             S = np.eye(3) - np.outer(N[v], N[v])
             W[v] = S @ W[v] @ S + np.outer(N[v], N[v]) / sheets.CUT_MM**2
     made = sheets.Sheets(P, quads, m["owner"], on, W, fold_spec, middle, given, surface)
     made.fixed, made.weighed = known, set(exact)
-    made.along(pairs, side, C).fit()
-    for _ in range(int(surface.get("finer", 7))):
+    made.along(pairs, side, C)
+    if surface.get("ask"):  # only what the sheets are told, before any of them gives way
+        m["forms"], m["sheets_made"], m["strain"] = {}, made, {}
+        return P, P, dict(lines_mm={})
+    made.fit()
+    if exact and surface.get("evidence", True):
+        made.weigh()
+        del made.c, made.d
+        made.fit()
+    for _ in range(int(surface.get("finer", 3 if exact else 7))):
         if not made.finer():
             break
         made.fit()
@@ -813,6 +827,22 @@ def renet(m, n, C, fold_spec, gaps, carve):
     n["turned"], n["control"], n["target"], n["points"], n["names"] = turned.report, V, X, X, n["names"] | m["names"]
     n["fair"] = dict(m.get("fair") or {}, lines_mm={**(m.get("fair") or {}).get("lines_mm", {}), **went})
     return n
+
+
+def laid_on(name, host, m, plan, C, lines, sag, folds, kind, proud=1.2):
+    """A small part that lies on its panel instead of being set into it: a net of its own on the same metal, a little proud"""
+    sides = [f"{name}_{i}: {name}.{i} > {name}.{(i + 1) % 4}" for i in range(4)]
+    long_ = min(np.linalg.norm(np.diff(np.asarray(C[f"{name}_{i}"]), axis=0), axis=1).sum() for i in range(4))
+    n = cage.build(dict(plan, panels={name: sides}, even_mm=float(np.clip(long_ / 2, 14, 60)), snap_mm=3, weave=True, detach=[], carve={}), lines, sag)
+    n["rim"] = rims(n["quads"])
+    fasten(n, {})
+    n["edges_made"] = crisp(n, folds, ())
+    n = renet({"sheets_made": m["sheets_made"], "names": set()}, n, C, folds, (), {name: host})
+    N = net.normals(n["points"], n["quads"])
+    N *= np.sign((N * (n["points"] - [np.clip(n["points"][:, 0].mean(), -900, 900), 0, 700])).sum())
+    for k in ("points", "target", "control"):
+        n[k] = n[k] + proud * N
+    return dict(n, kind=kind)
 
 
 def even_out(m, C, strength, middle, cams, paint=None, look=(), done=(), knobs=None, forms=None, fold_spec=None, lawless=False):
@@ -1037,7 +1067,7 @@ def build(spec, C, sag, cams=None, paint=None, parts=None, ties=(), quick=False)
         cage.complete(plan, lines)
     strength = float(spec.get("fair", 1.0))
     check(0 <= strength <= 100, "Use fair from 0 (lines rigid) to 100")
-    groups = parts_of(plan, lines, look)
+    groups = parts_of(plan, lines, look, spec.get("carve"))
     first = list(dict.fromkeys(g[0] for g in groups))[:parts]
     groups = [g for g in groups if g[0] in first]
     knobs = {k: spec.get(k) or {} for k in ("calm", "loose", "trust", "hold")}
@@ -1047,6 +1077,12 @@ def build(spec, C, sag, cams=None, paint=None, parts=None, ties=(), quick=False)
     ends = np.vstack([X for X in C.values()])
     about = [float(ends[:, 0].mean()), float(np.median(ends[:, 2]))]
     made, done, used, beside, later = [], set(), set(), defaultdict(list), []
+    # The metal of the whole car at once, whatever it is made of. One part after the other means that glass has to live with a border the paint has already settled
+    whole = surface is not None and surface.get("whole", bool(surface.get("certain"))) and len(groups) > 1 and strength and spec.get("weave", True) and plan.get("even_mm")
+    real_groups = groups
+    if whole:
+        surface = {**surface, "kinds": {i: g[0] for g in groups for i in g[1]}}
+        groups = [("whole", [i for g in groups for i in g[1]], max(g[2] for g in groups))]
     for k, (kind, ids, size) in enumerate(groups):
         part = dict(plan, panels={i: plan["panels"][i] for i in ids}, rows={i: r for i, r in plan["rows"].items() if i in ids}, part_of_car=about)
         if "even_mm" in part:  # a small part needs smaller squares to keep its corners
@@ -1065,7 +1101,7 @@ def build(spec, C, sag, cams=None, paint=None, parts=None, ties=(), quick=False)
             for n, L in lines.curves.items():
                 C.setdefault(n, L.p)
             before = {n: X.copy() for n, X in C.items()}
-            m["control"], m["target"], m["fair"] = even_out(m, C, strength, middle, cams, paint if k == 0 and kind == "paint" else None, look, done, knobs, {n: f for n, f in (spec.get("forms") or {}).items() if any(fnmatchcase(str(o).split("~")[0].split(".")[0], k) for o in set(m["owner"]) for k in f.get("panels", ()))}, folds)
+            m["control"], m["target"], m["fair"] = even_out(m, C, strength, middle, cams, paint if k == 0 and kind in ("paint", "whole") else None, look, done, knobs, {n: f for n, f in (spec.get("forms") or {}).items() if any(fnmatchcase(str(o).split("~")[0].split(".")[0], k) for o in set(m["owner"]) for k in f.get("panels", ()))}, folds)
             m["points"] = m["target"]
             done |= m["names"]
             carve = {n: p for n, p in (spec.get("carve") or {}).items() if p in ids}
@@ -1075,6 +1111,7 @@ def build(spec, C, sag, cams=None, paint=None, parts=None, ties=(), quick=False)
             if tidy:
                 tie(C, [x for x in ties if x[0] in m["names"] and x[2] in done])
             if quick:  # only the metal between the lines, which is all that is needed to judge the lines
+                car = m
                 made.append(dict(m, kind=kind))
                 if k + 1 < len(groups):
                     plan["nodes"] = follow(plan["nodes"], before, C, done)
@@ -1083,14 +1120,30 @@ def build(spec, C, sag, cams=None, paint=None, parts=None, ties=(), quick=False)
             if tidy or k + 1 < len(groups):
                 plan["nodes"] = follow(plan["nodes"], before, C, done)
                 lines = drawing()
+            if whole:
+                car = m
+                break
             if tidy:
                 later.append((k, part, even, carve))
         else:
             m["control"], m["target"] = cage.push(m["topo"], m["points"], 25, {v for e in m["on_line"] for v in e})
         m["kind"] = kind
         made.append(m)
-    if quick:
+    if quick and not whole:
         return made, lines
+    if quick and surface.get("ask"):
+        return [dict(car, kind="whole")] if whole else made, lines
+    if whole:  # one metal, but every material is a mesh of its own
+        groups = real_groups
+        for k, (kind, ids, size) in enumerate(groups):
+            part = dict(plan, panels={i: plan["panels"][i] for i in ids}, rows={i: r for i, r in plan["rows"].items() if i in ids}, part_of_car=about)
+            part["even_mm"] = float(np.clip(np.sqrt(size) / 4, min(40.0, part["even_mm"]), part["even_mm"]))
+            n = cage.build(dict(part, rows={}), lines, sag)
+            n["rim"] = rims(n["quads"])
+            made.append(dict({x: car[x] for x in ("sheets_made", "depth_open", "forms", "strain", "paint", "fair") if x in car and (k == 0 or x != "strain")}, **{x: n[x] for x in ("points", "quads", "on_line", "rim", "names")}, kind=kind))
+            later.append((k, part, part["even_mm"], {n: p for n, p in (spec.get("carve") or {}).items() if p in ids}))
+    if quick:  # the nets were only a trial: does everything still have its place now that the metal has moved the lines?
+        return [dict(car, kind="whole")], lines
     # Now that all sheets and lines stand the final nets are laid. Paint sets the steps, narrow strips take them on both sides,
     # and what is one plain panel, like glass, comes last, because it can take any
     if later and spec.get("bands"):  # the sheets have moved each line a little in its own way. A moulding gets its one width back
@@ -1100,11 +1153,22 @@ def build(spec, C, sag, cams=None, paint=None, parts=None, ties=(), quick=False)
         tie(C, ties)
         plan["nodes"] = follow(plan["nodes"], before, C, set(spec["bands"]))
     over_there = [p for k, _part, even, _carve in later for p in banks(made[k], even, C)]
+    loose_lids = []
     for k, part, even, carve in sorted(later, key=lambda x: (x[0] > 0, len(x[1]["panels"]) == 1 and not slim(made[x[0]], x[2]), -groups[x[0]][2])):
         m = made[k]
         plan["nodes"] = on_their_lines(plan["nodes"], part["panels"], C)
         lines = drawing()
-        n = cage.build(dict(part, beside=beside, banks=over_there, even_mm=even, nodes=plan["nodes"], snap_mm=3, weave=True, carve=carve, detach=[g for g in spec.get("gaps") or {} if not any(fnmatchcase(f"{c}_0", g) for c in carve)]), lines, sag)
+        apart = {}
+        while True:
+            try:
+                n = cage.build(dict(part, beside=beside, banks=over_there, even_mm=even, nodes=plan["nodes"], snap_mm=3, weave=True, carve=carve, detach=[g for g in spec.get("gaps") or {} if not any(fnmatchcase(f"{c}_0", g) for c in carve)]), lines, sag)
+                break
+            except ValueError as error:
+                crowded = [c for c in carve if "No calm block" in str(error) and re.search(rf"\b{re.escape(c)}\b", str(error))]
+                if not crowded:
+                    raise
+                apart |= {c: carve[c] for c in crowded}  # too close to an edge to be set in. Bending the squares of the panel around it would spoil both
+                carve = {c: p for c, p in carve.items() if c not in apart}
         used |= n["names"]
         n["rim"] = rims(n["quads"])
         fasten(n, spec.get("gaps", {}))
@@ -1112,6 +1176,11 @@ def build(spec, C, sag, cams=None, paint=None, parts=None, ties=(), quick=False)
         made[k] = dict(renet(m, n, C, folds, tuple(spec.get("gaps") or ()), carve), kind=m["kind"])
         for name, X in sides_of(made[k]).items():  # the next part takes its steps from this one, so the squares meet across the gap
             beside[name] += X
+        loose_lids += [(c, m) for c in apart]
+    for c, host in loose_lids:
+        plan["nodes"] = {**plan["nodes"], **{f"{c}.{i}": np.asarray(C[f"{c}_{i}"][0]).tolist() for i in range(4)}}
+        made.append(laid_on(c, spec["carve"][c], host, dict(plan, rows={}, part_of_car=about), C, drawing(), sag, folds, material(c, spec.get("look") or [])))
+        used |= {f"{c}_{i}" for i in range(4)}
     for m in made:
         press(m, folds, C)
         m["edges_made"] = [x for x in rolled(m, int(spec.get("level", 3))) if x["line"] in folds]
@@ -1347,7 +1416,7 @@ def prepare(spec, base):
         table = cage.Lines({n: dict(points_mm=X.tolist(), cyclic=False) for n, X in C.items()}, {})
         casing.framed(spec, C, lambda k: cage.locate(spec["nodes"][k], table, {}) if isinstance(spec["nodes"].get(k), str) else np.asarray(spec["nodes"][k], float))
     cams = read((base / spec["cameras"]).resolve(strict=True))["cameras"] if spec.get("cameras") else None
-    for k in ("certain", "metal"):
+    for k in ("certain", "metal", "rim"):
         if isinstance(spec.get("surface"), dict) and isinstance(spec["surface"].get(k), str):
             spec["surface"] = dict(spec["surface"], **{k: read((base / spec["surface"][k]).resolve(strict=True))})
     if cams:
@@ -1457,7 +1526,8 @@ def banded(C, bands):
         if len(mm) > 2:
             wide = gaussian_filter1d(wide, 60 / step, mode="nearest")
         fade = float(r.get("fade_mm", 0))
-        far = np.minimum(fine[i] - fine[i[0]], fine[i[-1]] - fine[i])
+        ends = [fine[i] - fine[i[0]] if abs(B[0, 1]) > 1 else 1e9, fine[i[-1]] - fine[i] if abs(B[-1, 1]) > 1 else 1e9]  # on the middle of the car a strip does not end
+        far = np.minimum(*ends)
         k = np.clip(far / fade, 0, 1)[:, None] if fade else 1.0
         new = B.copy()
         new[i] = B[i] + k * (P + wide[:, None] * way - B[i])

@@ -282,13 +282,20 @@ def kinks(path, a, b, least=32.0, reach=22.0):
 
 
 def pin(patches):
-    """Put a cage point on every such corner, so the rhythm of the quads cannot step over it."""
-    found = {}
+    """Put a cage point on every such corner, so the rhythm of the quads cannot step over it. Where another panel has a corner just there, it is that one"""
+    found, known = {}, defaultdict(set)
+    for q in (q for p in patches for side in p["sides"] for q in side if not q["bridge"]):
+        known[q["path"].name] |= {q["a"], q["b"]}
     for p in patches:
         for n, side in enumerate(p["sides"]):
             made = []
             for q in side:
-                marks = [q["a"], *([] if q["bridge"] else kinks(q["path"], q["a"], q["b"])), q["b"]]
+                lo, hi = sorted((q["a"], q["b"]))
+                inner = [] if q["bridge"] else kinks(q["path"], q["a"], q["b"])
+                by = np.array(sorted(known[q["path"].name])) if inner else None
+                inner = [float(by[np.abs(by - m).argmin()]) if np.abs(by - m).min() * q["path"].length < 22 else m for m in inner]
+                inner = sorted({m for m in inner if lo < m < hi}, reverse=q["a"] > q["b"])
+                marks = [q["a"], *inner, q["b"]]
                 for m in marks[1:-1]:
                     found.setdefault(q["path"].name, set()).add(round(m, 2))
                 made += [dict(q, a=a, b=b) for a, b in zip(marks[:-1], marks[1:])]
@@ -905,7 +912,7 @@ def choose(first, laid, ids, size, curves):
 def build(spec, lines, sag):
     longest = float(spec.get("longest_mm", 420))
     even = spec.get("even_mm")
-    check(even is None or 40 <= even <= 300, "Use even_mm 40..300")
+    check(even is None or 12 <= even <= 300, "Use even_mm 12..300")
     check(0.5 <= sag <= 20 and 80 <= longest <= 800, "Use sag_mm 0.5..20 and longest_mm 80..800")
     if even is not None:
         sag, longest = None, float(even)
