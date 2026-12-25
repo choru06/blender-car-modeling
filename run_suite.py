@@ -126,6 +126,7 @@ call(
         tests / "test_sheen.py",
         tests / "test_sheet.py",
         tests / "test_trace.py",
+        tests / "test_aim.py",
         tests / "test_wire.py",
         tests / "test_judge.py",
         tests / "test_form.py",
@@ -660,6 +661,8 @@ for action in ("loft", "place", "cut", "align"):
         "Premature surface",
     )
 call("estimated_route", [*python, tests / "estimate_route.py", dst / "estimated"])
+run("same_cut", "same_cut")
 call("body_route", [*python, tests / "body_route.py", dst / "body"])
 call("live_route", [*python, tests / "live_route.py", dst / "live"])
+call("critique_route", [*python, tests / "critique_route.py", dst / "critique"])
 print("ALL STEPS PASSED", len(stats), flush=True)

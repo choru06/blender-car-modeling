@@ -258,3 +258,10 @@ def test_view_tradeoff():
     worse["exposure"] = "second"
     cmp = compare({"a": old, "b": second}, {"a": later, "b": worse})
     assert cmp["counts"] == {"BETTER": 1, "WORSE": 1}
+
+
+def test_a_plain_picture_has_nothing_to_match():
+    """Whichever way OpenCV says that it found nothing"""
+    for shade in (0, 128, 255):
+        plain = descriptor(np.full((400, 600, 3), shade, np.uint8), None)
+        assert plain.shape == (0, 130) and match(plain, plain, [600, 400], [600, 400]) is None

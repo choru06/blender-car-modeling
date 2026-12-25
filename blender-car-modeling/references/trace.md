@@ -16,6 +16,8 @@ python -B $T live live.json body
  "known": [["Skid", 0, "x", -2168, 8, "photos at eye level do not show how far it stands out"]]}
 ~~~
 
+cameras come from [aim](aim.md), which needs no start. Its trace-start.json already holds images, cameras and points: add lines and clicks.
+
 ## Clicking
 
 1. Enlarge the photo until one car detail fills the picture and lay a pixel grid over it. Read clicks there, not in the whole photo.

@@ -23,11 +23,15 @@ STAGES = ("outline", "sheets", "lines", "parts")
 ZONES = dict(roof="Roof* Spoil* Rail*", bonnet="Hood*", screen="Screen PillarA Cowl*", nose="Nose* Brow* Frame* Guard? Grille Slot Lip* Fog Lamp Corner Clad* Low*", tail="Gate* Tail* Block Band* Recess Plate Shelf Ledge* GuardR* Mesh Ref* RearGlass", side="Door* Fender* Haunch Spear* Quarter* Fuel* Win* Glass? Side* Frame? Strip* Rocker Bevel* CStrip")
 
 
-def fine_skin(folder, levels=2):
+def fine_skin(folder, levels=2, step=35.0):
+    """The finished skin, fine enough to carry light. A draft of a few large squares is divided more often, or its panels have too few points to be judged"""
     with np.load(folder / "plan.npz") as z:
         V, q, owner = z["control"], z["quads"], np.array([str(o).split("~")[0].split(".")[0] for o in z["owner"]])
         at = {tuple(sorted(map(int, e))): float(w) ** 2 * 10 for e, w in zip(z["sharp"], z["strength"])} | {(int(v),): float(s) for v, s in zip(z["pin"], z["pin_steps"])}
     n = len(V)
+    wide = float(np.median(np.linalg.norm(V[q] - V[np.roll(q, -1, 1)], axis=2)))
+    while levels < 5 and wide / 2**levels > step and len(q) * 4 ** (levels + 1) < 150000:
+        levels += 1
     for _ in range(levels):
         M, q, at, *_e = fairing.subdivide(q, n, at)
         V, n, owner = M @ V, M.shape[0], np.repeat(owner, 4)
@@ -38,6 +42,34 @@ def zone_of(panel, table):
     from fnmatch import fnmatchcase
 
     return next((z for z, pats in table.items() if any(fnmatchcase(panel, p) for p in pats.split())), "side")
+
+
+def named(table, X, N, q, owner):
+    """Panels whose names say nothing get their zone from where they lie and which way they face. The front of the car is at -x"""
+    from fnmatch import fnmatchcase
+
+    table = dict(table)
+    low, high, top = X[:, 0].min(), X[:, 0].max(), X[:, 2].max()
+    for p in sorted(set(owner)):
+        if any(fnmatchcase(p, k) for pats in table.values() for k in pats.split()):
+            continue
+        v = np.unique(q[owner == p])
+        nx, ny, nz = np.abs(N[v]).mean(0)
+        front, z = X[v, 0].mean() < (low + high) / 2, X[v, 2].mean() / top
+        if nz > 0.75:
+            zone = "roof" if z > 0.75 else "bonnet" if front else "tail"
+        elif nx > ny:
+            zone = ("screen" if z > 0.65 else "nose") if front else "tail"
+        else:
+            zone = "side"
+        table[zone] = (table.get(zone, "") + " " + p).strip()
+    return table
+
+
+def mean(rows, key, weight, digits=2):
+    """Weighted mean over the rows that have a value, None when there are none"""
+    rows = [(key(r), r[weight]) for r in rows if key(r) is not None]
+    return round(float(np.average([a for a, _ in rows], weights=[b for _, b in rows])), digits) if rows else None
 
 
 class Eye:
@@ -164,6 +196,8 @@ def in_its_light(eye, X, q, N, vert, paint):
         grey = photo[coat] @ [0.114, 0.587, 0.299]
         tint = np.median(photo[coat] / np.maximum(grey, 20)[:, None], 0)
         pic[coat] = np.clip(g[:, None] * tint, 0, 255)
+    elif coat.any():  # too little paint in this photo to read its light: the middle colour, not black
+        pic[coat] = np.median(photo[coat], 0)
     for k in set(name[~coat]):
         i = (name == k) & ~coat
         pic[i] = np.median(photo[i], 0) if i.sum() > 20 else 40
@@ -382,7 +416,8 @@ def run(src, dst, background):
     X, q, owner = fine_skin(folder)
     vert = np.empty(len(X), object)
     vert[q.ravel()] = np.repeat(owner, 4)
-    table = {**ZONES, **(spec.get("zones") or {})}
+    N = net.normals(X, q)
+    table = named({**ZONES, **(spec.get("zones") or {})}, X, N, q, owner)
     limit = {**PASS, **(spec.get("limits") or {})}
     eyes = []
     for v in names:
@@ -391,7 +426,6 @@ def run(src, dst, background):
         e.at_vertex, e.mid = vert, X[e.tri].mean(1)
         e.small = cv.resize(im, e.shape[::-1], interpolation=cv.INTER_AREA if e.k < 1 else cv.INTER_CUBIC)
         eyes.append(e)
-    N = net.normals(X, q)
     body = read(folder / "report.json")
     paint = set(spec["paint"]) if spec.get("paint") else {n for p in body.get("parts", []) if p["material"] == "paint" for n in p["panels"]}
     old = (base / spec["before"]).resolve(strict=True).parent if spec.get("before") else None
@@ -451,7 +485,7 @@ def run(src, dst, background):
         parts=[r for r in tone if r["off"] > limit["parts"]],
     )
     score = dict(outline_mm=round(float(np.average([z["typical_mm"] for z in zones])), 2) if zones else None, sheets=round(float(np.average([r["off"] for r in light_], weights=[r["weight"] for r in light_])), 2) if light_ else None,
-                 lines_mm=round(float(np.average([abs(r["off_mm"]) for r in strokes if r["off_mm"] is not None], weights=[r["mm"] for r in strokes if r["off_mm"] is not None])), 2), wander_mm=round(float(np.average([r["wander_mm"] for r in strokes], weights=[r["mm"] for r in strokes])), 2), missing_m=round(sum(r["mm"] for r in missing if len(r["seen_in"]) > 2) / 1000, 2), crease_deg=round(float(np.average([min(abs(r["lacks_deg"]), 30) for r in turns if r["photos"] >= 4 and r["unsure_deg"] < 3.5], weights=[r["mm"] for r in turns if r["photos"] >= 4 and r["unsure_deg"] < 3.5])), 1) if any(r["photos"] >= 4 and r["unsure_deg"] < 3.5 for r in turns) else None, parts=round(float(np.average([r["off"] for r in tone], weights=[r["weight"] for r in tone])), 2) if tone else None)  # fmt: skip
+                 lines_mm=mean(strokes, lambda r: None if r["off_mm"] is None else abs(r["off_mm"]), "mm"), wander_mm=mean(strokes, lambda r: r["wander_mm"], "mm"), missing_m=round(sum(r["mm"] for r in missing if len(r["seen_in"]) > 2) / 1000, 2), crease_deg=round(float(np.average([min(abs(r["lacks_deg"]), 30) for r in turns if r["photos"] >= 4 and r["unsure_deg"] < 3.5], weights=[r["mm"] for r in turns if r["photos"] >= 4 and r["unsure_deg"] < 3.5])), 1) if any(r["photos"] >= 4 and r["unsure_deg"] < 3.5 for r in turns) else None, parts=round(float(np.average([r["off"] for r in tone], weights=[r["weight"] for r in tone])), 2) if tone else None)  # fmt: skip
     # the first thing anybody can check with a data sheet
     size = {k: round(float(np.ptp(X[:, i]))) if k != "height" else round(float(X[:, 2].max())) for i, k in enumerate(("length", "width", "height"))}
     told = spec.get("true_mm") or {}
@@ -485,6 +519,6 @@ def run(src, dst, background):
         change = {k: round(v - old[k], 2) for k, v in score.items() if v is not None and old.get(k) is not None}
     report = dict(status="REVIEW" if stage else "PASS", scope="The model against every photo from the same viewpoint", finished=not stage, stage=stage or "all hold", score=score, change=change, verdict=judged, size=sizes, missing=missing, reflections=wandered, todo=todo,
                   outline=zones, sheets=light_, lines=strokes, creases=turns, parts=tone, limits=limit, issues=[dict(code="STAGE_" + s.upper(), severity="review", where=", ".join(str(r.get("zone") or r.get("panel") or r.get("line")) for r in bad[s][:10]), why=f"{len(bad[s])} places do not hold") for s in STAGES if bad[s]],
-                  brief=dict(finished=not stage, stage=stage or "all hold", score=score, change=change, verdict=judged, first=[f"{t['where']}: {t['what']}" for t in todo[:5]], look_at=["next.jpg", "missing.jpg", "views.jpg"]))  # fmt: skip
+                  brief=dict(finished=not stage, stage=stage or "all hold", score=score, change=change, verdict=judged, first=[f"{t['where']}: {t['what']}" for t in todo[:5]], look_at=[f for f in ("next.jpg", "missing.jpg", "views.jpg") if (dst / f).is_file()]))  # fmt: skip
     write(dst / "report.json", report)
     return report

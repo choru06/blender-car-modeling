@@ -386,3 +386,23 @@ if __name__ == "__main__":
         if n.startswith("test_"):
             f()
     print("Rules passed")
+
+
+def test_a_perfect_line_does_not_wander():
+    """Whatever its length. Measured to points of the rule instead of the rule, 1.8 m of straight line were 1.1 mm off"""
+    t = np.linspace(0, 1, 200)
+    for long in (600, 1800, 3000, 4300):
+        straight, bow = np.c_[t * long, 0 * t, 0 * t], np.c_[t * long, 0 * t, 160 * t * (1 - t)]
+        assert law.wobble(straight, 0.3)[0] < 0.01 and law.wobble(bow, 0.3)[0] < 0.3, long
+        assert law.law(straight, 0.3)[1]["runs"] == [1], "a straight line is one straight run"
+    shaky = bow + np.c_[0 * t, 0 * t, 3 * np.sin(t * 25)]
+    assert law.wobble(shaky, 0.3)[0] > 1, "a wavy one is still found"
+
+
+def test_zones_of_unknown_names():
+    """A roof called Top is a roof, not a side"""
+    P, _, q, owner, _, _ = corner_body()
+    owner = np.where(owner == "Side", "Flank", owner)
+    table = critique.named(critique.ZONES, P, net.normals(P, q), q, owner)
+    assert critique.zone_of("Top", table) == "roof" and critique.zone_of("Flank", table) == "side" and critique.zone_of("Hood1", table) == "bonnet"
+    assert critique.mean([dict(a=None, mm=3)], lambda r: r["a"], "mm") is None

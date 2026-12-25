@@ -286,7 +286,7 @@ def job(a, folder):
         from shell import run
 
         return run(src, folder, a.blend, background, a.trial)
-    if tool in ("frames", "gather", "snap", "hunt", "wire", "stroke", "joints", "peek", "flow", "zoom", "gloss", "partline", "seed", "fit", "adjust", "outline", "suspect", "settle"):
+    if tool in ("aim", "frames", "gather", "snap", "hunt", "wire", "stroke", "joints", "peek", "flow", "zoom", "gloss", "partline", "seed", "fit", "adjust", "outline", "suspect", "settle"):
         if any((a.blend, a.trial, a.registration, a.request, a.controls)):
             raise ValueError(tool + " takes one JSON and a fresh output folder")
         from importlib import import_module
@@ -484,6 +484,7 @@ def main():
             "frames",
             "gather",
             "snap",
+            "aim",
             "trace",
             "wire",
             "gloss",

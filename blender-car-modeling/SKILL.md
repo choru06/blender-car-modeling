@@ -5,7 +5,7 @@ description: Reconstruct vehicles from photos, patent sheets or orthographic dra
 
 # Cars from photos
 
-Version 2.22. Tested with Blender 5.3.1. Entry point: `python -B <skill>/scripts/car.py <tool>`. Run `doctor` once. All commands are in the [command guide](references/tools.md).
+Version 2.24. Tested with Blender 5.3.1. Entry point: `python -B <skill>/scripts/car.py <tool>`. Run `doctor` once. All commands are in the [command guide](references/tools.md).
 
 The goal is a car that other people can use for film, games and product pictures: right proportions, crisp lines, calm sheets, real gaps, parts of their own, an interior behind the glass. Not a draft that looks like one.
 
@@ -20,7 +20,7 @@ The goal is a car that other people can use for film, games and product pictures
 | Stage | Do | Aim |
 | --- | --- | --- |
 | 0 Look | `start`, `gather`, `frames`: many photos from many sides, dimensions, which trim. Read the car: volumes, one main gesture, what each line does, [design](references/design.md) | 10 minutes |
-| 1 Cameras | [`trace`](references/trace.md) solves all cameras and first lines together from rough clicks. Wheels and wheelbase give the scale. Everything later hangs on it, so repair a camera that is more than 3 px off before anything else | exact lens and viewpoint |
+| 1 Cameras | [`aim`](references/aim.md) finds viewpoint and lens of every photo from a few named places. Look at aim-*.jpg before you go on. Then [`trace`](references/trace.md) solves all cameras and first lines together from rough clicks. Wheels and wheelbase give the scale. Everything later hangs on it, so repair a camera that is more than 3 px off before anything else | exact lens and viewpoint |
 | 2 Draft | Main lines only: roof, belt, sill, arches, lamps, glass, bumper edges, one or two creases. Panels, [`live`](references/live.md), look at it from all photos | whole car within 15 minutes after the cameras, honest and rough |
 | 3 Big masses | [`outline`](references/settle.md), look at every picture, then [`settle`](references/settle.md): lines, cameras and metal correct each other. Read again what it doubts, also on the far side of the car. Then `critique`, stage outline, then sheets | under 1 mm at the lines, under 3 px at the outline |
 | 4 Lines | Draw every edge: faceted places corner by corner with [`joints`](references/strokes.md), long ones with `stroke` from ruled enlargements, small ones with [`wire`](references/wire.md). Then the ledger: missing.jpg shows every edge in the photos that nobody drew | nothing unexplained left |

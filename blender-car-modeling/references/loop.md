@@ -15,6 +15,8 @@ Without car it takes under a minute and judges the body. With car it renders the
 
 true_mm is the size from the data sheet, width without mirrors. A body more than 0.8 percent off comes before everything else: photos alone can agree with each other and still be a little short.
 
+A panel belongs to a zone (roof, bonnet, screen, nose, tail, side) by its name, for instance Roof* or Door*. Any other name gets its zone from where the panel lies. "zones": {"bonnet": "Lid*"} says it yourself.
+
 ## Stages
 
 A stage is open only when the one before holds. finished stays false until all hold.

@@ -1,6 +1,7 @@
 """Turn the audited cut into sheet metal, glass, lamps and joint strips. The cut itself stays as it is."""
 
 import argparse
+from collections import Counter
 import math
 from pathlib import Path
 import sys
@@ -9,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bpy
 import numpy as np
 from mathutils import Vector
+from mathutils.kdtree import KDTree
 from cut_nodes import arrange, blank, feed, graph, info, knob, link, node, output
 from late_cut import components
 from panel_audit import Panel
@@ -492,6 +494,25 @@ def review(spec, made, sizes, lamps, mm):
     return issues, report, measured
 
 
+def moved(before, after):
+    """What is different between two evaluations of the cut, whatever the order of points and faces. Blender on Windows numbers the same cut anew each time.
+
+    Every point of one must lie on a point of the other, and every face must join the same points"""
+    if len(before.p) == len(after.p) and len(before.faces) == len(after.faces) and all(tuple(f) == tuple(g) for f, g in zip(before.faces, after.faces)):
+        far = float(np.abs(after.p - before.p).max())
+        if far < 1e-3:
+            return dict(points=0, faces=0, far_mm=far)
+    tree = KDTree(len(before.p))
+    for i, x in enumerate(before.p):
+        tree.insert(x, i)
+    tree.balance()
+    a, b = [tree.find(x) for x in before.p], [tree.find(x) for x in after.p]
+    faces = lambda body, hit: Counter(tuple(sorted(hit[v][1] for v in f)) for f in body.faces)
+    fa, fb = faces(before, a), faces(after, b)
+    pa, pb = Counter(h[1] for h in a), Counter(h[1] for h in b)
+    return dict(points=(pa - pb).total() + (pb - pa).total(), faces=(fa - fb).total() + (fb - fa).total(), far_mm=float(max(h[2] for h in b)))
+
+
 def run(spec, trial=None):
     scene = bpy.context.scene
     mm = scene.unit_settings.scale_length * 1000
@@ -503,7 +524,8 @@ def run(spec, trial=None):
     made, sizes, lamps = build(spec, mm)
     issues, report, measured = review(spec, made, sizes, lamps, mm)
     after = Panel(scene.objects[spec["output"]], bpy.context.evaluated_depsgraph_get(), mm)
-    check(len(after.p) == len(before.p) and np.abs(after.p - before.p).max() < 1e-3, "The audited cut changed")
+    change = moved(before, after)
+    check(change["points"] == 0 and change["faces"] == 0 and change["far_mm"] < 1e-3, f"The audited cut changed: {change}")
     from hierarchy import Vehicle
 
     issues += Vehicle(spec.get("root", "Vehicle")).audit()["issues"]
