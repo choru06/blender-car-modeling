@@ -23,7 +23,7 @@ from quality import check, flag, read, result, write
 from rules import HELP
 
 PX = 0.6  # how sharply an edge can be read
-CAM = np.array([0.02] * 3 + [0.0] * 3 + [0.06, 0.03, 0.03])  # how far a camera may be off: radians, metres (by its distance), log focal length, middle of the picture
+CAM = np.array([0.03] * 3 + [0.0] * 3 + [0.12, 0.05, 0.05])  # how far a camera may be off: radians, metres (by its distance), log focal length, middle of the picture
 
 
 class Line:
@@ -273,7 +273,7 @@ def solve(lines, cams, sizes, seen, ties, stay=(), held=(), start=None, rounds=6
     metal = [(where[n] + np.arange(3 * lines[n].m), *_wish(lines[n], rows)) for n, rows in metal if n in where]
     for v, i in eyes.items():
         s = CAM.copy()
-        s[3:6] = 0.06 * np.linalg.norm(start[v][3:6])
+        s[3:6] = 0.12 * np.linalg.norm(start[v][3:6])
         base[np.arange(i, i + 9), np.arange(i, i + 9)] += 1 / s**2
     h = np.array([1e-5] * 3 + [1e-4] * 3 + [1e-5] * 3)
 
@@ -298,9 +298,9 @@ def solve(lines, cams, sizes, seen, ties, stay=(), held=(), start=None, rounds=6
     base = np.pad(base, (0, len(panels)))
     pull = np.pad(pull, (0, len(panels)))
     for p, i in skin.items():
-        base[i, i] = 1 / 25.0**2
+        base[i, i] = 1 / 12.0**2
     swell = np.zeros(len(panels))
-    RIM = 0.3
+    RIM = 1.0
 
     def against(v, cam, d):
         r = rim[v]

@@ -64,7 +64,13 @@ def ask(S, g):
         f.c = np.linalg.solve(K * 0.1 + np.eye(len(K)) * 1e-7 + R.T @ R, R.T @ y) + (rest if rest is not None else 0)
     G = f.slope(P)
     L = np.linalg.norm(G, axis=1)
-    s2 = np.einsum("ni,nij,nj->n", G, V, G) + 0.35**2
+    # Where a line has the wrong depth it has it for a good stretch. Its hundred points are no hundred opinions, and all of them agreeing says little
+    many = np.ones(len(P))
+    who = [min(n) for n in names]
+    for n in set(who):
+        i = np.flatnonzero([w == n for w in who])
+        many[i] = max(1.0, len(i) / (1 + np.linalg.norm(np.ptp(P[i], axis=0)) / (120.0 if n[0] == "~" else 350.0)))
+    s2 = np.einsum("ni,nij,nj->n", G, V, G) * many + 0.35**2
     stiff, w, _ = evidence(R, y, s2, K)
     if stiff < 1e-3:  # it follows its lines only when it may do anything. Then it holds two surfaces, and says nothing about lines
         return None
@@ -127,6 +133,29 @@ def wishes(found, most=110.0, cuts=()):
     return out
 
 
+def at_outline(sheets, rims, near=70.0):
+    """A narrow strip cannot say where its edges belong. Where the photo shows it against the background, that says it for the edges themselves"""
+    out = {}
+    for S in sheets:
+        seqs = {n: np.array([S.P0[int(v)] for v in seq]) for n, seq in S.on.items() if not n.endswith("~") and not n.startswith(("F_", "C_"))}
+        edges = {}
+        for n, seq in S.on.items():
+            if n in seqs:
+                for v in seq:
+                    for g in S.of.get(int(v), ()):
+                        edges.setdefault(g, set()).add(n)
+        for r in rims:
+            g = S.root.get(r["panel"])
+            if g not in S.silent:
+                continue
+            for n in edges.get(g, ()):
+                d = np.linalg.norm(seqs[n] - r["at"], axis=1)
+                if d.min() < near:
+                    p = seqs[n][int(d.argmin())]
+                    out.setdefault(n, []).append([*np.round(p, 2).tolist(), *np.round(r["out"], 4).tolist(), round(r["mm"], 2), round(float(np.hypot(r["sure"], 3.0 + 0.1 * d.min())), 2)])
+    return out
+
+
 def rows_of(found, least=4.0):
     out = []
     for n, by in found.items():
@@ -167,6 +196,11 @@ def run(src, dst, spec=None):
                 P = laid(m)
                 m["laid"] = P
                 rims += outline.against(P, m["quads"], m["owner"], shell_net.normals(P, m["quads"]), O, cams, sizes, whose)
+            for v in O:  # a photo whose outline is off all around has a camera that is off
+                mine = [r for r in rims if r["photo"] == v]
+                off = 0.7 * float(np.median([abs(r["mm"]) for r in mine])) if mine else 0.0
+                for r in mine:
+                    r["sure"] = float(np.hypot(r["sure"], off))
             if turn:
                 break
             for S in sheets_:
@@ -191,7 +225,10 @@ def run(src, dst, spec=None):
     for q in places[:40]:
         flag(issues, "LINE_OFF_METAL", " ".join(q["lines"][:4]), "The metal around it is calm and these lines leave it here. Look at this place in every photo with zoom at. Where the photos show the line elsewhere, click it again for adjust. Where they show it exactly here, there is an edge or a step in the metal that is not drawn yet.", "REVIEW", mm=q["mm"], at_mm=q["at_mm"].astype(int).tolist())
     dst.mkdir(parents=True, exist_ok=True)
-    write(dst / "wishes.json", wishes(found, cuts=(spec.get("surface") or {}).get("cuts", ())))
+    wish = wishes(found, cuts=(spec.get("surface") or {}).get("cuts", ()))
+    for n, more in at_outline(sheets_, rims).items():
+        wish.setdefault(n, []).extend(more)
+    write(dst / "wishes.json", wish)
     write(dst / "zoom.json", dict(cuts=[dict(at=q["at_mm"].astype(int).tolist(), half_mm=max(90, 40 + 2 * q["mm"]), lines=q["lines"], name=f"{i + 1:02d}") for i, q in enumerate(places[:24])]))
     out = dict(status=result(issues), scope="Which lines the metal does not believe. It judges depth, which photos hardly show, and nothing on strips narrower than a hand", issues=issues, suspects=rows,
                sheets=[dict(sheet=str(g), panels=sorted(str(p) for p, r in m['sheets_made'].root.items() if r == g)) for m in made for g in m['sheets_made'].made], brief=dict(places=len(places), worst=[f"{' '.join(q['lines'][:3])} {q['mm']} mm" for q in places[:8]], next="zoom the places, click again what is wrong, then adjust with clicks and metal"))  # fmt: skip
