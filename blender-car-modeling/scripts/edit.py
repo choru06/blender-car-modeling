@@ -2,11 +2,13 @@
 
 from fnmatch import fnmatchcase
 import numpy as np
+from scipy.spatial import cKDTree
+
 from quality import check
 
 OPS = {
     "connect": {"line", "to", "how", "up_to_mm"}, "move": {"line", "by_mm", "at", "reach_mm"}, "through": {"line", "point_mm", "reach_mm"}, "trim": {"line", "to"},
-    "smooth": {"line", "points"}, "offset": {"line", "name", "by_mm"}, "set": {"line", "points_mm"}, "remove": {"line"},
+    "smooth": {"line", "points"}, "offset": {"line", "name", "by_mm"}, "set": {"line", "points_mm"}, "remove": {"line"}, "form": {"lines", "trust", "most_mm", "seen_along"},
 }  # fmt: skip
 
 
@@ -73,6 +75,84 @@ def resample(X):
     return np.stack([np.interp(np.linspace(0, s[-1], max(len(X), 24)), s, c) for c in X.T], 1)
 
 
+def one_form(C, o, nodes):
+    """Side windows, their frames and the edge of the roof lie in one calm form, and photos from the side cannot see it when one of the lines lies some cm too deep.
+    A gentle form is laid through all of them together and each line goes on to it, straight in or out, as it was seen.
+    trust: lines the form follows most and that stay. A line that runs on beyond the others keeps its place there.
+    seen_along: the way the photo looks that shows these lines best, in the drawn half. Points move along it, so they stay where that photo has them. Without it straight in or out"""
+    stay = [n for n in C if any(fnmatchcase(n, p) for p in o.get("trust", ()))]
+    names = [*[n for n in C if n not in stay and any(fnmatchcase(n, p) for p in o["lines"])], *stay]
+    check(len(names) >= 3, "form needs three or more lines")
+    X = {n: resample(C[n]) for n in names}
+    pick = {n: P[np.linspace(0, len(P) - 1, 40).astype(int)] for n, P in X.items()}
+    P = np.concatenate([pick[n] for n in names])
+    w = np.concatenate([np.full(40, 4.0 if n in stay else 1.0) for n in names])
+    _, _, V = np.linalg.svd(P - P.mean(0), full_matrices=False)
+    axis = int(np.argmax(np.abs(V[2] if o.get("seen_along") is None else o["seen_along"])))
+    if axis != 1 and np.abs(P[:, 1]).min() < 2:  # a rear window or a windscreen goes on across the middle
+        P, w = np.vstack([P, P * MIRROR]), np.r_[w, w]
+    ray = np.eye(3)[axis] if o.get("seen_along") is None else np.asarray(o["seen_along"], float)
+    check(ray.shape == (3,) and abs(ray @ V[2]) > 0.4 * np.linalg.norm(ray), "form: seen_along is a way [x, y, z] that looks on to the form, not along it")
+    ray = ray / ray[axis]
+    a, b = (i for i in range(3) if i != axis)
+    mid, size = P.mean(0), np.maximum(np.ptp(P, axis=0) / 2, 1.0)
+
+    def terms(Q):
+        x, y = (Q[:, a] - mid[a]) / size[a], (Q[:, b] - mid[b]) / size[b]
+        return np.stack([1 + 0 * x, x, y, x * x, x * y, y * y, x * x * y, x**3], 1)
+
+    k = w.copy()
+    for _ in range(25):
+        c = np.linalg.lstsq(terms(P) * k[:, None], P[:, axis] * k, rcond=None)[0]
+        left = P[:, axis] - terms(P) @ c
+        k = w / np.sqrt(np.maximum(np.abs(left), 1.5))
+    most, went = float(o.get("most_mm", 40)), {}
+    before = {n: Q.copy() for n, Q in X.items()}
+    names = [n for n in names if n not in stay]
+    for n in names:
+        d = np.zeros(len(X[n]))
+        for _ in range(12):
+            Q = X[n] + d[:, None] * ray
+            d += terms(Q) @ c - Q[:, axis]
+        far = cKDTree(np.concatenate([Q for m, Q in before.items() if m != n])).query(before[n])[0]
+        t = np.clip((300 - far) / 180, 0, 1)
+        d = most * np.tanh(d / most) * t * t * (3 - 2 * t)
+        s = measure(before[n])
+        for e, run in ((0, s), (-1, s[-1] - s)):  # an end on a line that stays, stays
+            if any(near(C[m], before[n][e])[1] < 6 for m in stay):
+                t = np.clip(run / 90, 0, 1)
+                d = d * t * t * (3 - 2 * t)
+        middle = np.abs(before[n][:, 1]) < 1
+        X[n] += d[:, None] * ray
+        X[n][middle, 1] = before[n][middle, 1]
+        went[n] = round(float(np.abs(d).max()), 1)
+    for m, Q in C.items():  # what ended on one of them still does
+        for e in (0, -1):
+            if m in names:
+                continue
+            for n in names:
+                _, g, i = near(before[n], Q[e])
+                if g < 1.0:
+                    C[m] = pull(C[m], e, at(X[n], share(before[n], i)))
+                    break
+    for m, p in (nodes or {}).items():
+        if isinstance(p, (str, dict)):
+            continue
+        for n in names:
+            _, g, i = near(before[n], np.asarray(p, float))
+            if g < 1.0:
+                nodes[m] = at(X[n], share(before[n], i)).tolist()
+                break
+    ends = [(n, e, before[n][e]) for n in names for e in (0, -1)]
+    for i, (n, e, p) in enumerate(ends):  # ends that met still meet
+        for m, f, q in ends[:i]:
+            if np.linalg.norm(p - q) < 1.0:
+                both = (X[n][e] + X[m][f]) / 2  # each comes half of the way and brings its neighbours along, or a nick is left at the end
+                X[n], X[m] = pull(X[n], e, both, 160), pull(X[m], f, both, 160)
+    C.update(X)
+    return went
+
+
 def apply(C, ops, nodes=None):
     """Changes C in place. Ends and nodes that sat on a changed line stay on it."""
     rows, nodes = [], nodes if nodes is not None else {}
@@ -81,6 +161,9 @@ def apply(C, ops, nodes=None):
         check(op in OPS, f"edit {k + 1}: op is one of " + ", ".join(sorted(OPS)))
         extra = set(o) - OPS[op] - {"op", "why"}
         check(not extra, f"edit {k + 1}: {op} does not know " + ", ".join(sorted(extra)))
+        if op == "form":
+            rows += [dict(edit=k + 1, op=op, line=n, moved_mm=mm) for n, mm in one_form(C, o, nodes).items()]
+            continue
         name = str(o["line"]).partition("@")[0]
         check(name in C or op == "set", f"edit {k + 1}: no line named {name}")
         old = C.get(name)

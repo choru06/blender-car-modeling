@@ -43,6 +43,7 @@ Use a new output directory each time except for iterate, which manages numbered 
 | suspect live.json metal1 | One half of settle: calm metal through all lines, and which lines it does not believe. Ten seconds. |
 | adjust adjust.json round1 | The other half: all lines and cameras against all photos at once, with clicks along lines that were read again. |
 | critique critique.json seen | [The loop](loop.md). Model against every photo: outline, sheets, lines, edges nobody drew, how hard each character line turns, parts. Names the stage, the worst places and whether the last change helped. |
+| strength strength.json round1 | [Strong here, soft there](finish.md). Reads off the photos how hard every character line breaks the light along its way and writes the plan that does the same. |
 | parts parts.json car | [Parts](parts.md): wheels, lamps, grille, mirrors, handles, interior as real geometry on the body. |
 | asset asset.json out | [Hand over](asset.md): doors, bonnet and gate on hinges, UVs, several densities, glb, fbx, usd. |
 | gloss gloss.json light | [Reflections](gloss.md). Compares how light runs over the paint in the photos and over the model, panel by panel. |

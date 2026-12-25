@@ -4,6 +4,7 @@ Whatever comes in (clicks, traced edges, points moved by another tool) goes out 
 
 from math import comb
 import numpy as np
+from scipy.linalg import solveh_banded
 import edit
 
 
@@ -469,3 +470,147 @@ def calm(X, cut=280.0, step=6.0, turn=13.0, span=90.0, rounds=14):
             i = j
         i += 1
     return np.stack([np.interp(s, u, c) for c in Y.T], 1), bumps
+
+
+def _in_steps(X, step=4.0):
+    X = np.asarray(X, float)
+    s = edit.measure(X)
+    n = max(8, int(round(s[-1] / step)))
+    u = np.linspace(0, s[-1], n + 1)
+    return np.stack([np.interp(u, s, c) for c in X.T], 1), s, u
+
+
+def fair(X, reach=90.0, most=0.8):
+    """The same line without the small kinks no press ever made: waves shorter than about reach go, and no point moves by more than most mm, which no photo can see.
+
+    Solving sheets and lines together leaves such kinks, each under a millimetre high, and yet light breaks on them by 5 or 10 degrees. Real corners are higher than most and stay"""
+    X = np.asarray(X, float)
+    if len(X) < 5 or edit.measure(X)[-1] < 30:
+        return X.copy()
+    P, s, u = _in_steps(X)
+    front = [min(24, len(P) - 1) if abs(P[e, 1]) < 1e-6 and abs(P[0, 1] - P[-1, 1]) > 1 else 0 for e in (0, -1)]  # across the middle a line runs on as its own mirror image
+    m = np.array([1, -1, 1])
+    Q = np.vstack([P[1 : front[0] + 1][::-1] * m, P, P[-front[1] - 1 : -1][::-1] * m if front[1] else P[:0]])
+    n, h = len(Q), u[1]
+    lam = (reach / (2 * np.pi * h)) ** 6
+    band = np.zeros((4, n))  # third differences squared, upper form
+    c = np.array([-1.0, 3, -3, 1])
+    for a in range(4):
+        for b in range(a, 4):
+            band[3 - (b - a), b : n - 3 + b] += lam * c[a] * c[b]
+    pin = np.zeros(n)
+    pin[[front[0], front[0] + len(P) - 1]] = 1e6
+    w = np.ones(n)
+    for _ in range(14):
+        A = band.copy()
+        A[3] += w + pin
+        Y = solveh_banded(A, (w + pin)[:, None] * Q)
+        off = np.linalg.norm(Y - Q, axis=1)
+        if off.max() < 1.05 * most:
+            break
+        w *= np.maximum(1, off / most) ** 2
+    go = (Y - Q)[front[0] : front[0] + len(P)]
+    go[[0, -1]] = 0
+    return X + np.stack([np.interp(s, u, c) for c in go.T], 1)
+
+
+def _wriggle(P, u=None):
+    """Degrees a way turns to and fro on top of what it turns in all. 0 for a straight stretch, a bow or a round corner"""
+    P = np.vstack([P[:1], (P[:-2] + 2 * P[1:-1] + P[2:]) / 4, P[-1:]])
+    way = np.diff(P, axis=0)
+    way /= np.linalg.norm(way, axis=1)[:, None] + 1e-9
+    k = min(3, len(way) // 3)
+    a, b = way[:k].mean(0), way[-k:].mean(0)
+    turn = np.degrees(2 * np.arcsin(np.clip(np.linalg.norm(np.diff(way, axis=0), axis=1) / 2, 0, 1))).sum()
+    return turn - np.degrees(np.arccos(np.clip(a @ b / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-9), -1, 1)))
+
+
+def run_on(C, names, corner=40.0, calm=4.0, most=(4.0, 9.0)):
+    """Lines that go on into each other go on as one. -> what was found at each joint, the lines themselves are changed in place
+
+    Each line was read and solved for itself and then pulled to the common point, so near it both swerve: the light and the gap make a little hook there, which is what looks nibbled.
+    The way each line takes a bit farther off is well known from its whole length. The stretch around the joint is laid anew between these two ways, as short as will do,
+    and no point leaves its place by more than most mm: the second number holds where the two swerve by more than 25 degrees, because there the common point itself is wrong.
+    Two lines that meet at more than corner degrees make a corner and stay as they are"""
+    ends = [(n, e) for n in names if n in C and len(C[n]) > 2 and edit.measure(np.asarray(C[n], float))[-1] > 24 for e in (0, -1)]
+    if len(ends) < 2:
+        return []
+    at = np.array([C[n][e] for n, e in ends], float)
+    steps = {}
+    for n, e in ends:
+        X = np.asarray(C[n], float)
+        steps[n, e] = _in_steps(X[::-1] if e == 0 else X, 3.0)[0][::-1]  # from the joint into the line
+    far = lambda Y: Y[min(len(Y) - 1, 18)] - Y[min(len(Y) // 3, 7)]  # its way from 20 to 55 mm off, beyond the swerve
+    meet = []
+    for i, (n, e) in enumerate(ends):
+        if abs(at[i, 1]) < 0.05:  # on the middle of the car the other side is its own mirror image
+            continue
+        for j in np.flatnonzero(np.linalg.norm(at[i + 1 :] - at[i], axis=1) < 1.5) + i + 1:
+            m, f = ends[j]
+            if m != n:
+                a, b = far(steps[n, e]), far(steps[m, f])
+                meet.append((float(np.degrees(np.arccos(np.clip(-a @ b / (np.linalg.norm(a) * np.linalg.norm(b)), -1, 1)))), (n, e), (m, f)))
+    told, taken = [], set()
+    for angle, one, two in sorted(meet):
+        if angle > corner or one in taken or two in taken:
+            continue
+        taken |= {one, two}
+        A, B = steps[one][::-1], steps[two]
+        P = np.vstack([A, B[1:]])
+        o, best = len(A) - 1, None
+        around = lambda Q, r: _wriggle(Q[max(0, o - r - 8) : o + r + 9])
+        first = around(P, 12)
+        if first > calm:
+            for r in (4, 6, 9, 13, 18, 25, 32):  # steps of 3 mm on either side
+                i, j = o - r, o + r
+                if i < 3 or j > len(P) - 4:
+                    break
+                a, b = P[i] - P[i - 3], P[j + 3] - P[j]
+                size = np.linalg.norm(P[j] - P[i])
+                a, b = a / np.linalg.norm(a) * size, b / np.linalg.norm(b) * size
+                t = np.linspace(0, 1, 2 * r + 1)[:, None]
+                Q = P.copy()
+                Q[i : j + 1] = (2 * t**3 - 3 * t**2 + 1) * P[i] + (t**3 - 2 * t**2 + t) * a + (3 * t**2 - 2 * t**3) * P[j] + (t**3 - t**2) * b
+                went = max(edit.near(P[max(0, i - 3) : j + 4], p)[1] for p in Q[i : j + 1])
+                left = around(Q, max(r, 12))
+                if went < most[int(first > 25)] and (best is None or left < 0.7 * best[0]):
+                    best = left, r, Q, went
+                if best and best[0] < calm:
+                    break
+        told.append(dict(lines=[f"{n}@{'start' if e == 0 else 'end'}" for n, e in (one, two)], at_mm=P[o].round().astype(int).tolist(), angle=round(angle, 1), swerve=round(first, 1), left=round(best[0] if best else first, 1), moved_mm=round(best[3], 1) if best else 0.0))
+        if best is None or best[0] > 0.8 * first:
+            told[-1].update(left=told[-1]["swerve"], moved_mm=0.0)
+            continue
+        r, Q = best[1], best[2]
+        k = o - r + int(np.linalg.norm(Q[o - r : o + r + 1] - P[o], axis=1).argmin())  # the joint is where the new way passes the old one
+        for (n, e), piece in ((one, Q[: k + 1]), (two, Q[k:][::-1])):
+            X = np.asarray(C[n], float)
+            X = X[::-1] if e == 0 else X  # the joint is at its end now
+            s = edit.measure(X)
+            keep = X[s < s[-1] - 3 * r - 1.5]
+            new = piece[-(r + (k - o if (n, e) == one else o - k)) - 1 :]
+            X = np.vstack([keep, new])
+            C[n] = X[::-1] if e == 0 else X
+        for n, e in ends:  # whatever else ends here comes along
+            if (n, e) not in (one, two) and np.linalg.norm(C[n][e] - P[o]) < 1.5:
+                C[n] = edit.pull(np.asarray(C[n], float), e, Q[k], 60)
+        for n, e in (one, two):
+            X = np.asarray(C[n], float)
+            for f in (0, -1):
+                steps[n, f] = _in_steps(X[::-1] if f == 0 else X, 3.0)[0][::-1]
+    return sorted(told, key=lambda r: -r["swerve"])
+
+
+def kink(X, span=20.0):
+    """-> degrees by which the way breaks at one place compared to how it bends around there, and that place. A calm line and a round corner have next to none"""
+    P, _, u = _in_steps(X)
+    way = np.diff(P, axis=0)
+    turn = np.diff(way / (np.linalg.norm(way, axis=1)[:, None] + 1e-9), axis=0)
+    k = max(2, int(round(span / u[1])))
+    if len(turn) < 2 * k + 1:
+        return 0.0, P[0]
+    mean = np.stack([np.convolve(c, np.ones(2 * k + 1) / (2 * k + 1), "same") for c in turn.T], 1)
+    off = np.degrees(np.linalg.norm(turn - mean, axis=1))
+    off[:k] = off[-k:] = 0
+    i = int(off.argmax())
+    return float(off[i]), P[i + 1]

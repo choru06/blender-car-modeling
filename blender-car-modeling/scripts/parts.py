@@ -11,7 +11,7 @@ from scipy.spatial import cKDTree
 import edit
 import fairing
 import shell_net as net
-from quality import check, read, write
+from quality import check, flag, read, result, write
 
 KINDS = {}
 
@@ -814,8 +814,10 @@ def mirror(car, p):
 
 def run(src, dst, background):
     spec = read(src)
-    check(set(spec) <= {"body", "parts", "materials", "drop", "cover", "cameras"}, "parts.json holds body, parts, and if needed materials, drop, cover, cameras")
+    check(set(spec) <= {"body", "parts", "materials", "drop", "cover", "cameras", "draft"}, "parts.json holds body, parts, and if needed materials, drop, cover, cameras, draft")
     folder = (src.parent / spec["body"]).resolve(strict=True)
+    wobbly = [f"{i['where']} {i.get('deg')} deg" for i in read(folder / "report.json").get("issues", []) if i["code"] in ("SHEET_WAVY", "SHEET_BLOTCHED") and i["severity"] == "FAIL"] if (folder / "report.json").exists() else []
+    check(not wobbly or spec.get("draft"), "This body has wobbly faces: " + ", ".join(wobbly[:6]) + ". Cure them first (references/finish.md). To look at parts on it meanwhile say draft: true. A draft is never handed over")
     cams = read((src.parent / spec["cameras"]).resolve(strict=True)) if spec.get("cameras") else {}
     car, made, names = Car(folder, cams.get("cameras", cams)), [], set()
     for p in spec["parts"]:
@@ -837,7 +839,10 @@ def run(src, dst, background):
     background("parts_build.py", [folder / "Live.blend", data, dst / "Car.blend"], None)
     quads = sum(len(f) == 4 for m in made for f in m["faces"])
     faces = sum(len(m["faces"]) for m in made)
-    report = dict(status="PASS", scope="Parts bolted to the body, made from detail lines and numbers. Sizes that no photo shows are estimates.", issues=[],
+    issues = []
+    if wobbly:
+        flag(issues, "SHEET_WAVY", ", ".join(wobbly[:6]), "Draft on a body with wobbly faces. asset does not take it")
+    report = dict(status=result(issues), scope="Parts bolted to the body, made from detail lines and numbers. Sizes that no photo shows are estimates.", issues=issues,
                   brief=dict(parts=len(spec["parts"]), meshes=len(made), faces=faces, quads_percent=round(100 * quads / max(faces, 1)), result="Car.blend"))  # fmt: skip
     write(dst / "report.json", report)
     return report

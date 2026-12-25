@@ -1,0 +1,375 @@
+"""The last hand on the body: finish.py and iron.py, without Blender"""
+
+from pathlib import Path
+import sys
+import unittest
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "blender-car-modeling" / "scripts"))
+import edit  # noqa: E402
+import finish  # noqa: E402
+import iron  # noqa: E402
+import law  # noqa: E402
+import strength  # noqa: E402
+
+
+def sheet(nx=9, ny=7, step=40.0, z=lambda x, y: 0 * x, y0=40.0):
+    """A cage of squares over the right half of a car, seen from above"""
+    x, y = np.meshgrid(np.arange(nx) * step, y0 + np.arange(ny) * step, indexing="ij")
+    P = np.stack([x.ravel(), y.ravel(), z(x, y).ravel()], 1)
+    i = lambda a, b: a * ny + b
+    Q = np.array([[i(a, b), i(a + 1, b), i(a + 1, b + 1), i(a, b + 1)] for a in range(nx - 1) for b in range(ny - 1)])
+    return P, Q, i
+
+
+def plan(P, Q, owner, part=(), roll=(), lines=None, gap=4.0, radius=6.0, turn=None):
+    """What live.py writes for a small body"""
+    names = sorted(lines or {})
+    pairs = [tuple(sorted(e)) for e in part] + [tuple(sorted(e)) for e in roll]
+    where = {tuple(sorted(e)): names.index(n) for n, (edges, _) in (lines or {}).items() for e in edges}
+    n = len(pairs)
+    d = dict(points=P, control=P, quads=Q, owner=np.array(owner), sharp=np.array(pairs, int).reshape(-1, 2), strength=np.full(n, np.sqrt(0.6)), pin=np.zeros(0, int), pin_steps=np.zeros(0),
+             part=np.array([tuple(sorted(e)) for e in part], int).reshape(-1, 2), part_mm=np.full(len(part), gap), part_deep=np.full(len(part), 9.0), joint_way=np.tile([0.0, 0, 1], (len(P), 1)),
+             on_edge=np.array([(*e, i) for e, i in where.items()], int).reshape(-1, 3), on_name=np.array(names or [""]), roll_edge=np.array([tuple(sorted(e)) for e in roll], int).reshape(-1, 2), roll_mm=np.full(len(roll), radius), roll_share=np.ones(len(roll)))  # fmt: skip
+    if turn is not None:
+        d |= dict(turn_edge=d["roll_edge"], turn_deg=np.full((len(roll), 2), float(turn)))
+    return d
+
+
+class Finish(unittest.TestCase):
+    def door(self, wobble=0.0):
+        """Two panels with a shut line between them along x = 160"""
+        P, Q, i = sheet()
+        cut = [(i(4, b), i(4, b + 1)) for b in range(6)]
+        if wobble:
+            rng = np.random.default_rng(3)
+            for b in range(1, 6):
+                P[i(4, b), 0] += rng.uniform(-wobble, wobble)
+        line = np.stack([np.full(80, 160.0), np.linspace(40, 280, 80), np.zeros(80)], 1)
+        owner = ["Front" if q[0] < i(4, 0) else "Rear" for q in Q]
+        return plan(P, Q, owner, part=cut, lines={"Shut": (cut, line)}), {"Shut": line}
+
+    def test_one_gap_one_width(self):
+        """The net beside the line may wobble, the gap does not"""
+        d, lines = self.door(wobble=1.5)
+        r = finish.skin(d, lines, [["*", "paint"]], 3)
+        rim = r["points"][(r["points"][:, 2] > -1e-3) & (np.abs(r["points"][:, 0] - 160) < 6) & (r["points"][:, 1] > 60) & (r["points"][:, 1] < 260)]
+        left, right = rim[rim[:, 0] < 160, 0], rim[rim[:, 0] > 160, 0]
+        self.assertGreater(len(left), 20)
+        np.testing.assert_allclose(left.max(), 160 - 2 - finish.LIP, atol=0.03)
+        np.testing.assert_allclose(right.min(), 160 + 2 + finish.LIP, atol=0.03)
+        self.assertLess(np.ptp(left[left > 156]), 0.05)
+
+    def test_panels_have_lips_flanges_and_a_dark_bottom(self):
+        d, lines = self.door()
+        r = finish.skin(d, lines, [["*", "paint"]], 3)
+        self.assertEqual(set(r["kind"].tolist()), {0, 1, 2, 3})
+        self.assertLess(r["points"][:, 2].min(), -8)
+        self.assertEqual(int(iron.folded(r["points"], r["quads"][r["kind"] == 0]).sum()), 0)
+
+    def test_a_lid_on_one_side_only(self):
+        """A fuel door opens on the left. The right side stays whole, and the two halves are one along the middle"""
+        P, Q, i = sheet(y0=0.0)
+        n = len(P)
+        far = np.where(P[:, 1] == 0, np.arange(n), n + np.arange(n))
+        whole = np.vstack([P, P * [1, -1, 1]])
+        quads = np.vstack([Q, far[Q][:, ::-1]])
+        cut = [(i(4, b), i(4, b + 1)) for b in range(2, 5)]
+        line = np.stack([np.full(80, 160.0), np.linspace(80, 200, 80), np.zeros(80)], 1)
+        d = plan(whole, quads, ["Side"] * len(quads), part=[(far[a], far[b]) for a, b in cut], lines={"Lid": (cut + [(far[a], far[b]) for a, b in cut], line)})
+        r = finish.skin(d, {"Lid": line}, [["*", "paint"]], 2)
+        deep = r["points"][r["points"][:, 2] < -3]
+        self.assertGreater(len(deep), 10)
+        self.assertLess(deep[:, 1].max(), 0)
+        Q_ = r["quads"][r["kind"] == 0]
+        e = np.unique(np.sort(np.vstack([Q_[:, [k, (k + 1) % 4]] for k in range(4)]), 1), axis=0, return_counts=True)
+        rim = r["points"][e[0][e[1] == 1]].mean(1)
+        self.assertGreater(np.abs(rim[:, 1]).min(), 4)
+
+    def test_both_halves_are_the_same(self):
+        d, lines = self.door()
+        P = finish.skin(d, lines, [["*", "paint"]], 2)["points"]
+        a = P[np.lexsort(P.round(6).T)]
+        b = P * [1, -1, 1]
+        np.testing.assert_allclose(a, b[np.lexsort(b.round(6).T)], atol=1e-5)
+
+    def ridge(self, deg, turn=None, radius=6.0):
+        """A roof with its ridge along x, every side leaning by half of deg"""
+        k = np.tan(np.radians(deg / 2))
+        P, Q, i = sheet(z=lambda x, y: -k * np.abs(y - 160))
+        edges = [(i(a, 3), i(a + 1, 3)) for a in range(8)]
+        line = np.stack([np.linspace(0, 320, 90), np.full(90, 160.0), np.zeros(90)], 1)
+        return finish.skin(plan(P, Q, ["Side"] * len(Q), roll=edges, lines={"Edge": (edges, line)}, turn=turn, radius=radius), {"Edge": line}, [["*", "paint"]], 3)
+
+    def top(self, r):
+        P = r["points"]
+        return P[(np.abs(P[:, 0] - 160) < 25) & (P[:, 1] > 100) & (P[:, 1] < 220)]
+
+    def test_character_line_is_rolled_with_its_radius(self):
+        """The top of a rolled edge lies r (1 / cos(t/2) - 1) below the sharp one"""
+        for radius in (5.0, 12.0):
+            P = self.top(self.ridge(40, radius=radius))
+            deep = -P[np.abs(P[:, 1] - 160) < 0.5, 2].max()
+            self.assertAlmostEqual(deep, radius * (1 / np.cos(np.radians(20)) - 1), delta=0.25 * radius * 0.0642 + 0.08)
+
+    def test_line_gets_the_strength_that_was_asked_for(self):
+        """Near the line the sheets lean in, some cm away they lie where they were"""
+        for want in (16.0, 40.0):
+            r = self.ridge(26, turn=want)
+            told = np.concatenate(r["told"]["turns"]["after"])
+            off = np.abs(np.abs(told) - want)  # only where it ends on a rim the rim, which may not kink, has a say too
+            self.assertLess(np.percentile(off, 75), 1.5)
+            self.assertLess(off.max(), 5.0)
+            P = r["points"][r["points"][:, 1] > 270]
+            self.assertLess(np.abs(P[:, 2] + np.tan(np.radians(13)) * np.abs(P[:, 1] - 160)).max(), 2.0)
+
+
+class Iron(unittest.TestCase):
+    def net(self, z, n=33, step=10.0):
+        x, y = np.meshgrid(np.arange(n) * step, np.arange(n) * step, indexing="ij")
+        X = np.stack([x.ravel(), y.ravel(), z(x, y).ravel()], 1)
+        q = np.array([[a * n + b, (a + 1) * n + b, (a + 1) * n + b + 1, a * n + b + 1] for a in range(n - 1) for b in range(n - 1)])
+        cut = np.zeros(n * n, bool)
+        cut.reshape(n, n)[[0, -1]] = cut.reshape(n, n)[:, [0, -1]] = True
+        return X, q, cut
+
+    def test_ripple_goes_and_crown_stays(self):
+        crown = lambda x, y: -((x - 160) ** 2) / 1600 - (y - 160) ** 2 / 2400
+        ripple = lambda x, y: 0.5 * np.sin(2 * np.pi * x / 90) * np.sin(2 * np.pi * y / 90)
+        X, q, cut = self.net(lambda x, y: crown(x, y) + ripple(x, y))
+        firm = np.where(cut, 1e4, 0.0)
+        Y, move, _ = iron.press(X, q, cut, firm=firm)
+        inner = (np.abs(X[:, :2] - 160) < 100).all(1)
+        left = Y[inner, 2] - crown(Y[inner, 0], Y[inner, 1])
+        self.assertLess(left.std(), 0.12 * 0.25)
+        self.assertLess(np.percentile(iron.waves(Y, q, cut)[inner], 90), 0.2 * np.percentile(iron.waves(X, q, cut)[inner], 90))
+
+    def test_ball_and_cylinder_have_no_waves(self):
+        for z in (lambda x, y: np.sqrt(900.0**2 - (x - 160) ** 2) - 900, lambda x, y: np.sqrt(900.0**2 - (x - 160) ** 2 - (y - 160) ** 2) - 900):
+            X, q, cut = self.net(z)
+            self.assertLess(iron.waves(X, q, cut)[~cut].max(), 0.15)
+            Y, move, _ = iron.press(X, q, cut)
+            self.assertLess(np.abs(move).max(), 0.05)
+
+    def test_line_with_a_wrong_depth_gives_way(self):
+        """A shut line drawn 3 mm too deep pulls a groove into the sheet. The sheet says so, and the line comes back most of the way"""
+        X, q, cut = self.net(lambda x, y: 0 * x)
+        cut[:] = False
+        line = np.zeros(len(X), bool)
+        line.reshape(33, 33)[16, :] = True
+        X[:, 2] -= 3.0 * np.sin(np.pi * X[:, 1] / 320) * np.exp(-(((X[:, 0] - 160) / 25) ** 2))
+        Y, move, _ = iron.press(X, q, cut, firm=np.where(line, 30.0, 0.0), runs=[(np.flatnonzero(line), 1.0)])
+        inner = (np.abs(X[:, :2] - 160) < 100).all(1)
+        self.assertLess(np.percentile(iron.waves(Y, q, cut)[inner], 95), 0.25 * np.percentile(iron.waves(X, q, cut)[inner], 95))
+
+    def test_knot_is_untied(self):
+        X, q, cut = self.net(lambda x, y: 0 * x)
+        X[16 * 33 + 16, :2] += [14, 13]  # one point beyond its neighbours
+        self.assertGreater(iron.folded(X, q, 0.5).sum(), 0)
+        Y, told = iron.untangle(X, q, cut)
+        self.assertEqual(told[1], 0)
+
+    def test_big_systems_are_solved_right(self):
+        X, q, cut = self.net(lambda x, y: 0 * x)
+        e, A = iron.graph(q, len(X))
+        from scipy.sparse import diags
+
+        L = diags(np.asarray(A.sum(1)).ravel() + 0.1) - A
+        y = np.random.default_rng(0).normal(size=len(X))
+        np.testing.assert_allclose(L @ iron.solve(L, y, X), y, atol=1e-8)
+
+
+class Lines(unittest.TestCase):
+    def bow(self):
+        t = np.linspace(0, 1, 120)[:, None]
+        return np.array([0.0, 700, 900]) * (1 - t) + np.array([900.0, 760, 960]) * t + np.array([0, 60.0, 25]) * 4 * t * (1 - t)
+
+    def test_small_kink_goes_and_the_line_stays(self):
+        """A nick of half a millimetre turns the light by several degrees. No photo shows it, no press makes it"""
+        X = self.bow()
+        X[60:63, 2] += [0.6, 1.0, 0.5]
+        self.assertGreater(law.kink(X)[0], 4)
+        Y = law.fair(X)
+        self.assertLess(law.kink(Y)[0], 1.5)
+        self.assertLess(np.linalg.norm(Y - X, axis=1).max(), 0.9)
+        np.testing.assert_allclose(Y[[0, -1]], X[[0, -1]], atol=1e-9)
+
+    def test_corner_stays_and_calm_line_does_not_move(self):
+        X = self.bow()
+        self.assertLess(np.linalg.norm(law.fair(X) - X, axis=1).max(), 0.05)
+        t = np.linspace(0, 200, 60)
+        L = np.vstack([np.c_[t, 0 * t + 700, 0 * t], np.c_[0 * t + 200, 0 * t + 700, t][1:]])
+        self.assertLess(np.linalg.norm(law.fair(L) - L, axis=1).max(), 0.9)
+        self.assertGreater(law.kink(law.fair(L))[0], 25)
+
+    def test_line_over_the_middle_has_no_ridge_there(self):
+        """Its mirror image goes on from it, so at the middle it runs square across"""
+        y = np.linspace(0, 500, 100)
+        X = np.c_[1000 - (y / 100) ** 2, y, 0.5 * np.exp(-y / 8)]
+        Y = law.fair(X)
+        self.assertLess(abs(np.diff(Y[:2, 2])[0] / np.diff(Y[:2, 1])[0]), 0.02)
+
+
+class Net(unittest.TestCase):
+    def test_row_that_slipped_over_a_corner_comes_back(self):
+        """A corner of glass points into the sheet. The first row beside it was laid across the corner, turned over as a whole"""
+        P, Q, i = sheet(nx=13, ny=9, step=10.0)
+        hole = {tuple(sorted((i(a, b), i(a + 1, b), i(a + 1, b + 1), i(a, b + 1)))) for a in range(6) for b in range(4)}
+        Q = np.array([q for q in Q if tuple(sorted(q.tolist())) not in hole])
+        rim = np.zeros(len(P), bool)
+        rim[[i(a, b) for a in range(13) for b in (0, 8)] + [i(a, b) for a in (0, 12) for b in range(9)] + [i(a, 4) for a in range(7)] + [i(6, b) for b in range(5)]] = True
+        X = P.copy()
+        X[i(7, 5)] += [-14, -14, 0]
+        X[i(7, 4)] += [-13, 0, 0]
+        N = np.tile([0, 0, 1.0], (len(X), 1)) * np.sign(iron.lean(X, Q)[i(10, 6), 2])
+        self.assertLess(iron.corner_sines(X, Q, N).min(), 0)
+        Y, told = iron.straighten(X, Q, rim)
+        self.assertGreater(iron.corner_sines(Y, Q, N).min(), 0.4)
+        self.assertEqual(told[1], 0)
+        np.testing.assert_allclose(Y[rim], X[rim])
+
+    def test_strip_between_two_edges_lies_flat(self):
+        """The same bend all over costs nothing, so without a say of its own a strip of 16 mm curls up like a gutter"""
+        P, Q, i = sheet(nx=20, ny=5, step=4.0, z=lambda x, y: -0.09 * (y - 48) ** 2 / 4)
+        cut = np.zeros(len(P), bool)
+        cut[[i(a, b) for a in range(20) for b in (0, 4)]] = True
+        self.assertAlmostEqual(iron.width(P, cut)[i(9, 2)], 16.0, delta=0.6)
+        bow = lambda X: abs(X[i(9, 2), 2] - (X[i(9, 0), 2] + X[i(9, 4), 2]) / 2)
+        Y = iron.press(P, Q, cut, firm=np.where(cut, 1e4, 0))[0]
+        self.assertLess(bow(Y), 0.4 * bow(P))
+
+
+class NoWobble(unittest.TestCase):
+    def test_wavy_sheet_is_drawn_again_until_it_is_calm(self):
+        """Lines that disagree in depth by many mm crumple the sheet between them. What comes out is below the limit all the same"""
+        rng = np.random.default_rng(4)
+        P, Q, i = sheet()
+        P[:, 2] += rng.uniform(-14, 14, len(P))
+        r = finish.skin(plan(P, Q, ["Side"] * len(Q)), {}, [["*", "paint"]], 3)
+        self.assertGreater(r["told"]["waves_deg"]["before"][2], finish.WAVY)
+        self.assertLess(max([w["deg"] for w in r["told"]["wavy"]], default=0), finish.WAVY)
+
+    def test_coarser_model_uses_the_same_points(self):
+        """Every field knows its rows and columns, so leaving out every other row gives whole squares and no holes"""
+        P, Q, i = sheet()
+        r = finish.skin(plan(P, Q, ["Side"] * len(Q)), {}, [["*", "paint"]], 3)
+        a, b = r["cell"] % 64, r["cell"] // 64
+        for step in (2, 4, 8):
+            key, count = np.unique(np.stack([r["field"], a // step, b // step], 1), axis=0, return_counts=True)
+            sheet_ = np.isin(key[:, 0], np.unique(r["field"][r["kind"] == 0]))
+            self.assertTrue((count[sheet_] == step * step).all())
+
+
+class Strength(unittest.TestCase):
+    def piece(self, **k):
+        return dict(dict(at_mm=50, model_deg=10.0, lacks_deg=0.0, unsure_deg=2.0, photos=5), **k)
+
+    def test_sure_photos_move_the_line_and_unsure_ones_do_not(self):
+        self.assertGreater(strength.believed(self.piece(lacks_deg=8.0)), 16)
+        self.assertLess(strength.believed(self.piece(lacks_deg=8.0, unsure_deg=20.0)), 12)
+        self.assertLess(strength.believed(self.piece(lacks_deg=90.0)), 23)
+
+    def test_line_grows_and_dies_along_its_way(self):
+        row = dict(mm=1100, pieces=[self.piece(at_mm=55 + 110 * i, model_deg=v) for i, v in enumerate([1, 4, 10, 16, 20, 20, 16, 10, 4, 1])])
+        t, sign = strength.along(row)
+        self.assertEqual(sign, 1)
+        self.assertLess(t[0], 6)
+        self.assertGreater(max(t[3:6]), 14)
+        self.assertLess(t[-1], 6)
+
+
+def field(n=41, size=400.0):
+    """A bowed sheet of n by n points, its quads and its rim"""
+    x, y = np.meshgrid(np.linspace(-size / 2, size / 2, n), np.linspace(-size / 2, size / 2, n), indexing="ij")
+    ids = np.arange(n * n).reshape(n, n)
+    q = np.stack([ids[:-1, :-1], ids[1:, :-1], ids[1:, 1:], ids[:-1, 1:]], -1).reshape(-1, 4)
+    return x.ravel(), y.ravel(), q
+
+
+class Blotches(unittest.TestCase):
+    def test_a_crown_has_no_ring_and_a_dent_has_one(self):
+        x, y, q = field()
+        cut = np.zeros(len(x), bool)
+        crown = -(x**2) / 3000 - y**2 / 9000
+        saddle = -(x**2) / 3000 + y**2 / 5000
+        for shape in (crown, saddle, x * 0.0):
+            self.assertEqual(iron.rings(np.c_[x, y, shape], q, cut).max(), 0)
+        dent = crown - 1.2 * np.exp(-((x - 30) ** 2 + (y + 20) ** 2) / (2 * 32**2))
+        d = iron.rings(np.c_[x, y, dent], q, cut)
+        self.assertGreater(d.max(), 0.5)
+        worst = np.c_[x, y][d > 0.8 * d.max()]
+        self.assertLess(np.linalg.norm(worst - [30, -20], axis=1).min(), 60)
+
+    def test_a_shape_that_runs_through_is_no_ring(self):
+        x, y, q = field()
+        ridge = 4 * np.exp(-(x**2) / (2 * 40**2))
+        self.assertEqual(iron.rings(np.c_[x, y, ridge], q, np.zeros(len(x), bool)).max(), 0)
+
+
+class Edges(unittest.TestCase):
+    """A panel edge lies on its sheet"""
+
+    def setUp(self):
+        self.x, self.y, self.q = field()
+        self.crown = -(self.x**2) / 3000 - self.y**2 / 6000
+        self.rim = self.x > 199
+        self.near = np.exp(-((200 - self.x) / 6.0) ** 2)  # how far the metal follows its edge
+
+    def test_a_bump_in_the_depth_of_an_edge_goes(self):
+        bump = 2.0 * np.exp(-(self.y**2) / (2 * 30**2)) * self.near
+        X, went = iron.trim(np.c_[self.x, self.y, self.crown + bump], self.q, self.rim, self.rim)
+        self.assertLess(np.abs(X[self.rim, 2] - self.crown[self.rim]).max(), 0.3)
+        self.assertEqual(np.abs(went[self.x < 170]).max(), 0)
+
+    def test_what_is_right_stays_and_what_is_far_off_is_a_shape(self):
+        good = np.c_[self.x, self.y, self.crown]
+        self.assertLess(np.abs(iron.trim(good, self.q, self.rim, self.rim)[1]).max(), 0.25)  # a crown of 1.5 m radius
+        flange = np.c_[self.x, self.y, self.crown - 9 * self.near]
+        self.assertLess(np.abs(iron.trim(flange, self.q, self.rim, self.rim)[1]).max(), 0.25)
+
+    def test_a_narrow_strip_is_left_alone(self):
+        bump = 2.0 * np.exp(-(self.y**2) / (2 * 30**2)) * self.near
+        X = np.c_[self.x, self.y, self.crown + bump]
+        both = self.rim | (np.abs(self.x - 140) < 1)
+        self.assertEqual(np.abs(iron.trim(X, self.q, both, self.rim)[1]).max(), 0)
+
+
+class Joints(unittest.TestCase):
+    """Two lines read each for itself and pulled to one point that lies wrong"""
+
+    def lines(self, off):
+        t = np.linspace(0, 1, 60)[:, None]
+        p = np.array([0.0, 500, 800])
+        a = np.array([-300.0, 500, 800]) * (1 - t) + p * t
+        b = p * (1 - t) + np.array([290.0, 580, 800]) * t
+        there = p + [0, 0, off]
+        return dict(A=edit.pull(a, -1, there, 30), B=edit.pull(b, 0, there, 30), T=np.array([there, there + [0, 0, 50], there + [0, 0, 200.0]]))
+
+    def test_the_hook_goes_and_the_lines_stay(self):
+        C = self.lines(5.0)
+        old = {n: X.copy() for n, X in C.items()}
+        told = law.run_on(C, list(C))
+        self.assertEqual(len(told), 1)
+        self.assertGreater(told[0]["swerve"], 25)
+        self.assertLess(told[0]["left"], 4)
+        self.assertLess(told[0]["moved_mm"], 9)
+        np.testing.assert_allclose(C["A"][-1], C["B"][0], atol=1e-9)
+        np.testing.assert_allclose(C["T"][0], C["A"][-1], atol=1e-9)  # what else ended there comes along
+        for n, e in (("A", 0), ("B", -1)):
+            np.testing.assert_allclose(C[n][e], old[n][e])
+        self.assertLess(law.run_on(C, list(C))[0]["swerve"], 5)
+
+    def test_a_calm_joint_and_a_corner_are_left_alone(self):
+        C = self.lines(0.0)
+        old = {n: X.copy() for n, X in C.items()}
+        law.run_on(C, list(C))
+        for n in C:
+            np.testing.assert_array_equal(C[n], old[n])
+        t = np.linspace(0, 1, 40)[:, None]
+        C = dict(A=np.array([-200.0, 500, 800]) * (1 - t) + np.array([0, 500.0, 800]) * t, B=np.array([0, 500.0, 800]) * (1 - t) + np.array([0, 500.0, 600]) * t)
+        self.assertEqual(law.run_on(C, list(C)), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -76,7 +76,7 @@ need(set(row["took_along"]) == {"Front2", "Front3", "Rear2", "Rear3"}, row)
 kept = json.loads((work / "fixed/details.json").read_text(encoding="utf8"))["Crease"]
 need(kept["off_skin_mm"] < 25 and kept["side"] == "paired", kept["off_skin_mm"])
 # Parting lines and edges of their own come in the same run.
-r = car("parted", dict(spec, look=[["*", "paint"]], folds={"Belt": dict(radius_mm=30, hold=0.9), "Edge": "crisp"}, gaps=dict(Belt=4, Nothing=3)), (2,))
+r = car("parted", dict(spec, finish=False, look=[["*", "paint"]], folds={"Belt": dict(radius_mm=30, hold=0.9), "Edge": "crisp"}, gaps=dict(Belt=4, Nothing=3)), (2,))
 need("GAP_NOT_CUT" in r["codes"], r["codes"])
 rows = {x["line"]: x for x in json.loads((work / "parted/report.json").read_text(encoding="utf8"))["character_lines"]}
 need(rows["Edge"]["kind"] == "bevel" and 3 < rows["Edge"]["radius_mm"] <= 4.1 and rows["Edge"]["bevel_mm"] > 0.5, rows)
@@ -132,6 +132,23 @@ print("PARTS", opened)
 """, encoding="utf8")
 p = subprocess.run([exe, "-b", "--factory-startup", "--python-exit-code", "1", "-P", str(work / "open.py")], capture_output=True, text=True)
 need("PARTS" in p.stdout, p.stdout[-1200:], p.stderr[-800:])
+# The finished body has the same gap without any modifier: parts apart, one width from end to end, flange and seal, nothing torn.
+r = car("finished", dict(spec, look=[["*", "paint"]], folds={"Belt": dict(radius_mm=30, hold=0.9), "Edge": "crisp"}, gaps=dict(Belt=4)), (0, 2))
+need(not {"GAP_UNEVEN", "LIP_NIBBLED", "SHEET_WAVY", "NET_FOLDED"} & set(r["codes"]), r["codes"])
+wide = {x["line"]: x for x in json.loads((work / "finished/report.json").read_text(encoding="utf8"))["gap_widths"]}["Belt"]
+need(wide["even_percent"] == 100 and abs(wide["mm"] - 4) < 0.1, wide)
+with np.load(work / "finished/finished.npz") as z:
+    need(set(z["kind"].tolist()) == {0, 1, 2, 3} and {"field", "cell"} <= set(z.files), "lips, flanges and seals")
+(work / "shut.py").write_text(f"""
+import bpy
+bpy.ops.wm.open_mainfile(filepath={str(work / 'finished/Live.blend')!r})
+ob, cage = bpy.data.objects["Body"], bpy.data.objects["Cage"]
+assert not ob.modifiers and len(cage.modifiers) and cage.hide_render, "The body is done, the cage waits beside it"
+assert "custom_normal" in ob.data.attributes and len(ob.data.polygons) > 5000
+print("SHUT")
+""", encoding="utf8")
+p = subprocess.run([exe, "-b", "--factory-startup", "--python-exit-code", "1", "-P", str(work / "shut.py")], capture_output=True, text=True)
+need("SHUT" in p.stdout, p.stdout[-1200:], p.stderr[-800:])
 # A closed line inside a panel becomes a panel and is cut. A bar stands between two lines.
 a = np.linspace(0, 2 * np.pi, 49)
 door = np.c_[-50 + 80 * np.cos(a), np.full(49, 850.0), 620 + 80 * np.sin(a)].tolist()
@@ -220,7 +237,7 @@ import numpy as np
 sys.path.insert(0, {str(code)!r})
 from live_build import evaluated
 bpy.ops.wm.open_mainfile(filepath={str(work / 'body/Live.blend')!r})
-ob = bpy.data.objects["Body"]
+ob = bpy.data.objects["Cage"]
 ob.modifiers["Round"].show_viewport = ob.modifiers["Parting lines"].show_viewport = False
 rest = np.array([v.co for v in ob.data.vertices])
 a = evaluated(ob, ["co"])["co"]

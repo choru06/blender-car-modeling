@@ -646,6 +646,35 @@ def show(group, details, mm, body):
     return out
 
 
+def finished(file, cage, mm=1000.0):
+    """The body as finish.py made it, quads with their own shading. The cage with its live modifiers stays in the file, hidden, for whoever wants to go on from there"""
+    z = np.load(file, allow_pickle=False)
+    P, Q, names = z["points"] / mm, z["quads"], [str(n) for n in z["names"]]
+    me = bpy.data.meshes.new("Body")
+    me.vertices.add(len(P)), me.loops.add(Q.size), me.polygons.add(len(Q))
+    me.vertices.foreach_set("co", P.astype("f").ravel())
+    me.loops.foreach_set("vertex_index", Q.astype("i").ravel())
+    me.polygons.foreach_set("loop_start", np.arange(0, Q.size, 4, dtype="i"))
+    me.update(calc_edges=True)
+    for n in names:
+        me.materials.append(seal() if n == "seal" else bpy.data.materials.get(n) or paint_of(n))
+    me.polygons.foreach_set("material_index", z["mat"][: len(Q)].astype("i"))
+    own = [str(p).split(".")[0] for p in z["panel"]]
+    panels = sorted(set(own))
+    index = {p: i for i, p in enumerate(panels)}
+    me.attributes.new("panel", "INT", "FACE").data.foreach_set("value", [index[o] for o in own])
+    me["panels"] = json.dumps(panels)
+    me.polygons.foreach_set("use_smooth", np.ones(len(Q), bool))
+    for n in ("field", "cell"):
+        me.attributes.new(n, "INT", "FACE").data.foreach_set("value", z[n])
+    me.attributes.new("custom_normal", "FLOAT_VECTOR", "POINT").data.foreach_set("vector", z["point_normal"].astype("f").ravel())  # ways of their own that stay true when faces beside them go
+    cage.name = cage.data.name = "Cage"
+    cage.hide_render = True
+    ob = bpy.data.objects.new("Body", me)
+    bpy.context.scene.collection.objects.link(ob)
+    return ob
+
+
 def measure(ob, lines, mm=1000.0):
     """How far the rounded skin stays from the lines"""
     from mathutils.bvhtree import BVHTree
@@ -662,18 +691,22 @@ def measure(ob, lines, mm=1000.0):
                 off_line=[dict(line=n, mm=round(a, 1)) for a, _, n in sorted(rows, reverse=True) if a > 6])  # fmt: skip
 
 
-def widths(ob, lines, names, mm=1000.0):
-    """How wide each gap really is along its line, measured below the rolled lips from wall to wall, and how calm each of its two lips runs"""
+def widths(ob, lines, names, mm=1000.0, metal=None, skin=None):
+    """metal: the finished body, where ob is only the cage, and skin the same body before it was opened. How wide each gap really is along its line, measured below the rolled lips from wall to wall, and how calm each of its two lips runs"""
     from mathutils import Vector
     from mathutils.bvhtree import BVHTree
 
     dg = bpy.context.evaluated_depsgraph_get()
     dg.update()
-    tree, rows = BVHTree.FromObject(ob, dg), []
+    tree, rows = BVHTree.FromObject(metal or ob, dg), []
     ob.modifiers["Parting lines"].show_viewport = False
     dg.update()
-    whole = BVHTree.FromObject(ob, dg)
-    ob.modifiers["Parting lines"].show_viewport = True
+    if metal:
+        with np.load(skin, allow_pickle=False) as z:
+            whole = BVHTree.FromPolygons((z["points"] / mm).tolist(), z["tri"].tolist())
+    else:
+        whole = BVHTree.FromObject(ob, dg)
+    ob.modifiers["Parting lines"].show_viewport = metal is None
     ends = {n: [np.asarray(lines[n][e], float) for e in (0, -1)] for n in lines}
     for n in names:
         if n not in lines:
@@ -697,15 +730,21 @@ def widths(ob, lines, names, mm=1000.0):
                 k /= np.linalg.norm(k) + 1e-9
             b = np.cross(k, t / (np.linalg.norm(t) + 1e-9))
             b /= np.linalg.norm(b) + 1e-9
-            o = Vector((np.array(hit[0]) * mm - k * 5.0) / mm)
-            a, c = (tree.ray_cast(o, Vector(b * e), 0.02) for e in (1, -1))
-            if a[0] is not None and c[0] is not None:
-                got.append((u, (a[3] + c[3]) * mm, a[3] * mm, c[3] * mm))
+            both = []
+            for low in (5.0, 3.5):  # a tooth goes down the whole wall. What shows at one depth only is a wall seen askew
+                o = Vector((np.array(hit[0]) * mm - k * low) / mm)
+                a, c = (tree.ray_cast(o, Vector(b * e), 0.02) for e in (1, -1))
+                if a[0] is not None and c[0] is not None:
+                    both.append((u, (a[3] + c[3]) * mm, a[3] * mm, c[3] * mm))
+            if both:
+                got.append(both)
         # Where another shut line runs in, the lip rolls into that one: an opening, no tooth
         fine = np.stack([np.interp(np.linspace(0, s[-1], max(50, int(s[-1] / 3))), s, c) for c in P.T], 1)
         doors = [float(np.linspace(0, s[-1], len(fine))[k]) for m, two in ends.items() if m != n and not m.startswith("C_") for q in two for q in (q, q * [1, -1, 1]) for k in [int(np.linalg.norm(fine - q, axis=1).argmin())] if np.linalg.norm(fine[k] - q) < 6]
-        got = [g for g in got if all(abs(g[0] - u) > 22 for u in doors)]
+        got = [g for g in got if all(abs(g[0][0] - u) > 22 for u in doors)]
         if len(got) >= 8:
+            usual = [float(np.median([g[0][i] for g in got])) for i in (2, 3)]
+            got = [min(g, key=lambda x: abs(x[2] - usual[0]) + abs(x[3] - usual[1])) for g in got]
             w = np.array([g[1] for g in got])
             mid = float(np.median(w))
             at_, rough = np.array([g[0] for g in got]), np.zeros(len(got))
@@ -724,7 +763,7 @@ def widths(ob, lines, names, mm=1000.0):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("plan"), p.add_argument("lines"), p.add_argument("out"), p.add_argument("--look"), p.add_argument("--details"), p.add_argument("--sweeps"), p.add_argument("--report"), p.add_argument("--skin"), p.add_argument("--level", type=int, default=3)
+    p.add_argument("plan"), p.add_argument("lines"), p.add_argument("out"), p.add_argument("--look"), p.add_argument("--details"), p.add_argument("--sweeps"), p.add_argument("--report"), p.add_argument("--skin"), p.add_argument("--finished"), p.add_argument("--laid"), p.add_argument("--level", type=int, default=3)
     a = p.parse_args(sys.argv[sys.argv.index("--") + 1 :])
     z = np.load(a.plan, allow_pickle=False)
     plan = {k: z[k] for k in ("points", "control", "quads", "sharp", "strength", "side", "owner", "part", "part_mm", "part_deep", "pin", "pin_steps", "bevel")}
@@ -744,17 +783,21 @@ def main():
     for n, r in (json.loads(Path(a.sweeps).read_text(encoding="utf-8")) if a.sweeps else {}).items():
         sweep(n, r, 1000.0)
     opened = ob.modifiers.get("Parting lines")
+    metal = finished(a.finished, ob) if a.finished else None
     if opened:
-        opened.show_viewport = True
+        opened.show_viewport = not metal
+    if metal:
+        ob.hide_set(True)
     bpy.ops.wm.save_as_mainfile(filepath=str(Path(a.out).resolve()))
+    ob.hide_set(False)
     if opened:
         dg = bpy.context.evaluated_depsgraph_get()
-        me = ob.evaluated_get(dg).to_mesh()
+        me = (metal or ob).evaluated_get(dg).to_mesh()
         print("PARTED", len(me.vertices), len(me.polygons))
         if a.report:
-            Path(a.report).with_name("gaps.json").write_text(json.dumps(widths(ob, json.loads(Path(a.lines).read_text(encoding="utf-8")), plan["part_lines"])), encoding="utf-8")
+            Path(a.report).with_name("gaps.json").write_text(json.dumps(widths(ob, json.loads(Path(a.laid if metal else a.lines).read_text(encoding="utf-8")), plan["part_lines"], metal=metal, skin=a.skin)), encoding="utf-8")
         opened.show_viewport = False
-    if a.skin:  # the rounded skin as triangles, for wire
+    if a.skin and not metal:  # the rounded skin as triangles, for wire
         dg = bpy.context.evaluated_depsgraph_get()
         ev = ob.evaluated_get(dg)
         me = ev.to_mesh()

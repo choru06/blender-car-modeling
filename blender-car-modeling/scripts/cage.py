@@ -897,14 +897,34 @@ def choose(first, laid, ids, size, curves):
         except ValueError:
             continue
         tried.append((g, *price(g), {i: way for i in changed}))
-    pick = {i: min(((cost.get(i, 1e9) * (1 if w[i] == "first" else 1.05), str(w[i]), w[i]) for _, cost, _, w in tried))[2] for i in changed}
-    if len(set(pick.values())) > 1:
+    worth = lambda t: (t[2], sum(t[1].values()) + alone(t[0]))
+    best = min(tried, key=worth)
+    # Each panel would like its own cheapest way, but neighbours share edges. So the wishes are tried together, and when that costs more than it gives, fewer of them
+    refused, share = set(), 1.0
+    for _ in range(3):
+        wish = {}
+        for i in changed:
+            cost, _name, way = min((t[1].get(i, 1e9), str(t[3][i]), t[3][i]) for t in tried)
+            gain = best[1].get(i, 0) - cost
+            if way != best[3][i] and gain > 0.4 and (i, way) not in refused:
+                wish[i] = (gain, way)
+        ranked = sorted(wish, key=lambda i: (-wish[i][0], i))
+        ranked = ranked[: max(1, int(np.ceil(share * len(ranked))))]
+        if not ranked:
+            break
+        ways = {**best[3], **{i: wish[i][1] for i in ranked}}
         try:
-            g = laid({i for i, w in pick.items() if w == "plain"}, {i: 0 for i, w in pick.items() if w == 0})
-            tried.append((g, *price(g), pick))
+            g = laid({i for i, w in ways.items() if w == "plain"}, {i: 0 for i, w in ways.items() if w == 0})
+            trial = (g, *price(g), ways)
         except ValueError:
-            pass
-    best = min(tried, key=lambda t: (t[2], sum(t[1].values()) + alone(t[0])))
+            trial = None
+        if trial is None or worth(trial) >= worth(best):
+            worse = {i for i in ranked if trial is None or trial[1].get(i, 1e9) > best[1].get(i, 0) - 0.2}
+            refused |= {(i, ways[i]) for i in (worse if trial is not None and worse else ranked if len(ranked) == 1 else ())}
+            share *= 0.5
+        if trial is not None:
+            tried.append(trial)
+            best = min(tried, key=worth)
     best[0]["woven"]["divided"] = {i: str(w) for i, w in best[3].items()}
     return best[0]
 

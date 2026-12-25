@@ -86,11 +86,58 @@ def home(name, y):
     return ("Body", "")
 
 
+def coarser(me, step):
+    """The finished body with only every second, fourth or eighth row of its squares. The points that stay do not move and keep their way out, so outline, gaps and light stay the same"""
+    n = len(me.polygons)
+    total = np.empty(n, "i")
+    me.polygons.foreach_get("loop_total", total)
+    if step < 2 or "field" not in me.attributes or (total != 4).any():
+        return me
+    Q, field, cell, own, mat = np.empty(4 * n, "i"), *(np.empty(n, "i") for _ in range(4))
+    me.loops.foreach_get("vertex_index", Q)
+    for name, x in (("field", field), ("cell", cell), ("panel", own)):
+        me.attributes[name].data.foreach_get("value", x)
+    me.polygons.foreach_get("material_index", mat)
+    P, N = np.empty(3 * len(me.vertices), "f"), np.empty(3 * len(me.vertices), "f")
+    me.vertices.foreach_get("co", P), me.attributes["custom_normal"].data.foreach_get("vector", N)
+    Q, P, N, a, b = Q.reshape(-1, 4), P.reshape(-1, 3), N.reshape(-1, 3), cell % 64, cell // 64
+    _, group, count = np.unique(np.stack([field, a // step, b // step], 1), axis=0, return_inverse=True, return_counts=True)
+    group = group.ravel()
+    lo_a, hi_a, lo_b, hi_b = (np.full(len(count), x) for x in (99, -1, 99, -1))
+    np.minimum.at(lo_a, group, a), np.maximum.at(hi_a, group, a), np.minimum.at(lo_b, group, b), np.maximum.at(hi_b, group, b)
+    whole = count == (hi_a - lo_a + 1) * (hi_b - lo_b + 1)  # where something was cut out of the body the small squares stay
+    new, first = np.zeros((len(count), 4), "i"), np.zeros(len(count), "i")
+    for k, (x, y) in enumerate(((lo_a, lo_b), (lo_a, hi_b), (hi_a, hi_b), (hi_a, lo_b))):
+        i = np.flatnonzero((a == x[group]) & (b == y[group]))
+        new[group[i], k] = Q[i, k]
+        first[group[i]] = i
+    rest = np.flatnonzero(~whole[group])
+    Q, src_ = np.vstack([new[whole], Q[rest]]), np.r_[first[whole], rest]
+    used, Q = np.unique(Q, return_inverse=True)
+    out = bpy.data.meshes.new(me.name)
+    out.vertices.add(len(used)), out.loops.add(Q.size), out.polygons.add(len(src_))
+    out.vertices.foreach_set("co", P[used].ravel())
+    out.loops.foreach_set("vertex_index", Q.astype("i").ravel())
+    out.polygons.foreach_set("loop_start", np.arange(0, Q.size, 4, dtype="i"))
+    out.update(calc_edges=True)
+    for m in me.materials:
+        out.materials.append(m)
+    out.polygons.foreach_set("material_index", mat[src_])
+    out.polygons.foreach_set("use_smooth", np.ones(len(src_), bool))
+    out.attributes.new("panel", "INT", "FACE").data.foreach_set("value", own[src_])
+    out.attributes.new("custom_normal", "FLOAT_VECTOR", "POINT").data.foreach_set("vector", N[used].ravel())
+    return out
+
+
 def build(level):
     """{(group, side): [(mesh, name)]}"""
     at_level(level)
     bags = {}
     me = frozen(body)
+    if "cell" in me.attributes:  # squares per field of the cage tell how fine the finish was
+        cells = np.empty(len(me.polygons), "i")
+        me.attributes["cell"].data.foreach_get("value", cells)
+        me = coarser(me, max(1, (cells.max() // 64 + 1) >> level))
     at = me.attributes.get("panel")
     own = np.zeros(len(me.polygons), "i")
     if at:

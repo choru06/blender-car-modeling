@@ -25,6 +25,11 @@ ZONES = dict(roof="Roof* Spoil* Rail*", bonnet="Hood*", screen="Screen PillarA C
 
 def fine_skin(folder, levels=2, step=35.0):
     """The finished skin, fine enough to carry light. A draft of a few large squares is divided more often, or its panels have too few points to be judged"""
+    if (folder / "finished.npz").exists():  # the metal itself, rolls and all
+        with np.load(folder / "finished.npz", allow_pickle=False) as z:
+            sheet = z["kind"] < 3  # lips and flanges are seen too, against the light they are the outline
+            used, q = np.unique(z["quads"][sheet], return_inverse=True)
+            return z["points"][used].astype(float), q.reshape(-1, 4), np.array([str(o).split("~")[0].split(".")[0] for o in z["panel"][sheet]])
     with np.load(folder / "plan.npz") as z:
         V, q, owner = z["control"], z["quads"], np.array([str(o).split("~")[0].split(".")[0] for o in z["owner"]])
         at = {tuple(sorted(map(int, e))): float(w) ** 2 * 10 for e, w in zip(z["sharp"], z["strength"])} | {(int(v),): float(s) for v, s in zip(z["pin"], z["pin_steps"])}

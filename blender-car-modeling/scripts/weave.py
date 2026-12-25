@@ -322,16 +322,22 @@ class Net:
             mean = lambda c: float(((c[1:] + c[:-1]) / 2 * run).sum())
             cost = np.array([self.cost(x) for x in w])
             more = -self.end(rungs[0], 1) - self.end(rungs[-1], 1) - mean(np.array([2 * self.cost(x / 2) for x in w]) - cost)
-            if more > best[0]:
+            if more > best[0] and not self.undoes("double", rungs):
                 best = (more, ("double", rungs, between))
             less = -self.end(rungs[0], -1) - self.end(rungs[-1], -1)
-            if less > best[0] and all(self.may_meet(*r) for r in rungs):
+            if less > best[0] and not self.undoes("take out", rungs) and all(self.may_meet(*r) for r in rungs):
                 Z, Y = self.beside(rungs, between, 0)[0], self.beside(rungs, between, 1)[0]
                 side = [[self.len(r[k], v) if v is not None else self.size for r, v in zip(rungs, V)] for k, V in enumerate((Z, Y))]
                 less -= mean(np.array([sum(self.cost(x + d / 2) - self.cost(x) for x in (p, q)) for p, q, d in zip(*side, w)]) - cost)
                 if less > best[0]:
                     best = (less, ("take out", rungs, between))
         return best
+
+    def undoes(self, how, rungs):
+        """A row that was put in here is not taken out again, or the two would go on for ever"""
+        a, b = rungs[len(rungs) // 2]
+        p = (self.P[a] + self.P[b]) / 2
+        return any(was != how and np.linalg.norm(q - p) < 1.5 * self.size for was, q in getattr(self, "rows_done", ()))
 
     def may_meet(self, a, b):
         """Can these two points become one? Not two corners, not two lines, and no pole with six or with two"""
@@ -348,6 +354,8 @@ class Net:
 
     def row(self, how, rungs, between):
         n = len(rungs)
+        a, b = rungs[n // 2]
+        self.rows_done = [*getattr(self, "rows_done", ()), (how, (self.P[a] + self.P[b]) / 2)]
         if how == "double":
             new = [len(self.P) + i for i in range(n)]
             self.P += [(self.P[a] + self.P[b]) / 2 for a, b in rungs]
@@ -678,7 +686,10 @@ def relax(P, quads, on_line, curves, middle, rounds=90, still=()):
         if len(slow):  # a line keeps its own even steps, or its points would crowd into a corner
             go = 0.35 * (step[slow] * pace.place(lk, us)[1]).sum(1) + 0.5 * aim
             go = np.clip(go, -0.25 * size[slow], 0.25 * size[slow])
-            u_[slow] = np.clip(us + go, 0, pace.last[lk])
+            pa, pb = np.where(glide_a, u_[la], ua), np.where(glide_b, u_[lb], ub)
+            low, high = np.minimum(pa, pb), np.maximum(pa, pb)
+            slack = 0.42 * (high - low)  # and no step is much shorter than the next one, or a row would vanish in a corner
+            u_[slow] = np.clip(np.where(high - low > 1e-6, np.clip(us + go, np.minimum(low + slack, us + np.abs(go)), np.maximum(high - slack, us - np.abs(go))), us + go), 0, pace.last[lk])
             X[slow] = pace.place(lk, u_[slow])[0]
         if len(mid):
             X[mid, 1] = P[mid, 1]
@@ -819,6 +830,7 @@ def price(P, quads, owner, size, on_line=None, curves=None):
     l = np.linalg.norm(np.roll(q, -1, 1) - q, axis=2) + 1e-9
     w, h = (l[:, 0] + l[:, 2]) / 2, (l[:, 1] + l[:, 3]) / 2
     c = 6 * np.clip(1 - squareness(P, Q), 0, 1.5) ** 2 + 0.4 * np.clip(np.log2(w / size) ** 2, 0, 9) + 0.4 * np.clip(np.log2(h / size) ** 2, 0, 9)
+    c += 4 * np.clip(-np.log2(l.min(1) / size) - 2.6, 0, 3) ** 2  # an edge a sixth as long as the others or shorter pinches everything around it
     out, who = defaultdict(float), [base(o) for o in owner]
     for o, x in zip(who, c):
         out[o] += float(x)

@@ -39,7 +39,8 @@ When the drawing is complete and nothing is loose, let [polish](polish.md) do th
 | trim line@end to | Cuts off what sticks out over another line |
 | smooth line points | Fewest control points again |
 | offset line name by_mm | A second line beside it, for the other edge of a band |
-| set, remove | Replace or delete a line |
+| form lines trust | Side windows, frames and the roof edge go on to one calm form, straight in or out, see [finish](finish.md) |
+| set, remove | Replace, add or delete a line. To replace one while its neighbours stay, remove it first |
 
 Lines and nodes that touch a changed line come along. took_along names them.
 
@@ -117,14 +118,14 @@ Read paint in report.json:
 
 ## Character lines are bevelled
 
-A crease alone only makes a corner that blurs into the next squares. Every line in folds with a radius up to 32 mm is therefore cut again after subdivision: the modifier Character lines planes the edge off to real faces and rolls them. Its width follows from the radius you ask for and the angle the finished sheet really has there.
+A crease alone only makes a corner that blurs into the next squares. Along every line in folds with a radius up to 32 mm two rows of squares therefore slide close to it and roll it with real faces, see [finish](finish.md). The width follows from the radius you ask for and the angle the finished sheet really has there. How hard it breaks along its way comes from the photos with `strength`.
 
 - character_lines in the report shows for each line the angle, the bevel in mm and the radius that came out. Use 5 to 9 mm for the crisp edges of a door recess or a tailgate, 9 to 16 for the main crease, 20 to 30 for a soft shoulder. Above 32 mm the line stays a wide soft roll.
 - LINE_TURNS_BACK: a line runs back the way it came, mostly two traces put together in the wrong order. Everything beside it folds. Draw it in one go.
 - An ERROR that is no broken rule carries "at", the place in the code.
 - LINE_IS_FLAT means the sheet does not turn there. No bevel helps, the depth of the lines is wrong. paint usually finds it.
 - turn_deg gives a line its strength: how far the skin turns there in degrees, + for a ridge, - for a valley. One number, or a list spread evenly from start to end of the line, then the list replaces fade_mm. Calm sheets turn at a line only as much as two big surfaces happen to, a designer's line is harder than that. The line itself stays, the metal beside it falls away or rises by a few mm and is on its sheet again 130 mm further. It needs squares of about 60 mm (even_mm), larger ones cannot follow. Take the numbers from creases in the report of `critique`, not from taste.
-- step_mm presses a step: `"HoodRidge": {"radius_mm": 8, "step_mm": 6, "step_side": "Hood2", "step_wide_mm": 26, "fade_mm": [450, 160]}`. step_side names the panels that lie deeper, step_wide_mm is the width of the ramp, fade_mm how long the height takes to run out at the start and at the end of the line. Power lines on bonnets and the recessed field of a tailgate are steps. The two edges run on as a pair to the next shut line or border, only the height runs out, so the net stays all squares. End the line on a shut line or border.
+- step_mm presses a step, with fade_mm its height runs out before the end: `"HoodRidge": {"radius_mm": 8, "step_mm": 6, "step_side": "Hood2", "step_wide_mm": 26, "fade_mm": [450, 160]}`. step_side names the panels that lie deeper, step_wide_mm is the width of the ramp, fade_mm how long the height takes to run out at the start and at the end of the line. Power lines on bonnets and the recessed field of a tailgate are steps. The two edges run on as a pair to the next shut line or border, only the height runs out, so the net stays all squares. End the line on a shut line or border.
 - A band that runs out in a point (a haunch, a blade): end both its lines at a tip about 12 mm wide, name the panel in strips so it is one square across, and give the tip edge to the neighbour whose side ends there.
 - Two folds closer than about 30 mm scratch each other near their ends. A photo mostly shows one crisp line and a soft surface beside it: fold only the crisp one.
 
@@ -136,7 +137,7 @@ sweeps {"RoofRail": {"top": "RailTop", "base": "RailBase", "width_mm": 30, "mate
 
 ## Parting lines come with the sheet
 
-gaps opens shut lines in the same run. The last modifier of the body, Parting lines, splits the skin along these edges, sets the gap width in mm, rolls both lips and adds the flange. The paint below stays one piece: switch the modifier off and it is whole. A black seal closes the gap at the bottom, so it looks as dark as on a car. A shut line follows its own curve, whatever the squares beside it do. Where little room lies behind, as above a bumper or a sill, give [mm, depth_mm], or the flange comes out on the other side. Only lines that are panel edges can open. GAP_NOT_CUT names the others.
+gaps opens shut lines in the same run. The skin is split along these edges, both lips are laid at half the gap from the one line, rolled, and get a flange. skin.npz keeps the sheet whole. A black seal closes the gap at the bottom, so it looks as dark as on a car. A shut line follows its own curve, whatever the squares beside it do. Where little room lies behind, as above a bumper or a sill, give [mm, depth_mm], or the flange comes out on the other side. Only lines that are panel edges can open. GAP_NOT_CUT names the others.
 
 ## How the body is made
 
@@ -144,7 +145,7 @@ gaps opens shut lines in the same run. The last modifier of the body, Parting li
 2. Lines turn into edge chains with few points. Facing chains get the same number.
 3. Points between the lines settle like a bent sheet. Folds work as hinges. Points on lines never move.
 4. Large sheets and whole lines are solved together, then the net is set down on them. A line stays where its photos show it and gives way in depth. Where several lines meet, all of them meet in one point. fair 0 keeps all lines rigid.
-5. Subdivision rounds the result.
+5. [finish](finish.md) subdivides, irons, rolls the character lines and opens the gaps. No wobbly face passes: SHEET_WAVY is a FAIL.
 
 Panels, nodes and layouts work as in [cage](cage.md). Runs of a line with corners are called Line_0, Line_1 and so on. folds accepts patterns. look gives each panel a material: paint, glass, gloss black, plastic, silver, satin (dark metal), lamp, red, mesh, chrome. Only the panel plan is laid out by hand. Say so when asked.
 
@@ -155,6 +156,6 @@ Panels, nodes and layouts work as in [cage](cage.md). Runs of a line with corner
 - A dent between two lines almost always means that one of them has the wrong depth. Repair the line, not the skin.
 - Lines and views cannot show a sheet that bulges differently. [gloss](gloss.md) compares the light on it with the photos.
 - Never keep a dent, a chewed edge or a wave. Nothing on a real car looks nibbled.
-- Live.blend holds the bound body for later steps. used.json, details.json and nodes.json are the drawing after all edits. skin.npz is the body for `wire`.
+- Live.blend holds the finished Body for later steps and the Cage, hidden. used.json, details.json and nodes.json are the drawing after all edits. skin.npz is the body for `wire`.
 
 The panel cuts of `seams`, `cut` and `dress` still start from a frozen body. Freeze the lines through `estimate` and `confirm` when the shape is settled and the user wants separate parts.

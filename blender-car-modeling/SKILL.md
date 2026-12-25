@@ -5,7 +5,7 @@ description: Reconstruct vehicles from photos, patent sheets or orthographic dra
 
 # Cars from photos
 
-Version 2.24. Tested with Blender 5.3.1. Entry point: `python -B <skill>/scripts/car.py <tool>`. Run `doctor` once. All commands are in the [command guide](references/tools.md).
+Version 2.25. Tested with Blender 5.3.1. Entry point: `python -B <skill>/scripts/car.py <tool>`. Run `doctor` once. All commands are in the [command guide](references/tools.md).
 
 The goal is a car that other people can use for film, games and product pictures: right proportions, crisp lines, calm sheets, real gaps, parts of their own, an interior behind the glass. Not a draft that looks like one.
 
@@ -34,9 +34,10 @@ Keep going from stage to stage without asking. A friendly answer is a yes. Ask o
 - **Lines are rules.** A line on a car is straight, one calm bow, or two of them with a rounded corner between. Type a few points per photo, the tool finds the rule. Shaky input never reaches the model. A line starts and ends on another line, or fades where a photo shows it.
 - **Every border is a line.** Another material, another colour, every slight edge, every shut line.
 - **Corners first.** Lamps, grille, bumper facets: read the corner points in every photo and solve them with the edges between them ([`joints`](references/strokes.md)). A level edge seen from eye height says nothing about its own depth, its two corners do. What is one pressed face is said to be one face.
-- **Every character line has its own strength.** A line in the right place that turns too little makes a car look bland. `critique` says in degrees what each one lacks, turn_deg gives it. A power line on a bonnet is mostly a pressed step (step_mm), not a turn.
+- **Every character line has its own strength.** A line in the right place that turns too little makes a car look bland. It also swells and dies along its way: [`strength`](references/finish.md) reads that off the photos piece by piece and writes it into the plan. A power line on a bonnet is mostly a pressed step (step_mm), not a turn.
 - **A line stays where the photos show it.** When the model puts it elsewhere, the depth is wrong or a sheet holds two surfaces. Look with `zoom`: red is what you drew, green what was built.
-- **Ugly metal means a wrong line.** The sheets are both the finished surface and the inspector of the lines. A wave, a belly or a hump names a line with the wrong depth, or one that is no edge at all: the image of a spoiler in the rear window, the shadow of a step. Read it again large, in the shade with "dark": true, on both sides of the car. Never smooth it away. See [settle](references/settle.md).
+- **Ugly metal means a wrong line.** The sheets are both the finished surface and the inspector of the lines. A wave, a belly or a hump names a line with the wrong depth, or one that is no edge at all: the image of a spoiler in the rear window, the shadow of a step. Read it again large, in the shade with "dark": true, on both sides of the car. See [settle](references/settle.md).
+- **No wobbly face, no nibbled edge.** `live` irons the body, lays both lips of each gap from one line and refuses to pass a face whose light wobbles by more than 4 degrees or closes to a ring. SHEET_WAVY, SHEET_BLOTCHED, JOINT_SWERVES, NEEDLE_CORNER, LIP_NIBBLED and GAP_UNEVEN name the place and the cause. Cure them before anything else, see [finish](references/finish.md).
 - **Sheets are few and large.** One sheet runs from the front wing over both doors to the tail. Edges are where two sheets cross. Never chase a dent by moving points. Ask which line has the wrong depth or which sheets were put together. See [sheets](references/sheets.md).
 - **Real geometry.** Shut lines are cut gaps with rolled lips and a flange, character lines are bevelled faces of their own radius. Never a texture, a normal map or a dark stripe.
 - **Another material is another mesh.** Glass, lamps, plastic and paint share a drawn line, not a point.
