@@ -666,9 +666,9 @@ def as_known(on, P, C, certain, given):
             _, _, at = near(C[name], P[v] * [1, flip, 1])
             xx, yy, zz, xy, xz, yz = (np.interp(np.interp(at, np.arange(len(s)), s) / s[-1], rows[:, 0], rows[:, i]) for i in range(1, 7))
             V = np.array([[xx, flip * xy, xz], [flip * xy, yy, flip * yz], [xz, flip * yz, zz]])
-            if int(v) not in given and (int(v) not in best or np.trace(V) < np.trace(best[int(v)])):
-                best[int(v)] = V
-    return {v: np.linalg.inv(V + np.eye(3) * 0.6**2) for v, V in best.items()}
+            if int(v) not in given:  # two lines that meet hold their corner each its own way
+                best[int(v)] = best.get(int(v), 0) + np.linalg.inv(V + np.eye(3) * 1.2**2)
+    return best
 
 
 def on_sheets(m, C, on, pairs, side, W, fold_spec, middle, given, done, paint, look, along, folds, surface, gaps=()):

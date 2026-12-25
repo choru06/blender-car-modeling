@@ -39,6 +39,54 @@ def on_top(im, box, k, view, sets, names):
     return im
 
 
+COLOURS = ((0, 0, 255), (0, 220, 255), (0, 255, 0), (255, 120, 0), (255, 0, 255), (255, 255, 0), (80, 160, 255), (255, 255, 255))
+
+
+def beside(images, at, cams, c, lines, wide=980):
+    """One place of the car in every photo that shows it: the photo as it is, and next to it the same with the drawn lines, each in its own colour.
+    The side of the car is the one the camera stands on. Looking at the far side by mistake shows good lines as bad ones"""
+    from stroke import View
+
+    names = [n for n in lines if any(fnmatchcase(n, p) for p in c.get("lines", ["*"])) and not n.startswith("F_")]
+    p, rows, tall = np.asarray(c["at"], float), [], int(wide * 0.62)
+    if not c.get("lines"):
+        names = sorted(names, key=lambda n: np.linalg.norm(lines[n] - p, axis=1).min())
+    names = names[: len(COLOURS)]
+    for v in c.get("photos") or [v for v in cams if v in images]:
+        cam = cams[v]
+        side = {"right": 1, "left": -1}.get(c.get("side"), 1 if cam["matrix_world"][1][3] > 0 else -1)
+        view = View(cam, side)
+        q = view.px(np.array([p, *(p + np.eye(3) * 50)]))
+        per_mm = np.linalg.norm(q[1:] - q[0], axis=1).max() / 50
+        if per_mm < 1e-4 or not (0 < q[0][0] < cam["width"] and 0 < q[0][1] < cam["height"]):
+            continue
+        k = wide / (2 * float(c.get("half_mm", 120)) * per_mm)
+        x0, y0 = q[0] - [wide / 2 / k, tall / 2 / k]
+        im = cv.imread(str((at / images[v]).resolve(strict=True)))
+        g = cv.warpAffine(im, np.array([[k, 0, -k * x0], [0, k, -k * y0]]), (wide, tall), flags=cv.INTER_CUBIC)
+        lab = cv.cvtColor(g, cv.COLOR_BGR2LAB)
+        lab[..., 0] = cv.createCLAHE(2.0, (2, 2)).apply(lab[..., 0])
+        g = cv.cvtColor(lab, cv.COLOR_LAB2BGR)
+        d = g.copy()
+        for n, colour in zip(names, COLOURS):
+            cv.polylines(d, [np.round((view.px(lines[n]) - [x0, y0]) * k * 16).astype(np.int32)], False, colour, 1, cv.LINE_AA, 4)
+        step = next(s for s in (5, 10, 20, 50, 100, 200) if s * k > 38 or s == 200)
+        for axis, (a, long) in enumerate(((x0, wide), (y0, tall))):
+            for u in range(int(np.ceil(a / step)) * step, int(a + long / k), step):
+                t = int((u - a) * k)
+                cv.line(g, *(((t, 0), (t, 10)) if axis == 0 else ((0, t), (10, t))), (0, 255, 0), 1)
+                cv.putText(g, str(u), (t + 2, 14) if axis == 0 else (12, t + 4), 0, 0.4, (0, 255, 0), 1, cv.LINE_AA)
+        cv.putText(g, f"{v} {'right' if side > 0 else 'left'}", (wide - 110, tall - 10), 0, 0.6, (0, 255, 0), 2, cv.LINE_AA)
+        rows.append(np.hstack([g, d]))
+    check(rows, "zoom: no photo shows that place")
+    key = np.full((26, 2 * wide, 3), 24, np.uint8)
+    x = 8
+    for n, colour in zip(names, COLOURS):
+        cv.putText(key, n, (x, 18), 0, 0.5, colour, 1, cv.LINE_AA)
+        x += 14 + cv.getTextSize(n, 0, 0.5, 1)[0][0]
+    return np.vstack([key, *rows])
+
+
 def polylines(file):
     d = read(file)
     d = d.get("lines", d)
@@ -64,7 +112,13 @@ def run(src, dst):
     check(not sets or cams, "zoom: lines can only be shown with cameras")
     files = []
     cuts = []
-    for c in spec["cuts"]:  # a place on the car instead of a box: the same spot in every photo, side by side
+    for i, c in enumerate(spec["cuts"]):  # a place on the car instead of a box: the same spot in every photo, side by side
+        if "half_mm" in c:
+            check(cams and len(c.get("at", ())) == 3 and sets, "zoom: half_mm needs at, cameras and drawn lines")
+            name = f"{i + 1:02d}-{re.sub('[^A-Za-z0-9]+', '-', str(c.get('name', 'place')))}.jpg"
+            cv.imwrite(str(dst / name), beside(images, at, cams, c, sets[0][0]), [cv.IMWRITE_JPEG_QUALITY, 90])
+            files.append(name)
+            continue
         if "at" not in c:
             cuts.append(c)
             continue
@@ -76,7 +130,7 @@ def run(src, dst):
             half = float(c.get("half", 70))
             if -half / 2 < x < cams[v]["width"] + half / 2 and -half / 2 < y < cams[v]["height"] + half / 2:
                 cuts.append(dict({k: c[k] for k in ("scale", "ruler", "side") if k in c}, photo=v, name=f"{c.get('name', 'at')}-{v}", box=[x - half, y - half, x + half, y + half]))
-    check(cuts, "zoom: no photo shows that place")
+    check(cuts or files, "zoom: no photo shows that place")
     for i, c in enumerate(cuts):
         check(c.get("photo") in images and len(c.get("box", ())) == 4, "zoom: a cut needs photo and box [x0, y0, x1, y1] in photo pixels")
         im = cv.imread(str((at / images[c["photo"]]).resolve(strict=True)))

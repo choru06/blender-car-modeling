@@ -91,8 +91,12 @@ class Growing:
         way = way / (np.linalg.norm(way) + 1e-9)
         size = np.linalg.norm(n, axis=1)
         lean = (n @ way) / (size + 1e-9)
+        # every panel by itself has to face that way. In a long sheet a small piece round the corner would pass unnoticed
+        round_corner = any((self.way[p] @ way) / (np.linalg.norm(self.way[p]) + 1e-9) < np.cos(np.radians(48)) for p in k)
         out = None
-        if np.average(lean < np.cos(np.radians(58)), weights=size) < 0.03 and all(len(self.metal.get(p, ())) > 7 for p in k):
+        if round_corner:
+            pass
+        elif np.average(lean < np.cos(np.radians(58)), weights=size) < 0.03 and all(len(self.metal.get(p, ())) > 7 for p in k):
             # the finished metal itself tells which panels are one sheet: those that one sheet can follow all the way
             X = np.vstack([self.metal[p] for p in k])
             chart = Flat(P=X, way=way)
@@ -259,7 +263,7 @@ class Sheets:
                 if any(fnmatchcase(p, k) for k in v["panels"]):
                     own[r] = v
         self.belongs = np.array([root[w] for w in who], object)
-        self.of, self.made, self.log, self.lit, self.plan, self.more = {}, {}, {}, {}, {}, {}
+        self.of, self.made, self.log, self.lit, self.plan, self.more, self.give = {}, {}, {}, {}, {}, {}, {}
         self.tried, self.settled, self.soft, self.rest = {}, set(), {}, {}
         calm = float(spec.get("calm", 1.0))
         ring = Belt(P[half_ids(P)]) if np.ptp(P[:, 0]) > 2500 else None
@@ -371,7 +375,7 @@ class Sheets:
     def over(self, P, quads, owner, on, folds, middle, host=None, gaps=()):
         """The same sheets under another net. The sheets say how the metal lies, a net only says how it is divided"""
         new = object.__new__(Sheets)
-        new.__dict__.update(P0=P, quads=quads, on=on, W={}, middle=middle, given=set(), spec=self.spec, root=self.root, made=self.made, log=self.log, lit=self.lit, plan=self.plan, more={}, d={}, blend={}, soft=self.soft, fixed=set(), tried={}, settled=set(), edge={})
+        new.__dict__.update(P0=P, quads=quads, on=on, W={}, middle=middle, given=set(), spec=self.spec, root=self.root, made=self.made, log=self.log, lit=self.lit, plan=self.plan, more={}, d={}, blend={}, soft=self.soft, give=self.give, fixed=set(), tried={}, settled=set(), edge={})
         who = [str(o).split("~")[0].split(".")[0] for o in owner]
         new.belongs = np.array([self.root[(host or {}).get(w, w)] for w in who], object)
         new.of, new.real, new.crossed, two = {}, defaultdict(set), defaultdict(set), defaultdict(set)
@@ -444,9 +448,10 @@ class Sheets:
             f.c = self.c[at[g]]
             if not hasattr(f, "K"):
                 f.K = f.energy()
-            base[at[g], at[g]] += f.K * self.soft[g] + np.eye(f.n0) * 1e-7
+            K = self.stiff(g)
+            base[at[g], at[g]] += K
             if self.rest.get(g) is not None:
-                still[at[g]] = (f.K * self.soft[g] + np.eye(f.n0) * 1e-7) @ self.rest[g]
+                still[at[g]] = K @ self.rest[g]
         for n_, seq in self.on.items():  # what a line moves by is one calm sweep
             if n_.endswith("~"):
                 continue
@@ -583,7 +588,7 @@ class Sheets:
         for g in names:
             v = [v for v in lines if g in self.of[v]]
             off = self.made[g].off(np.array([self.P0[k] + self.d[k] for k in v])) if v else np.zeros(1)
-            self.log[g] = dict(numbers=self.made[g].n0, calm=float(f"{self.soft[g]:.2g}"), panels=sorted({p for p, r in self.root.items() if r == g}), points=len(v), miss_mm=round(float(np.sqrt(np.mean(off**2))), 1), lines_moved_mm=round(float(np.sqrt(np.mean([self.d[k] @ self.d[k] for k in v]))) if v else 0.0, 1))
+            self.log[g] = dict(numbers=self.made[g].n0, calm=float(f"{self.soft[g]:.2g}"), gave=round(float(np.mean(self.give[g] < 0.5)), 2) if g in self.give else 0.0, panels=sorted({p for p, r in self.root.items() if r == g}), points=len(v), miss_mm=round(float(np.sqrt(np.mean(off**2))), 1), lines_moved_mm=round(float(np.sqrt(np.mean([self.d[k] @ self.d[k] for k in v]))) if v else 0.0, 1))
         return self
 
     def shine(self, light, X, others, at, n, A, b, trust):
@@ -681,6 +686,25 @@ class Sheets:
             f.K = f.energy()
         return np.linalg.solve(R.T @ R * 4 + f.K * 0.002 + np.eye(f.n0) * 1e-7, R.T @ h[ok] * 4)
 
+    def stiff(self, g):
+        f = self.made[g]
+        if not hasattr(f, "K"):
+            f.K = f.energy()
+        return (f.K if g not in self.give else f.uneven(self.give[g])) * self.soft[g] + np.eye(f.n0) * 1e-7
+
+    def loosen(self, g, places, by=5.0):
+        """Lets a sheet give way where it leaves its lines, and only there: around these places, [point, how badly 0..1]"""
+        f = self.made[g]
+        m = f.cells()
+        p = np.array([x[0] for x in places])
+        bad = np.array([x[1] for x in places])
+        uv = f.chart(p)[0]
+        wide = np.maximum(self.plan[g][2], 1.0) * 1.1 if g in self.plan else np.array([170.0, 170.0])
+        d = ((m[:, None, :] - uv[None]) / wide) ** 2
+        t = (np.exp(-d.sum(2) / 2) * bad).max(1)
+        old = self.give.get(g, np.ones(len(m)))
+        self.give[g] = old * by ** -np.clip(t * 1.15, 0, 1)
+
     def beyond(self):
         """Lines whose place in space is known, from drawings of the part or from many photos: how far (mm) they stand off each sheet they border"""
         out = {}
@@ -693,35 +717,34 @@ class Sheets:
         return out
 
     def finer(self, limit=1.0, least=2e-4, gain=0.8):
-        """The calmest sheet that still says what the lines say. It starts very calm, and one that leaves its lines gets a little freer, step by step.
-        Where that does not help the lines contradict each other, and it is made calm again. True while something changed"""
+        """The calmest sheet that still says what the lines say. It starts very calm. Where it leaves its lines it gets a little freer, step by step, but only
+        around that place: one tight corner may not make a whole door soft. Where that does not help the lines contradict each other, and it is made calm
+        again. True while something changed"""
         bad = defaultdict(list)
         for v, x in self.d.items():
             if v in self.W and v not in self.given and self.real.get(v) and any(not n.startswith(("F_", "C_")) for n in self.real[v]):
                 for g in self.of[v]:
-                    bad[g].append(float(x @ self.W[v] @ x) if v in self.weighed else aside(self.W[v], x))
+                    bad[g].append((self.P0[v], float(x @ self.W[v] @ x) / 4 if v in self.weighed else aside(self.W[v], x)))  # what is known by its own spread may lie two of them off
         for g, (p, r) in self.beyond().items():
-            bad[g] += ((r / 0.4) ** 2).tolist()  # these lines are known, a sheet has to meet them
+            bad[g] += list(zip(p, ((r / 0.4) ** 2).tolist()))  # these lines are known, a sheet has to meet them
         changed = False
-        if self.weighed:  # sheets hold each other by the lines they share, so one alone gains little. All that miss get freer together, until they lie as near as the photos can tell
-            for g, r in bad.items():
-                off = max(float(np.sqrt(np.mean(r))), float(np.sqrt(np.percentile(r, 95))) / 2)
-                if off > limit and self.soft[g] > 2 * least:
-                    self.soft[g] /= 5.0
-                    changed = True
-            bad = {}
-        for g, r in bad.items():
-            off = float(np.sqrt(np.mean(r)))
+        for g, rows in bad.items():
+            r = np.array([x[1] for x in rows])
+            off = max(float(np.sqrt(np.mean(r))), float(np.sqrt(np.percentile(r, 95))) / 2)
             if g in self.tried:
                 old, before = self.tried.pop(g)
-                if off > gain * before:
-                    self.soft[g] = old
+                if off > gain * before and not self.weighed:
+                    self.give[g] = old
                     self.settled.add(g)
                     changed = True
                     continue
-            if g not in self.settled and off > limit and self.soft[g] > least:
-                self.tried[g] = (self.soft[g], off)
-                self.soft[g] /= 5.0
+            if g in self.settled or off <= limit:
+                continue
+            places = [(p, float(np.clip(np.sqrt(q) / limit - 1.0, 0, 1))) for p, q in rows if q > limit**2]
+            here = self.give.get(g, np.ones(1))
+            if places and here.min() * self.soft[g] > least:
+                self.tried[g] = (here.copy() if g in self.give else np.ones(len(self.made[g].cells())), off)
+                self.loosen(g, places)
                 changed = True
         if changed:
             del self.c, self.d

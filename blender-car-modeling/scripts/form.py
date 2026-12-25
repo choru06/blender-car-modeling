@@ -46,6 +46,22 @@ def grams(t):
     return [(d * w[:, None]).T @ d for d in D]
 
 
+def spans(t):
+    """grams, but span by span: middles of the spans, number of the first basis function on each, and 4 x 4 products for value, slope, bend, change of bend"""
+    a = np.unique(t)
+    mid = (a[:-1] + a[1:]) / 2
+    g, w = np.polynomial.legendre.leggauss(4)
+    first = np.array([int(np.searchsorted(t, m, side="right")) - 4 for m in mid])
+    B = BSpline(t, np.eye(len(t) - 4), 3)
+    D = [B if k == 0 else B.derivative(k) for k in range(4)]
+    out = np.zeros((4, len(mid), 4, 4))
+    for s, (m, h, i) in enumerate(zip(mid, np.diff(a) / 2, first)):
+        for k in range(4):
+            d = D[k](m + h * g)[:, i : i + 4] * 100.0**k
+            out[k, s] = (d * (h * w / 100)[:, None]).T @ d
+    return mid, first, out
+
+
 def basis(t, x):
     N, i = four(t, np.asarray(x, float))
     out = np.zeros((len(N), len(t) - 4))
@@ -185,6 +201,25 @@ class Form:
         U, V = grams(self.t[0]), grams(self.t[1])
         third = np.kron(U[3], V[0]) + 3 * np.kron(U[2], V[1]) + 3 * np.kron(U[1], V[2]) + np.kron(U[0], V[3])
         return third + soft * (np.kron(U[2], V[0]) + 2 * np.kron(U[1], V[1]) + np.kron(U[0], V[2]))
+
+    def cells(self):
+        """The patches between the knots: their middles on the chart, one row each"""
+        u, v = (np.unique(t) for t in self.t)
+        u, v = (u[:-1] + u[1:]) / 2, (v[:-1] + v[1:]) / 2
+        return np.stack(np.meshgrid(u, v, indexing="ij"), -1).reshape(-1, 2)
+
+    def uneven(self, give, soft=0.02):
+        """energy with a say for every patch of cells(): 1 as stiff as ever, less where the metal may give way. A corner that turns tightly must not make
+        the whole door soft"""
+        (mu, iu, U), (mv, iv, V) = spans(self.t[0]), spans(self.t[1])
+        give = np.asarray(give, float).reshape(len(mu), len(mv))
+        third = ((3, 0, 1.0), (2, 1, 3.0), (1, 2, 3.0), (0, 3, 1.0), (2, 0, soft), (1, 1, 2 * soft), (0, 2, soft))
+        E = sum(w * np.einsum("sab,tcd->stacbd", U[p], V[q]) for p, q, w in third) * give[:, :, None, None, None, None]
+        nv = len(self.t[1]) - 4
+        at = ((iu[:, None] + np.arange(4))[:, None, :, None] * nv + (iv[:, None] + np.arange(4))[None, :, None, :]).reshape(-1, 16)
+        K = np.zeros((self.n0, self.n0))
+        np.add.at(K, (at[:, :, None], at[:, None, :]), E.reshape(-1, 16, 16))
+        return K
 
     def tile(self, uv):
         A, B = basis(self.t[0], uv[:, 0]), basis(self.t[1], uv[:, 1])

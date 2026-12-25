@@ -171,7 +171,24 @@ def looks(lines, cams, sizes, grey, hide, reach, gaps):
     return seen
 
 
-def solve(lines, cams, sizes, seen, ties, stay=(), held=(), start=None, rounds=6, soft=2.0, sure=8.0, weigh=None, loose={}):
+def _huber(q, k=9.0):
+    """A little off costs as the square, far off as the distance"""
+    return 2 * k * (np.sqrt(1 + q / k) - 1)
+
+
+def _wish(l, rows):
+    """What the metal wants of a line: how far along each way out, in units of how surely it says so"""
+    rows = np.asarray(rows, float)
+    at = np.array([edit.near(l.X, p)[2] for p in rows[:, :3]])
+    i = np.clip(at.astype(int), 0, len(l.X) - 2)
+    f = (at - i)[:, None]
+    X, B = l.X[i] * (1 - f) + l.X[i + 1] * f, l.B[i] * (1 - f) + l.B[i + 1] * f
+    way, sure = rows[:, 3:6], rows[:, 7] * np.sqrt(max(len(rows) / 12.0, 1.0))
+    want = ((rows[:, :3] - X) * way).sum(1) + rows[:, 6]
+    return (B[:, :, None] * way[:, None, :]).reshape(len(B), -1) / sure[:, None], want / sure
+
+
+def solve(lines, cams, sizes, seen, ties, stay=(), held=(), start=None, rounds=6, soft=2.0, sure=8.0, weigh=None, loose={}, metal=()):
     """Lines and cameras together, least squares with little said by what does not fit"""
     names = [n for n in lines if not any(fnmatchcase(n, k) for k in stay)]
     where, size = {}, 0
@@ -182,13 +199,14 @@ def solve(lines, cams, sizes, seen, ties, stay=(), held=(), start=None, rounds=6
     size += 9 * len(cams)
     start = start or {v: c.copy() for v, c in cams.items()}
     base = np.zeros((size, size))
+    asked = {n for n, _ in metal}
     for n in names:
         l, o = lines[n], where[n]
         # a stretch read again by hand lay on a wrong edge, so where it was says little. The rest of the line keeps its hold
         k = np.arange(l.m) * l.step
         a, b = loose[n] if n in loose else (1.0, 0.0)
         wide = np.where((k > a - 60) & (k < b + 60), 8.0, 1.0)
-        P = np.diag(1 / (sure * wide) ** 2)
+        P = np.diag(1 / (sure * np.maximum(wide, 3.0 if n in asked else 1.0)) ** 2)  # where the metal has a say, the old drawing has less
         for j in range(1, l.m - 1):
             w = np.zeros(l.m)
             w[j - 1 : j + 2] = 1, -2, 1
@@ -221,6 +239,7 @@ def solve(lines, cams, sizes, seen, ties, stay=(), held=(), start=None, rounds=6
         base += A.T @ A / 0.25**2
         pull += A.T @ gap / 0.25**2
         slack += gap @ gap / 0.25**2
+    metal = [(where[n] + np.arange(3 * lines[n].m), *_wish(lines[n], rows)) for n, rows in metal if n in where]
     for v, i in eyes.items():
         s = CAM.copy()
         s[3:6] = 0.06 * np.linalg.norm(start[v][3:6])
@@ -252,6 +271,8 @@ def solve(lines, cams, sizes, seen, ties, stay=(), held=(), start=None, rounds=6
             q = ((r["uv"] - p) * r["normal"]).sum(1) ** 2
             far = r.get("soft", soft) ** 2
             total += weight(r, len(q)) * float((far * q / (far + q)).sum())
+        for c, J, want in metal:
+            total += float(_huber((J @ x[c] - want) ** 2).sum())
         return total
 
     damp, last = 1e-3, cost({n: lines[n].d for n in names}, cams)
@@ -280,6 +301,11 @@ def solve(lines, cams, sizes, seen, ties, stay=(), held=(), start=None, rounds=6
                 c = np.r_[q, c]
             A[np.ix_(c, c)] += J.T @ (J * w[:, None])
             b[c] += J.T @ (w * off)
+        for c, J, want in metal:
+            r_ = want - J @ x0[c]
+            w = 1 / np.sqrt(1 + r_**2 / 9.0)
+            A[np.ix_(c, c)] += J.T @ (J * w[:, None])
+            b[c] += J.T @ (w * r_)
         # a step counts only when everything together lies better than before
         for _try in range(8):
             x = np.linalg.solve(A + np.diag(np.diag(A)) * damp + np.eye(size) * 1e-9, b)
@@ -301,6 +327,36 @@ def solve(lines, cams, sizes, seen, ties, stay=(), held=(), start=None, rounds=6
         if done:
             break
     return lines, cams
+
+
+def certain(seen, lines, cams, sizes, px=1.3, blind=80.0, places=14, wide=60.0):
+    """How well the photos know every line, each way on its own: {line: [[share of its length, xx, yy, zz, xy, xz, yz in mm²], ..]}.
+    A photo sees a line only across. So a line that runs level tells cameras of one height nothing about how far forward it lies, however sharp
+    its edge is, and there the metal has to say it"""
+    know = {n: np.zeros((places, 3, 3)) for n in lines}
+    for r in seen:
+        l, cam, z = lines[r["line"]], cams[r["photo"]], sizes[r["photo"]]
+        X = l.now()
+        s = edit.measure(X)
+        i = np.clip(r["at"].astype(int), 0, len(X) - 2)
+        f = (r["at"] - i)[:, None]
+        p, u = (X[i] * (1 - f) + X[i + 1] * f) * [1, r["side"], 1], s[i] * (1 - f[:, 0]) + s[i + 1] * f[:, 0]
+        G = np.stack([shoot(cam, p + e, z) - shoot(cam, p - e, z) for e in np.eye(3) * 0.5], 2)
+        g = np.einsum("na,nab->nb", r["normal"], G) * [1, r["side"], 1]
+        off = ((r["uv"] - shoot(cam, p, z)) * r["normal"]).sum(1)
+        say = r.get("say", 1.0) * (1.0 if r.get("hand") else 0.15 + 0.85 * r["alone"]) / (1 + (off / 2.5) ** 2)
+        reach = max(wide, s[-1] / (places - 1))
+        for k, at in enumerate(np.linspace(0, s[-1], places)):
+            w = np.exp(-(((u - at) / reach) ** 2)) * say
+            if w.sum() > 1e-3:  # rows side by side in one photo err together. They count as one look
+                know[r["line"]][k] += np.einsum("n,na,nb->ab", w, g, g) / max(w.sum(), 1.0) / px**2
+    out = {}
+    for n, K in know.items():
+        if not K.any():
+            continue
+        V = np.linalg.inv(K + np.eye(3) / blind**2)
+        out[n] = [[round(k / (places - 1), 4), *(round(float(v[a, b]), 2) for a, b in ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)))] for k, v in enumerate(V)]
+    return out
 
 
 def by_hand(clicks, lines, cams, sizes):
@@ -452,7 +508,7 @@ def per_line(rows):
 def run(src, dst):
     src, dst = Path(src), Path(dst)
     spec, base = read(src), Path(src).parent
-    ok = {"lines", "cameras", "images", "body", "hold_out", "stay", "gaps", "folds", "reach_px", "plan", "clicks", "runs_on", "keep_shape"}
+    ok = {"lines", "cameras", "images", "body", "hold_out", "stay", "gaps", "folds", "reach_px", "plan", "clicks", "runs_on", "keep_shape", "metal"}
     check(set(spec) <= ok, "adjust knows " + ", ".join(sorted(ok)))
     L = {n: np.array(X, float) for n, X in read((base / spec["lines"]).resolve(strict=True)).items()}
     for X in L.values():  # an end within a hair of the middle of the car is meant to lie on it
@@ -481,6 +537,12 @@ def run(src, dst):
         with np.load((base / spec["body"]).resolve(strict=True) / "skin.npz") as z:
             T = z["points"][z["tri"]]
     clicks = spec.get("clicks") or {}
+    if isinstance(clicks, str):
+        clicks = read((base / clicks).resolve(strict=True))
+    metal = []
+    if spec.get("metal"):
+        f = (base / spec["metal"]).resolve(strict=True)
+        metal = [(n, rows) for n, rows in read(f / "wishes.json" if f.is_dir() else f).items() if n in lines]
     held, gaps, stay = list(spec.get("hold_out") or ()), spec.get("gaps") or (), spec.get("stay") or ()
     plan = read((base / spec["plan"]).resolve(strict=True)) if spec.get("plan") else None
     ties = [(*t, lines[t[0]].X[t[1]] - lines[t[2]].X[t[3]]) for t in joints(lines, plan=plan)]
@@ -508,7 +570,7 @@ def run(src, dst):
         if not any(fnmatchcase(n, k) for k in spec.get("keep_shape") or ()):
             long_ = edit.measure(lines[n].X)[-1]
             a, b = a - 60, b + 60
-            lines[n] = Line(n, law.even(law.anew(lines[n].X, -1 if a < 90 else a, long_ + 1 if b > long_ - 90 else b), len(lines[n].X)), float(np.clip(long_ / 6, 60, 260)), 4)  # clicks may shape it, not only shift it
+            lines[n] = Line(n, law.even(law.anew(lines[n].X, -1 if a < 0 else a, long_ + 1 if b > long_ else b), len(lines[n].X)), float(np.clip(long_ / 6, 60, 260)), 4)  # clicks may shape it, not only shift it
             for e in (0, -1):
                 if abs(L[n][e, 1]) < 1e-6:
                     lines[n].X[e, 1] = 0.0
@@ -533,7 +595,7 @@ def run(src, dst):
             weigh.setdefault(r["line"], []).append(((r["line"], r["photo"], r["side"]), t["mm"]))
         weigh = {k: float(1 / (1 + (max(0.0, abs(mm - np.median([x[1] for x in some])) - 2.0) / 3.0) ** 2)) for some in weigh.values() for k, mm in some}
         seen += by_hand(clicks, lines, cams, sizes)
-        solve(lines, cams, sizes, seen, ties, stay, held, start=first, weigh=weigh, loose=where)
+        solve(lines, cams, sizes, seen, ties, stay, held, start=first, weigh=weigh, loose=where, metal=metal)
         log.append(dict(reach_px=reach, **summary(table([r for r in seen if not r.get("hand")], lines, cams, sizes))))
     after = table(measure(7.0), lines, cams, sizes)
     dst.mkdir(parents=True, exist_ok=True)
@@ -553,7 +615,13 @@ def run(src, dst):
         for k in ("details",):  # files beside the old plan are found from here too
             if plan.get(k):
                 plan[k] = [_from(base / spec["plan"], f, dst) for f in plan[k]]
+        if isinstance(plan.get("surface", {}), dict):
+            plan["surface"] = {**plan.get("surface", {}), "certain": "certain.json"}
         write(dst / "live.json", plan)
+    known = measure(4.0) + by_hand(clicks, lines, cams, sizes)
+    for r in known:  # a roll in the metal shows in light and shade, not as an edge
+        r["say"] = 0.12 if not r.get("hand") and any(fnmatchcase(r["line"], k) for k in spec.get("folds") or ()) else 1.0
+    write(dst / "certain.json", certain(known, lines, cams, sizes))
     write(dst / "lines.json", {n: X.round(3).tolist() for n, X in C.items()})
     out_cams = {**world, **{v: as_world(c, sizes[v]) for v, c in cams.items()}}
     import os
