@@ -43,6 +43,7 @@ ROLES = {
     "plate": ("mould", 6),
 }
 EDGE = {"hem": 1.1, "press": 1.8, "mould": 1.2, "lens": 1.5, "glass": 1.5, "trim": 0.8}  # mm, radius the outer edge rolls in with
+ROUNDER = {"cladding": 3.0}  # arch and sill mouldings are thick plastic with a rounded shoulder, in every photo a light band runs along it
 DOORS = ("front_door", "rear_door")
 BUMPERS = ("front_bumper", "rear_bumper")
 MOVING = {"hood": "rear", "front_door": "front", "rear_door": "front", "gate": "top"}
@@ -53,9 +54,9 @@ NEEDED = ("hood", "fender", "front_door", "side", "roof", "gate", "front_bumper"
 #   open: something moves here   fit: two fixed parts side by side   laid: A lies on B, no gap at all   seal: glass in rubber
 _J = [
     ("hood", "fender", 3.5, (2.0, 5.0), -1.0, 28, "open"),
-    ("hood", "headlamp", 4.0, (3.0, 6.0), 0.0, 24, "open"),
-    ("hood", "front_bumper", 4.5, (3.0, 7.0), 0.0, 24, "open"),
-    ("hood", "grille", 4.5, (3.0, 7.0), 0.0, 24, "open"),
+    ("hood", "headlamp", 5.0, (3.0, 10.0), 0.0, 24, "open"),
+    ("hood", "front_bumper", 5.5, (3.0, 10.0), 0.0, 24, "open"),
+    ("hood", "grille", 5.5, (3.0, 10.0), 0.0, 24, "open"),
     ("hood", "cowl", 6.0, (4.0, 14.0), 6.0, 24, "open"),
     ("hood", "windscreen", 8.0, (5.0, 25.0), 6.0, 28, "open"),
     ("hood", "trim", 5.0, (3.0, 8.0), 0.0, 20, "open"),
@@ -64,7 +65,7 @@ _J = [
     ("front_door", "rear_door", 4.5, (3.0, 5.5), 0.5, 28, "open"),
     ("rear_door", "side", 4.0, (3.0, 5.0), 0.5, 28, "open"),
     ("front_door", "side", 4.0, (3.0, 6.0), 0.0, 28, "open"),
-    ("frame", "roof", 4.0, (3.0, 6.0), 0.0, 20, "open"),
+    ("frame", "roof", 5.0, (3.0, 10.0), 0.0, 20, "open"),
     ("frame", "side", 4.0, (3.0, 6.0), 0.0, 20, "open"),
     ("frame", "frame", 4.5, (3.0, 5.5), 0.0, 20, "open"),
     ("door", "cladding", 5.0, (3.0, 9.0), 0.0, 20, "open"),
@@ -95,9 +96,10 @@ _J = [
     ("cladding", "cladding", 1.0, (0.5, 3.0), 0.0, 9, "fit"),
     ("cladding", "front_bumper", 1.0, (0.5, 3.0), 0.0, 9, "fit"),
     ("cladding", "rear_bumper", 1.0, (0.5, 3.0), 0.0, 9, "fit"),
-    ("cladding", "fender", 0.6, (0.4, 1.5), 2.5, 6, "laid"),
-    ("cladding", "side", 0.6, (0.4, 1.5), 2.5, 6, "laid"),
+    ("cladding", "fender", 0.6, (0.4, 1.5), 3.2, 6, "laid"),
+    ("cladding", "side", 0.6, (0.4, 1.5), 3.2, 6, "laid"),
     ("frame", "door", 1.0, (0.5, 2.0), 0.0, 6, "fit"),
+    ("trim", "door", 3.5, (0.5, 6.0), 1.0, 7, "fit"),  # the rubber lip below a belt moulding, seen as a dark line
     ("trim", "any", 0.6, (0.4, 2.0), 1.5, 6, "laid"),
     ("trim", "trim", 1.5, (0.6, 5.0), 0.0, 9, "fit"),
     ("trim", "frame", 1.0, (0.5, 2.0), 1.0, 6, "fit"),
@@ -127,6 +129,11 @@ _WORDS = [
     ("rear_bumper", "bumperr*"), ("rear_bumper", "rearbumper*"), ("front_bumper", "bumper*"), ("front_bumper", "nose*"), ("plate", "plate*"), ("hood", "hood*"), ("hood", "bonnet*"), ("fender", "fender*"), ("fender", "wing*"), ("front_door", "doorf*"), ("rear_door", "doorr*"), ("front_door", "door*"),
     ("gate", "gate*"), ("gate", "tailgate*"), ("gate", "boot*"), ("gate", "trunk*"), ("roof", "roof*"), ("side", "quarter*"), ("side", "pillar*"), ("side", "side*"),
 ]  # fmt: skip
+
+
+def edge(role):
+    """Radius of the outer edge, mm"""
+    return ROUNDER.get(role, EDGE[ROLES[role][0]])
 
 
 def base(name):
@@ -218,7 +225,7 @@ def joint(a, b):
 
 def _told(r, a, b, turn, known):
     laid = r[6] == "laid"
-    lips = [EDGE[ROLES[x][0]] for x in (a, b)]
+    lips = [edge(x) for x in (a, b)]
     if laid:
         lips[1 if turn > 0 else 0] = 0.0  # the panel below runs on under the part that lies on it
     return dict(gap_mm=r[2], usual=r[3], up_mm=r[4] * turn, deep_mm=float(r[5]), kind=r[6], lips=tuple(lips), over=(a if turn > 0 else b) if laid else None, known=known)
@@ -313,7 +320,7 @@ def shape(m, part, deep, roles, asked):
         (a, b), r = two[0], roles.get(two[0][0])
         if e not in meet:
             if b is None and r:  # nothing beside it: a wheel arch, the lower edge of a bumper
-                rows.append((e, a, max(1.2, EDGE[ROLES[r][0]]), np.nan, "free"))
+                rows.append((e, a, max(1.2, edge(r)), np.nan, "free"))
             continue
         j, ra, rb = meet[e], r, roles[b]
         if e not in asked:
@@ -328,7 +335,7 @@ def shape(m, part, deep, roles, asked):
             mine, other, up = (ra, rb, j["up_mm"]) if x == 0 else (rb, ra, -j["up_mm"])
             gives = ROLES[mine][1] > ROLES[other][1] or (ROLES[mine][1] == ROLES[other][1] and mine < other)
             kind = ROLES[mine][0] if j["kind"] != "laid" else "over" if mine == j["over"] else "under"
-            rows.append((e, p, 0.0 if kind == "under" else EDGE[ROLES[mine][0]], up if gives else 0.0, kind))
+            rows.append((e, p, 0.0 if kind == "under" else edge(mine), up if gives else 0.0, kind))
     return part, deep, rows, {k: dict(length_mm=round(v[0]), width_mm=round(float(np.median(v[2])), 2), given_mm=round(float(np.median(v[3])), 2) if v[3] else None, **{x: v[1][x] for x in ("gap_mm", "usual", "up_mm", "kind", "known")}) for k, v in found.items()}, [[*k, round(v)] for k, v in sorted(touch.items())]
 
 

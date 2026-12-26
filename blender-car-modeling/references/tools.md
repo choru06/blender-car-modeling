@@ -45,6 +45,8 @@ Use a new output directory each time except for iterate, which manages numbered 
 | critique critique.json seen | [The loop](loop.md). Model against every photo: outline, sheets, lines, edges nobody drew, how hard each character line turns, parts. Names the stage, the worst places and whether the last change helped. |
 | strength strength.json round1 | [Strong here, soft there](finish.md). Reads off the photos how hard every character line breaks the light along its way and writes the plan that does the same. |
 | parts parts.json car | [Parts](parts.md): wheels, lamps, grille, mirrors, handles, interior as real geometry on the body. |
+| witness witness.json w1 | [Is it really there](witness.md). Every line of a finished body as a question to all photos: joint or not, how wide, how far beside the line. strips.jpg lays every joint flat, photo above model. outline.jpg shows where the car in the photo ends beside the model. Three minutes, no Blender. |
+| pull pull.json p1 | [Lines go where the photos saw them](witness.md): all lines, corners and cameras in one system, checked on photos that had no say. One to three minutes. |
 | structure structure.json out | [How the parts meet and move](structure.md). Cuts through every joint, hinges of doors, hood and tailgate, what they hit on the way, inner panels and door frames. Two to three minutes, no Blender. |
 | asset asset.json out | [Hand over](asset.md): doors, bonnet and gate on hinges, UVs, several densities, glb, fbx, usd. |
 | gloss gloss.json light | [Reflections](gloss.md). Compares how light runs over the paint in the photos and over the model, panel by panel. |

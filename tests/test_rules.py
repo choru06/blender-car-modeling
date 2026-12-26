@@ -216,6 +216,24 @@ def test_sheets():
     assert bend(law.even(C["Edge"], 60)) < 0.6, "the edge comes out calm"
 
 
+def test_outline_that_photos_share():
+    """The lines are right and the sheet between them is 14 mm too flat. One reading so far off is doubted, readings that several photos share are followed"""
+    P, _, q, owner, on, W = corner_body()
+    for v in on["Mid"] + on["Lower"] + on["Edge"]:
+        W[v] = np.diag([1 / 0.4**2, 1 / 1.2**2, 1 / 0.4**2])
+    c, side = P[q].mean(1), np.array([str(o) == "Side" for o in owner])
+    at = c[side & (np.abs(c[:, 0]) < 400) & (np.abs(c[:, 2] - np.median(c[side, 2])) < 120)][:40]
+    went = {}
+    for agreed in (False, True):
+        rim = [dict(at=p.tolist(), out=[0.0, 1.0, 0.0], mm=14.0, sure=1.0, panel="Side", photo="P1", round=True, agreed=agreed) for p in at]
+        m = sheets.Sheets(P, q, owner, on, W, {"Edge": dict(radius_mm=8)}, set(), (), dict(sheets={"Top": ["Top"], "Side": ["Side"]}, step_mm=[700, 350], rim=rim)).fit()
+        while m.finer():
+            m.fit()
+        f = m.made["Side"]
+        went[agreed] = 14 - float(np.median(np.abs(f.off(at + [0, 14.0, 0]))))
+    assert went[True] > 8 and went[True] > went[False] + 2, went
+
+
 def test_finer():
     """A sheet that the lines contradict only learns to wave when it is let loose. It is made calm again."""
     _, P1, q, owner, on, W = corner_body(wave=9.0)

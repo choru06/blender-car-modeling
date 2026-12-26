@@ -23,7 +23,7 @@ Usually nothing has to be set. When something is wrong:
 | Field | Meaning |
 | --- | --- |
 | cuts | Lines that are cut into finished metal and never shape it: door shuts, glass in its seal, the fuel door. ["DoorF", "GlassF_*"] |
-| rim | rim.json of [settle](settle.md): where the photos show the metal against the background. The sheets come out, or go back, to it |
+| rim | rim.json of [settle](settle.md): where the photos show the metal against the background. The sheets come out, or go back, to it. [pull](witness.md) writes a newer one. Its readings that several photos share are marked agreed: they are followed even where they lie far from what lines and light alone would give |
 | certain | certain.json of `adjust`: how well each line point is known, every way on its own. Used while lines are still being settled |
 | sheets | Name the panels that are one surface, when `live` put them together wrongly. The names are free |
 | over | What a sheet is a height over: side, top, flat, or belt, a ring around the car for sheets that turn a corner |

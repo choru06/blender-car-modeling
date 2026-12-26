@@ -153,7 +153,7 @@ need("SHUT" in p.stdout, p.stdout[-1200:], p.stderr[-800:])
 a = np.linspace(0, 2 * np.pi, 49)
 door = np.c_[-50 + 80 * np.cos(a), np.full(49, 850.0), 620 + 80 * np.sin(a)].tolist()
 (work / "round.json").write_text(json.dumps(dict(Cap=door, RailT=arc([-600, 480, 1440], [600, 480, 1440], [0, 0, 40]), RailB=arc([-600, 480, 1385], [600, 480, 1385], [0, 0, 40]))), encoding="utf8")
-r = car("cap", dict(spec, details="round.json", inset=dict(Cap="Door"), gaps={"Cap_*": 3}, sweeps=dict(Rail=dict(top="RailT", base="RailB", width_mm=30)), fades={k + e: "stands on the roof" for k in ("RailT", "RailB") for e in ("@start", "@end")}), (0, 2))
+r = car("cap", dict(spec, details="round.json", inset=dict(Cap="Door"), gaps={"Cap_*": 3}, sweeps=dict(Rail=dict(top="RailT", base="RailB", width_mm=30), Raised=dict(top="RailT", base="RailB", width_mm=30, bar_mm=16, foot_mm=[50, 25], web=True)), fades={k + e: "stands on the roof" for k in ("RailT", "RailB") for e in ("@start", "@end")}), (0, 2))
 got = json.loads((work / "cap/report.json").read_text(encoding="utf8"))
 need(any("Cap" in p["panels"] for p in got["parts"]) and "GAP_NOT_CUT" not in r["codes"], got["parts"], r["codes"])
 need(got["brief"]["finished"] is False and any("light in photos" in x for x in got["missing"]), got["missing"])
@@ -162,6 +162,19 @@ with np.load(work / "cap/skin.npz") as z:
     P = z["points"]
 ring = P[(np.abs(np.hypot(P[:, 0] + 50, P[:, 2] - 620) - 80) < 6) & (P[:, 1] > 0)]
 need(len(ring) > 30, "the cap keeps its round edge", len(ring))
+# A raised rail: a bar with a foot at either end and a black plate behind the opening
+(work / "raised.py").write_text(f"""import bpy
+bpy.ops.wm.open_mainfile(filepath={str(work / "cap/Live.blend")!r})
+o = bpy.data.objects["Raised"]
+P = [v.co * 1000 for v in o.data.vertices]
+bar = [i for f in o.data.polygons if f.material_index == 0 for i in f.vertices]
+mid = [P[i].z for i in bar if abs(P[i].x) < 100]
+foot = [P[i].z for i in bar if P[i].x < -570]
+print("RAISED", round(max(mid) - min(mid), 1), round(min(mid) - min(foot), 1), len(o.data.materials), bpy.data.objects["Rail"].data.vertices[0].co.z < o.data.vertices[60].co.z)
+""", encoding="utf8")
+p = subprocess.run([exe, "-b", "--factory-startup", "--python-exit-code", "1", "-P", str(work / "raised.py")], capture_output=True, text=True)
+said = next((x.split() for x in p.stdout.splitlines() if x.startswith("RAISED")), None)
+need(said and 15 < float(said[1]) < 25 and float(said[2]) > 25 and said[3] == "2", "a raised rail has air below its bar", said, p.stdout[-800:], p.stderr[-800:])
 # One calm function per side: the net is set down on it, and rims of other materials still meet it.
 r = car("formed", dict(spec, forms=dict(Side=dict(over="side", panels=["Door"], stiff=0.05), Roof=dict(over="top", panels=["Top"]), Pane=dict(over="flat", panels=["Glass"]))), (0, 2))
 need(r["brief"]["skin_to_line_mm"] < 6, "skin follows the lines on a form", r["brief"])

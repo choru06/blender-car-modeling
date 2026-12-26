@@ -32,24 +32,36 @@ On a real line panels are set from the fixed rear quarter forwards: rear door to
 | Fender, front door | 4 (3 to 5) | leading part 0.5 proud | opens |
 | Front, rear door | 4.5 (3 to 5.5) | leading part 0.5 proud | opens |
 | Rear door, quarter | 4 (3 to 5) | leading part 0.5 proud | opens |
-| Window frame, roof or pillar | 4 (3 to 6) | even | opens |
+| Window frame, roof or pillar | 4 to 5 (3 to 10) | even | opens, with a dark seal in it |
 | Door, cladding below it | 5 (3 to 9) | even | opens |
 | Tailgate, quarter | 3.5 (2 to 5) | gate 0.4 lower | opens |
 | Tailgate or its spoiler, roof | 5 to 6 (3 to 9) | even | opens |
 | Tailgate, bumper | 6 (4 to 10) | even | opens |
-| Hood, bumper or grille | 4.5 (3 to 7) | even | opens |
+| Hood, bumper, lamp or grille | 5 to 5.5 (3 to 10) | even | opens |
 | Hood, cowl | 6 (4 to 14) | hood 6 higher | opens |
 | Bumper, fender or quarter | 1 (0.5 to 3) | even | fixed |
 | Lamp, everything fixed | 2 (1 to 3.5) | even | fixed |
 | Mesh, its frame | 1 | 3 deeper | fixed |
-| Cladding on fender or quarter | none | 2.5 on top | laid |
+| Cladding on fender or quarter | none | 3.2 on top | laid |
 | Bright strip on paint | none | 1.5 on top | laid |
+| Belt moulding on a door | 3.5 (0.5 to 6) | 1 on top | its rubber lip, a dark line below the strip |
 | Windscreen, roof or pillar | 4 (2 to 7) | glass 1 to 1.5 lower | seal |
 | Side glass, its frame | 2.5 (1.5 to 4) | glass 4 lower | seal |
 
-Radius of the outer edge: hem 1.1, plain pressing 1.8, moulded plastic 1.2, glass and lamps 1.5, bright trim 0.8 mm. Behind a hem the wall steps back 2 mm after 1.5 mm. Around a corner of more than 16 degrees nothing lies on anything: there both stand side by side.
+Radius of the outer edge: hem 1.1, plain pressing 1.8, moulded plastic 1.2, arch and sill mouldings 3, glass and lamps 1.5, bright trim 0.8 mm. Behind a hem the wall steps back 2 mm after 1.5 mm. Around a corner of more than 16 degrees nothing lies on anything: there both stand side by side.
 
 **One line is one joint.** A belt moulding passes glass, black frame and pillar on its way, but its gap does not change there. What has to move decides, then the longest neighbour.
+
+**A table is a first guess.** On a small SUV checked with `witness` against 11 photos nearly every opening was 1 to 1.5 mm wider than the table, over the doors and in front of the hood by 4 mm. Measure your car, write the widths into gaps.
+
+### What single parts show
+
+Photos of used parts, taken off the car, answer what no photo of the closed car can. Seen on one small SUV, typical for its kind:
+
+- **Fender**: one pressing with a flange of about 30 mm all around the arch, holes for clips in it. The arch moulding is clipped on to it, so fender and door metal run on under the plastic, and the door carries its own piece of moulding.
+- **Tailgate**: the glass is as wide as the gate, no painted frame beside it. Painted ears rise beside its lower corners, below them the edge runs around the tail lamp, and the lamp stays on the body. The spoiler is a part of its own in roof colour and comes off with the gate, a narrow painted strip of the gate lies in front of it. Two hinges near the upper edge, 0.6 of its width apart.
+- **Rear door**: the skin is painted up to the belt only, the window frame above it is black. The bright strip runs over the whole door, thins out at its end, rubber above and below. Between glass and rear frame stands a black corner piece with a seam of its own. A round seal runs all along the inner edge.
+- Over the doors runs one wide dark slot. It ends where the last door ends. What goes on behind it is a hairline between two fixed parts.
 
 ### What this rests on
 

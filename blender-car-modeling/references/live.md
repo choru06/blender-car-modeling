@@ -74,7 +74,7 @@ Give every line in folds its own edge: a word (knife 1.5, crisp 4, firm 10, soft
 Glass, lamps, plastic, silver trim, grille mesh and paint are separate parts on a real car. look tells `live` which panel is which, and every material area gets a mesh of its own. No point is shared. What they share is the drawn line between them: paint is solved first and settles that line, the others take it over exactly.
 
 - So give a panel its true material in look before anything else. That border decides where the net may change its rhythm. A dense grille no longer pushes rows into the bumper around it.
-- Where another part lies beside a rim, the border is a parting line of its own: joint_mm wide (3, 0 to 6), rolled lips, a flange and a dark bottom. A rim with nothing beside it, like a wheel arch, rolls in, goes 12 mm deep and is folded back, so it has a thickness from below. Use gaps for real shut lines and wherever a joint needs another width or depth: [mm, depth_mm].
+- Where another part lies beside a rim, the border is a parting line of its own: joint_mm wide (3, 0 to 6), rolled lips, a flange and a dark bottom. A rim with nothing beside it, like a wheel arch, rolls in, goes 12 mm deep and is folded back, so it has a thickness from below. Use gaps for real shut lines and wherever a joint needs another width or depth: [mm, depth_mm]. {"mm": 8.5, "edge": "RoofS"} keeps the edge of that panel on the drawn line and takes the whole width from the other side.
 - Both lips keep the same distance to the drawn line, so a gap has one width from end to end. gap_widths lists every line. GAP_UNEVEN and LIP_NIBBLED say where that failed and at which place. A flange never goes deeper than half the way to the next skin behind it.
 - A gap divides the net as well: each part has its own squares, see [topology](topology.md).
 - Better than joint_mm: [anatomy](structure.md). Every panel has a role, and each joint gets the width, step, depth and edges it has on a real car. Then write null in gaps instead of a number.
@@ -134,7 +134,9 @@ A crease alone only makes a corner that blurs into the next squares. Along every
 
 inset {"FuelDoor": "Quarter"} takes a closed detail line, makes it a panel of its own and sets it into the grid of the panel around it: a block of squares gives way, and the lid gets as many points as that block has around it. Add FuelDoor_* to gaps and it is cut like a door. one_side {"FuelDoor_*": "left"} opens it on one side of the car only, left as the driver sees it.
 
-sweeps {"RoofRail": {"top": "RailTop", "base": "RailBase", "width_mm": 30, "material": "plastic"}} makes a closed bar between two lines, mirrored, with ends that run down.
+rounds {"corner": 30} gives a panel corner its radius in mm: panes, lamps, windows. Panes of glass have 12 without being asked, no ground edge is sharper. What lies around the corner gets the gap more, so the joint keeps its width all the way round.
+
+sweeps {"RoofRail": {"top": "RailTop", "base": "RailBase", "width_mm": 30, "material": "plastic"}} makes a closed bar between two lines, mirrored, with ends that run down. A raised rail has air below it: bar_mm is how thick the bar itself is, foot_mm how long its feet are, front and rear, web true sets a black plate behind the opening, back from the edge. top runs in the middle of the bar, so for a line read off its outer edge go half the width inwards.
 
 ## Parting lines come with the sheet
 

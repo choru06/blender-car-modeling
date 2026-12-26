@@ -5,7 +5,7 @@ description: Reconstruct vehicles from photos, patent sheets or orthographic dra
 
 # Cars from photos
 
-Version 2.26. Tested with Blender 5.3.1. Entry point: `python -B <skill>/scripts/car.py <tool>`. Run `doctor` once. All commands are in the [command guide](references/tools.md).
+Version 2.27. Tested with Blender 5.3.1. Entry point: `python -B <skill>/scripts/car.py <tool>`. Run `doctor` once. All commands are in the [command guide](references/tools.md).
 
 The goal is a car that other people can use for film, games and product pictures: right proportions, crisp lines, calm sheets, real gaps, parts of their own, an interior behind the glass. Not a draft that looks like one.
 
@@ -28,6 +28,8 @@ The goal is a car that other people can use for film, games and product pictures
 | 6 Hand over | [`structure`](references/structure.md): does it open, are the insides there. [`asset`](references/asset.md): doors, bonnet and gate open on their hinges, wheels turn, unwrapped, several densities, glb, fbx, usd | checked files |
 
 Keep going from stage to stage without asking. A friendly answer is a yes. Ask only when a photo or a size is missing that you cannot find yourself. Show pictures early: photo and model side by side from the same viewpoint, with a plain list of what is still wrong.
+
+**After every finished body, before parts and small details: is the structure true?** [`witness`](references/witness.md) asks all photos about every line: is a joint there at all, how wide, how far beside it does the drawn line lie. It also holds the outline of the body against the outline in every photo, which catches what no line shows: a hood without its shoulder, a spoiler that is too short. `pull` then moves all lines and cameras to where the photos saw them, hands the outline to the sheets, and proves it on photos that had no say. On a body that looked finished joints were 3 mm off in the middle and 13 at the worst places, outlines up to 12. Say to the user what is confirmed, what was wrong, and what no photo shows.
 
 ## How things are made
 

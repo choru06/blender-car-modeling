@@ -36,8 +36,8 @@ def side_of_car(front=lambda z: 0 * z, nx=17, nz=13, step=60.0):
 ROLE = dict(Door="front_door", Fender="fender", Side="side")
 
 
-def finished(m, lines):
-    """The same body with its gaps open, as live makes it"""
+def finished(m, lines, wide=3.5, stays=(), rounds=()):
+    """The same body with its gaps open, as live makes it. stays: (line, panel whose edge lies on it)"""
     part = {tuple(sorted(e)): 3.5 for E in lines.values() for e in E}
     part, deep, lips, joints, touch = anatomy.shape(m, part, dict.fromkeys(part, 99.0), ROLE, set())
     P, names, E = m["points"], sorted(lines), list(part)
@@ -52,9 +52,52 @@ def finished(m, lines):
              part=np.array(E, int), part_mm=np.array([part[e] for e in E]), part_deep=np.array([deep[e] for e in E]), joint_way=np.tile([0.0, 1, 0], (len(P), 1)), on_edge=np.array([(*e, k) for e, k in where.items()], int),
              on_name=np.array(names), roll_edge=np.zeros((0, 2), int), roll_mm=np.zeros(0), roll_share=np.zeros(0), lip_edge=np.array([r[0] for r in lips], int), lip_panel=np.array([r[1] for r in lips]),
              lip_mm=np.array([r[2] for r in lips]), lip_up=np.array([r[3] for r in lips]), lip_kind=np.array([r[4] for r in lips]))  # fmt: skip
-    r = finish.skin(d, curve, [["*", "paint"]], 3)
+    if stays:
+        given = [(tuple(sorted(e)), p, p == panel) for n, panel in stays for e in lines[n] for p in ("Door", "Side", "Fender")]
+        d.update(keep_edge=np.array([r[0] for r in given]), keep_panel=np.array([r[1] for r in given]), keep_stays=np.array([r[2] for r in given]))
+        d["part_mm"] = np.array([wide if any(e == r[0] for r in given) else part[e] for e in E])
+    r = finish.skin(d, curve, [["*", "paint"]], 3, rounds=rounds)
     body = dict(points=r["points"], quads=r["quads"], kind=r["kind"], panel=np.array(r["panel"]), field=r["field"], cell=r["cell"], normal=r["normal"])
     return body, joints, touch
+
+
+def edge_of(body, panel, near, axis, reach=30.0):
+    """Points of the outer edge of a panel close to a place, right half"""
+    P = body["points"]
+    own = np.array([str(o).split("~")[0].split(".")[0] for o in body["panel"]])
+    lip = np.unique(body["quads"][(own == panel) & (body["kind"] == 1)])
+    top = np.unique(body["quads"][(own == panel) & (body["kind"] == 0)])
+    X = P[np.intersect1d(lip, top)]
+    return X[(X[:, 1] > 0) & (np.abs(X[:, axis] - near[axis]) < reach)]
+
+
+class Edges(unittest.TestCase):
+    def test_one_side_keeps_its_edge(self):
+        """The roof edge goes on where the door ends: the whole width of the joint lies on the side of the door"""
+        m, lines = side_of_car()
+        top = 300 + 10 * 60.0
+        mid = [600.0, 800.0, top]
+        for stays, low, high in (((), 0, 0), ((("DoorT", "Side"),), 8.0, 0.5)):
+            body, *_ = finished(m, lines, 8.5, stays) if stays else finished(m, lines)
+            door, side = edge_of(body, "Door", mid, 0), edge_of(body, "Side", mid, 0)
+            below, above = top - door[:, 2].max(), side[side[:, 2] > top - 1][:, 2].min() - top
+            if stays:
+                self.assertAlmostEqual(below - 1.2, low, delta=0.6)  # the lip rolls in with its own radius beyond that
+                self.assertAlmostEqual(above - 1.8, high, delta=0.6)
+            else:
+                self.assertLess(abs((below - 1.1) - (above - 1.8)), 0.5)
+
+    def test_round_corner(self):
+        """A corner with a radius of its own: the door leaves the point of the corner, the side follows with the gap between them"""
+        m, lines = side_of_car()
+        corner = np.array([5 * 60.0, 800.0, 300 + 10 * 60.0])
+        far = []
+        for rounds in ((), ((corner, 30.0),)):
+            body, *_ = finished(m, lines, rounds=rounds)
+            d = {p: np.linalg.norm(edge_of(body, p, corner, 0, 60) - corner, axis=1).min() for p in ("Door", "Side", "Fender")}
+            far.append((d["Door"], min(d["Side"], d["Fender"])))
+        self.assertGreater(far[1][0], far[0][0] + 4)
+        self.assertLess(abs((far[1][0] - far[1][1]) - (far[0][0] - far[0][1])), 1.5)  # and the joint is as wide there as before
 
 
 class Joints(unittest.TestCase):

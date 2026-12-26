@@ -137,6 +137,7 @@ call(
         tests / "test_outline.py",
         tests / "test_finish.py",
         tests / "test_structure.py",
+        tests / "test_witness.py",
         "--tb=short",
     ],
 )

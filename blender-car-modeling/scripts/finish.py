@@ -17,6 +17,7 @@ from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
 GLASS = ("glass", "privacy")
+NEAR = 0.5  # mm from the drawn line, where a part keeps its edge there and the other one gives way
 LIP = 1.2  # mm, radius a panel edge rolls in with, where nothing says what kind of edge it is
 HEM = 1.5  # mm of wall below the roll of a hem: the skin folded around the inner panel. Behind it the metal goes back
 TUCK = 2.0  # mm it goes back there
@@ -285,7 +286,7 @@ def opened(g, quads, n_fine, part):
     return G, np.concatenate(come), rim
 
 
-def lips(X, drop, N, G, quads, rim, spec, lines, told, down):
+def lips(X, drop, N, G, quads, rim, spec, lines, told, down, rounds=()):
     """Where the edge of every panel runs: at half the gap plus its own roll from the drawn line, corners rounded. -> goal per rim point, way out of the panel"""
     ids = row(G, [f for f, _ in rim], [k for _, k in rim], 0)
     after = {int(r[0]): i for i, r in enumerate(ids)}
@@ -379,7 +380,11 @@ def lips(X, drop, N, G, quads, rim, spec, lines, told, down):
                 sin = np.sin(inner) if abs(np.sin(inner)) > 0.05 else 0.05 * np.sign(np.sin(inner) or 1)
                 ma, mb = (Db + Da * np.cos(inner)) / sin, (Da + Db * np.cos(inner)) / sin
                 blunt = -1.5 * max(Da, Db)  # around a pointed neighbour the lip turns at its tip and does not run on beyond it
-                a["bend"][1], b["bend"][0] = (max(ma, blunt), ROUND, inner), (max(mb, blunt), ROUND, inner)
+                r_ = min(((float(np.linalg.norm(a["q"][-1] - p)), r) for p, r in rounds), default=(1e9, 0))
+                r_ = r_[1] if r_[0] < 15 else 0.0
+                if r_ and inner > np.pi:  # what lies around a round corner has the gap more
+                    r_ += (a["mm"][-1] + b["mm"][0]) / 2
+                a["bend"][1], b["bend"][0] = (max(ma, blunt), r_ or ROUND, inner), (max(mb, blunt), r_ or ROUND, inner)
         for a in R:  # how far along its lip each point comes to lie: it keeps its stride and the corner takes what it needs
             s, L = a["s"], a["s"][-1]
             u, a["arc"] = s.copy(), [None, None]
@@ -390,7 +395,7 @@ def lips(X, drop, N, G, quads, rim, spec, lines, told, down):
                 m_ = float(np.clip(m_, -0.3 * L, 0.25 * L))
                 bend = abs(np.degrees(np.pi - inner))
                 wish = max(round_ / max(abs(np.tan(inner / 2)), 0.35), 8.0 * float(ease((75 - bend) / 50)))  # a slight corner is a wide round, never a nick
-                tau = float(min(wish, 0.1 * L + 0.3 * max(0.0, 0.25 * L - abs(m_)), 9.0))
+                tau = float(min(wish, 0.1 * L + 0.3 * max(0.0, 0.25 * L - abs(m_)), 9.0)) if round_ <= ROUND else float(min(wish, 0.6 * L))
                 bow = tau * (0.55 + 0.45 * min(1.0, abs(np.cos(inner / 2)) + abs(np.pi - inner) / np.pi * 0.0))  # half the length of the rounded corner
                 far = s if end == 0 else L - s
                 order_ = np.arange(len(far)) if end == 0 else np.arange(len(far))[::-1]
@@ -712,11 +717,12 @@ def beside_lines(X, g, quads, edges, turn):
     return [tuple(np.concatenate([o[i] for o in out]) for i in range(5))]
 
 
-def skin(plan, lines, look, level=3, calm=True, flush=(), pockets=None):
+def skin(plan, lines, look, level=3, calm=True, flush=(), pockets=None, rounds=()):
     """The finished half and its mirror image: points, quads, the way each point faces, material, panel and what it is (0 sheet, 1 lip, 2 flange, 3 seal).
 
     flush: patterns of panels that lie in one form with the glass, like the black frames of side windows
-    pockets: floor panel -> how deep it goes in and which panels are its walls"""
+    pockets: floor panel -> how deep it goes in and which panels are its walls
+    rounds: (place, radius) of panel corners that are rounder than a pressed corner, as on every pane of glass"""
     H = one_half(plan)
     small_q, twin, own = H["quads"], H["twin"], H["owner"]
     mine = np.arange(len(small_q)) < H["mine"]
@@ -760,6 +766,16 @@ def skin(plan, lines, look, level=3, calm=True, flush=(), pockets=None):
     if len(plan.get("lip_edge", ())):
         for e, i in both(plan["lip_edge"]):
             sort.setdefault((e, str(plan["lip_panel"][i])), (float(plan["lip_mm"][i]), float(plan["lip_up"][i]), str(plan["lip_kind"][i])))
+    stays = {}  # whose edge lies on the drawn line itself, so that all of the gap is on the other side
+    for e, i in both(plan["keep_edge"]) if len(plan.get("keep_edge", ())) else ():
+        stays[e, str(plan["keep_panel"][i])] = bool(plan["keep_stays"][i])
+
+    def width(e, panel):
+        """Twice the way from the drawn line to the edge of this panel"""
+        w = part[e][0]
+        near = min(w, 2 * NEAR)
+        return {None: w, True: near, False: 2 * w - near}[stays.get((e, panel))]
+
     names = [str(n) for n in plan["on_name"]]
     on = defaultdict(list)
     for e, i in both(np.asarray(plan["on_edge"], int)[:, :2]):
@@ -961,7 +977,7 @@ def skin(plan, lines, look, level=3, calm=True, flush=(), pockets=None):
         for f, k in rim:
             e = tuple(sorted((int(small_q[f, k]), int(small_q[f, (k + 1) % 4]))))
             lip, up, way_ = sort.get((e, own[f].rstrip("~").split(".")[0]), (LIP, 0.0, ""))
-            spec[f, k] = dict(lines=[n for n in on.get(e, ()) if n in drawn], mm=part[e][0], deep=part[e][1], panel=own[f], lip=lip, up=up, kind=way_)
+            spec[f, k] = dict(lines=[n for n in on.get(e, ()) if n in drawn], mm=width(e, own[f].rstrip("~").split(".")[0]), deep=part[e][1], panel=own[f], lip=lip, up=up, kind=way_)
         of_rim = lambda f_: [(ids_, f_(spec[r])) for ids_, r in zip(row(G, [r[0] for r in rim], [r[1] for r in rim], 0), rim)]
 
         def along(rows, rounds):
@@ -999,7 +1015,7 @@ def skin(plan, lines, look, level=3, calm=True, flush=(), pockets=None):
                 down[v] = down.get(v, 0) + (d_ / z if z > 0.4 else N[v])
         down = {v: d / (np.linalg.norm(d) + 1e-9) for v, d in down.items()}
         common = {**drawn, **{n: Line(P_) for n, P_ in told["lines"].items()}}  # both sides of a gap measure from one and the same line on the finished metal
-        goal, out, wide, deep, ids = lips(X, bent - X, N, G, small_q, rim, spec, common, told, down)
+        goal, out, wide, deep, ids = lips(X, bent - X, N, G, small_q, rim, spec, common, told, down, [(np.asarray(p, float) * k, r) for p, r in rounds for k in (1, MIRROR)])
         middle = mid[come]
         for v in goal:
             if middle[v]:

@@ -127,6 +127,23 @@ def locate(text, lines, nodes):
         raise ValueError(f"{text}: use start, end, front, rear, upper, lower, outer, inner, top, center, 0..1, x=, y=, z= or a node name") from None
 
 
+class Plain(dict):
+    """Open lines by their names, for locate"""
+
+    def __init__(self, lines):
+        super().__init__({n: net.Path(n, np.asarray(X, float), False) for n, X in lines.items()})
+        self.curves, self.short = self, {}
+
+
+def places(nodes, lines):
+    """Every corner in mm, also those named by a line: Shoulder@start. One that speaks of a line that is not there is left out"""
+    lines, at = Plain(lines), {}
+    for k, v in nodes.items():
+        if not isinstance(v, str) or v in at or all(n.strip() in lines for n in ([v.split("@")[0]] if "@" in v else v.split("*"))):
+            at[k] = np.asarray(locate(v, lines, at), float)
+    return at
+
+
 def copy_bend(like, a, b, lines, nodes, snap, where):
     """A free edge that bends like a neighbouring line. Where nobody drew a line, the panel still has the crown of the car."""
     run = []
@@ -1003,7 +1020,9 @@ def build(spec, lines, sag):
     check(hard <= names, "creases: these lines are not edges of the cage: " + ", ".join(sorted(hard - names)))
     sharp = [e for e, n in on_line.items() if n & hard]
     topo = net.Topology(quads, len(pts), sharp)
-    check(not topo.bad, "Three or more faces meet at an edge. Two panels overlap.")
+    if topo.bad:
+        who = {str(owner[f]).split("~")[0] for f, q in enumerate(quads) for i in range(4) if tuple(sorted((int(q[i]), int(q[(i + 1) % 4])))) in {tuple(sorted(map(int, e))) for e in topo.bad}}
+        check(False, f"Three or more faces meet at an edge. Two panels overlap: {', '.join(sorted(who))}, near {pts[list(topo.bad[0])].mean(0).round().astype(int).tolist()}")
     topo.corner = set()
     for v in range(topo.n):
         line = topo.line[v] if v in topo.line else []

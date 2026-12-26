@@ -30,7 +30,8 @@ import weave
 from edit import near
 from quality import check, flag, read, result, write
 
-FIELDS = {"anatomy", "pockets", "weave", "bands", "frames", "rules", "forms", "surface", "lines", "layout", "names", "drop", "nodes", "panels", "folds", "look", "rows", "sag_mm", "longest_mm", "weld_mm", "level", "object", "edits", "fades", "details", "cameras", "fair", "gaps", "even_mm", "paint", "joint_mm", "strips", "inset", "sweeps", "calm", "loose", "trust", "hold", "one_side", "flush", "finish", "finish_level"}
+ROLES_OF_GLASS = {"windscreen", "rear_glass", "door_glass", "fixed_glass", "roof_glass"}
+FIELDS = {"anatomy", "pockets", "rounds", "weave", "bands", "frames", "rules", "forms", "surface", "lines", "layout", "names", "drop", "nodes", "panels", "folds", "look", "rows", "sag_mm", "longest_mm", "weld_mm", "level", "object", "edits", "fades", "details", "cameras", "fair", "gaps", "even_mm", "paint", "joint_mm", "strips", "inset", "sweeps", "calm", "loose", "trust", "hold", "one_side", "flush", "finish", "finish_level"}
 
 
 def close_ends(C, tol):
@@ -1493,10 +1494,10 @@ def prepare(spec, base):
         inset(spec, C, n, panel)
     sweeps = {}
     for n, r in (spec.get("sweeps") or {}).items():
-        check(isinstance(r, dict) and {"top", "base", "width_mm"} <= set(r) and set(r) <= {"top", "base", "width_mm", "material"}, f"sweeps {n}: give top, base, width_mm and material")
+        check(isinstance(r, dict) and {"top", "base", "width_mm"} <= set(r) and set(r) <= {"top", "base", "width_mm", "material", "bar_mm", "foot_mm", "web"}, f"sweeps {n}: give top, base, width_mm and material, for a raised rail bar_mm, foot_mm and web")
         both = {**C, **details}
         check(r["top"] in both and r["base"] in both, f"sweeps {n}: unknown line")
-        sweeps[n] = dict(top=np.round(both[r["top"]], 3).tolist(), base=np.round(both[r["base"]], 3).tolist(), width_mm=float(r["width_mm"]), material=r.get("material", "plastic"))
+        sweeps[n] = dict(top=np.round(both[r["top"]], 3).tolist(), base=np.round(both[r["base"]], 3).tolist(), width_mm=float(r["width_mm"]), material=r.get("material", "plastic"), **{k: r[k] for k in ("bar_mm", "foot_mm", "web") if k in r})
     ties = []
     for n, X in C.items():
         for e in (0, -1):
@@ -1770,10 +1771,35 @@ def probes(m, part, lips):
     return np.array([f"{n}|{np.nan if x[np.isnan(x[:, 0]), 1].sum() > 0.2 * x[:, 1].sum() else np.nanmedian(x[:, 0]):.2f}" for n, x in out.items()] or [""]), low
 
 
+GLASS_ROUND = 12.0  # mm, the least radius of a corner of glass. Ground edges are never sharper, side windows have 12 to 25, rear windows up to 60
+
+
+def round_corners(spec, C, roles):
+    """Corners rounder than those of a pressed panel: (place, radius). Every pane has round corners by itself, "rounds" says how round where the photo shows it"""
+    from pull import corners
+
+    own = spec.get("rounds", {})
+    lines = {n: np.asarray(X, float) for n, X in C.items()}
+    places = {k: X for k, (X, _) in corners(lines, cage.places(spec["nodes"], lines), spec["panels"]).items()}
+    check(isinstance(own, dict) and all(isinstance(r, (int, float)) and 0 <= r <= 120 for r in own.values()), 'rounds holds corner: radius in mm, 0 to 120')
+    check(all(k in places for k in own), "rounds: no such corner: " + ", ".join(k for k in own if k not in places))
+    out = {}
+    for p, sides in spec["panels"].items():
+        if ROLES_OF_GLASS & {roles.get(p)}:
+            for side in sides:  # where one side of the panel hands over to the next
+                last = side[-1] if isinstance(side, list) else side
+                out[last.split(">")[-1].strip()] = GLASS_ROUND
+    return [(places[k], float(r)) for k, r in {**out, **own}.items() if k in places and r > 0]
+
+
 def openings(spec, m):
     """Which edges open, how wide and how deep"""
     gaps = spec.get("gaps", {})
     gaps = {k: None for k in gaps} if isinstance(gaps, list) else gaps
+    edge = {k: g["edge"] for k, g in gaps.items() if isinstance(g, dict) and "edge" in g}
+    for k, g in gaps.items():
+        check(not isinstance(g, dict) or set(g) <= {"mm", "deep_mm", "edge"} and isinstance(g.get("edge", ""), str), f'gaps.{k}: {{"mm": width, "deep_mm": depth, "edge": the panel whose edge lies on the drawn line, all of the gap is on the other side}}')
+    gaps = {k: (g["mm"], g.get("deep_mm", 99.0)) if isinstance(g, dict) and g.get("mm") else None if isinstance(g, dict) else g for k, g in gaps.items()}
     gaps = {k: 3.5 if g is None else g for k, g in gaps.items()}
     gaps = {k: (g, 99.0) if isinstance(g, (int, float)) else tuple(g) for k, g in gaps.items()}
     check(all(len(g) == 2 and 1 <= g[0] <= 12 and 2 <= g[1] <= 99 for g in gaps.values()), "gaps holds line patterns with 1 to 12 mm, or [mm, depth_mm] where little room lies behind")
@@ -1808,7 +1834,15 @@ def openings(spec, m):
                 for e in E:
                     if e not in part:
                         part[e], deep[e] = float(np.median([part[x] for x in like])), 9.0
-    return gaps, part, deep
+    own = defaultdict(set)
+    for q, o in zip(m["quads"].tolist() if edge else (), m["owner"]):
+        for i in range(4):
+            own[tuple(sorted((q[i], q[(i + 1) % 4])))].add(anatomy.base(o))
+    # Two parts have a net each, so the edge that stays and the edge that gives way are told apart by their panel, not by who they share it with
+    keep = [(e, p, any(fnmatchcase(p, w) for w in to)) for e, found in m["on_line"].items() for e in [tuple(sorted(map(int, e)))] if e in part for to in [[w for k, w in edge.items() if any(fnmatchcase(n, k) for n in found)]] if to for p in sorted(own[e])]
+    for k in edge:
+        check(any(on_ and fnmatchcase(p, edge[k]) for _, p, on_ in keep), f"gaps.{k}: no panel {edge[k]} has an edge on this line")
+    return gaps, part, deep, keep
 
 
 def run(src, dst, background, spec=None):
@@ -1817,13 +1851,13 @@ def run(src, dst, background, spec=None):
     pointed = [] if spec.get("layout") else needles(dict(nodes=spec.get("nodes", {}), panels=spec["panels"], stage="surface", snap_mm=5), cage.Lines({n: dict(points_mm=X.tolist(), cyclic=False) for n, X in C.items()}, {}))
     m, lines = shape(state)
     pairs, side = bind(m, C)
-    gaps, part, deep = openings(spec, m)
+    gaps, part, deep, keep = openings(spec, m)
     lips, joints, mute, roles, touch = [], {}, [], {}, []
     if "anatomy" in spec:  # every joint as it is on a real car, unless the plan says how wide
         roles, mute = anatomy.roles_of(m["owner"], spec["anatomy"])
         lies_on = {tuple(sorted(map(int, e))): found for e, found in m["on_line"].items()}
         wide = spec.get("gaps", {})
-        fixed_wide = [k for k, g in wide.items() if g is not None] if isinstance(wide, dict) else []
+        fixed_wide = [k for k, g in wide.items() if g is not None and (not isinstance(g, dict) or g.get("mm"))] if isinstance(wide, dict) else []
         given = {e for e in part if any(fnmatchcase(n, k) for n in lies_on.get(e, ()) for k in fixed_wide)}
         part, deep, lips, joints, touch = anatomy.shape(m, part, deep, roles, given)
     lost = [k for k in gaps if not any(fnmatchcase(n, k) for found in m["on_line"].values() for n in found)]
@@ -1870,7 +1904,7 @@ def run(src, dst, background, spec=None):
     deep = behind(m, list(part), way, deep)
     probe, low = probes(m, part, lips)
     deep = {e: max(d, low.get(e, 0.0) + 0.6) for e, d in deep.items()}  # the wall of a gap reaches below whatever lies lowest beside it
-    np.savez(dst / "plan.npz", lip_edge=np.array([r[0] for r in lips], int).reshape(-1, 2), lip_panel=np.array([r[1] for r in lips] or [""]), lip_mm=np.array([r[2] for r in lips], float), lip_up=np.array([r[3] for r in lips], float), lip_kind=np.array([r[4] for r in lips] or [""]),
+    np.savez(dst / "plan.npz", lip_edge=np.array([r[0] for r in lips], int).reshape(-1, 2), lip_panel=np.array([r[1] for r in lips] or [""]), lip_mm=np.array([r[2] for r in lips], float), lip_up=np.array([r[3] for r in lips], float), lip_kind=np.array([r[4] for r in lips] or [""]), keep_edge=np.array([r[0] for r in keep], int).reshape(-1, 2), keep_panel=np.array([r[1] for r in keep] or [""]), keep_stays=np.array([r[2] for r in keep], bool),
              part_probe=probe, part_lines=np.array(sorted({n for e in part for n in where_open.get(e, ()) if n in C}) or [""]), part=np.array(list(part), int).reshape(-1, 2), joint_way=way, part_mm=np.array(list(part.values()), float), part_deep=np.array([deep.get(e, 99.0) for e in part], float), points=m["points"], control=m["control"], quads=m["quads"], owner=m["owner"], sharp=np.array(m["sharp"]).reshape(-1, 2),
              strength=m["strength"], bevel=m["bevel"], **edge_book(m, spec.get("carve", ()), pairs, spec.get("folds")), side=side, pin=np.array(list(m["pins"]), int), pin_steps=np.array(list(m["pins"].values()), float), pair_v=[p[0] for p in pairs], pair_line=[p[1] for p in pairs], pair_t=[p[2] for p in pairs])  # fmt: skip
     write(dst / "used.json", {n: np.round(C[n], 3).tolist() for n in used})
@@ -1881,7 +1915,7 @@ def run(src, dst, background, spec=None):
     final = None
     if spec.get("finish", True):
         with np.load(dst / "plan.npz", allow_pickle=False) as z:
-            final = finish.skin({k: z[k] for k in z.files}, {n: C[n] for n in used}, spec.get("look", []), int(spec.get("finish_level", 3)), flush=spec.get("flush", []), pockets=spec.get("pockets"))
+            final = finish.skin({k: z[k] for k in z.files}, {n: C[n] for n in used}, spec.get("look", []), int(spec.get("finish_level", 3)), flush=spec.get("flush", []), pockets=spec.get("pockets"), rounds=round_corners(spec, C, roles))
         finish.save(dst / "finished.npz", final, spec.get("look", []), dst / "skin.npz")
         C.update(final["told"]["lines"])
         write(dst / "laid.json", {n: np.round(C[n], 3).tolist() for n in used})

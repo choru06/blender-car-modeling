@@ -611,6 +611,7 @@ class Sheets:
                 sd = np.array([r["sure"] for r in rows])
                 off = (h - R @ self.c[at[g]]) / L / sd
                 wide = max(3.0, 12.0 - 3 * turn) if first else 3.0
+                wide = np.where([bool(r.get("agreed")) for r in rows], 40.0, wide)  # several photos said the same. That it lies far from the lines is no reason to doubt it, that is what it was asked for
                 w = 0.4 / (1 + (0 if first and turn == 0 else 1) * (off / wide) ** 2) ** 2 / (L * sd) ** 2
                 A[at[g], at[g]] += R.T @ (R * w[:, None])
                 b[at[g]] += R.T @ (w * h)

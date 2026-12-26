@@ -329,13 +329,24 @@ def seal():
 
 
 def sweep(name, r, mm):
-    """A rail between two lines: a closed bar with rolled edges, its ends run down onto the base. Mirrored."""
+    """A rail between two lines: a closed bar with rolled edges, its ends run down onto the base. Mirrored.
+
+    With bar_mm it is a raised rail: a bar of that height with air below, standing on a foot at either end."""
     even = lambda X, n: np.stack([np.interp(np.linspace(0, 1, n), np.r_[0, np.cumsum(np.linalg.norm(np.diff(X, axis=0), axis=1))] / np.linalg.norm(np.diff(X, axis=0), axis=1).sum(), c) for c in X.T], 1)
     A, B = np.asarray(r["top"], float), np.asarray(r["base"], float)
     if (A[-1] - A[0]) @ (B[-1] - B[0]) < 0:
         B = B[::-1]
     n = max(12, int(np.linalg.norm(np.diff(A, axis=0), axis=1).sum() / 45))
-    A = even(A, n)
+    bar = r.get("bar_mm")
+    if bar:  # closer rows where the foot turns up into the bar
+        whole = np.linalg.norm(np.diff(A, axis=0), axis=1).sum()
+        feet = np.broadcast_to(np.asarray(r.get("foot_mm", 60.0), float), 2)
+        a, b = (np.arange(0, 2.2 * min(f, whole / 5) + 1, 14.0) for f in feet)
+        rows = np.r_[a, np.linspace(a[-1], whole - b[-1], n)[1:-1], whole - b[::-1]]
+        s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(A, axis=0), axis=1))]
+        A, n = np.stack([np.interp(rows, s, c) for c in A.T], 1), len(rows)
+    else:
+        A = even(A, n)
     lo = np.array([B[np.argmin(np.linalg.norm((B - a)[:, [0]], axis=1))] for a in A])
     t = np.gradient(A, axis=0)
     t /= np.linalg.norm(t, axis=1)[:, None]
@@ -343,13 +354,28 @@ def sweep(name, r, mm):
     up[:, :2] = 0
     high = np.maximum(up[:, 2], 12.0)
     end = np.minimum(np.arange(n), np.arange(n)[::-1])
+    if bar:
+        end = np.minimum(rows / 22.0, (whole - rows) / 22.0)
     high = high * np.clip(0.25 + 0.75 * end / 2.0, 0.25, 1)
     side = np.cross(t, [0, 0, 1.0])
     side /= np.linalg.norm(side, axis=1)[:, None]
     w = r["width_mm"] / 2 * np.clip(0.55 + 0.45 * end / 2.0, 0.55, 1)
     foot = np.c_[A[:, :2], lo[:, 2] - 6]  # stands in the sheet, no slot below it
+    if bar:  # from the foot the lower side turns up in a round and stays one bar below the top
+        from_end = np.minimum(rows - feet[0], whole - feet[1] - rows)
+        lift = np.sqrt(np.clip(1 - (1 - np.clip(from_end / (0.9 * feet.mean()), 0, 1)) ** 2, 0, 1))
+        rise = np.maximum(high + 6 - bar, 0) * lift
+        foot[:, 2] += rise
+        high = high - rise
     V = np.concatenate([np.stack([foot[i] - side[i] * w[i], foot[i] + side[i] * w[i], foot[i] + side[i] * w[i] * 0.82 + [0, 0, high[i] + 6], foot[i] - side[i] * w[i] * 0.82 + [0, 0, high[i] + 6]]) for i in range(n)])
-    F = [(4 * i + k, 4 * i + (k + 1) % 4, 4 * i + 4 + (k + 1) % 4, 4 * i + 4 + k) for i in range(n - 1) for k in range(4)] + [(3, 2, 1, 0), tuple(4 * n - 4 + k for k in range(4))]
+    ring = lambda k0, a, b: [(k0 + 4 * i + k, k0 + 4 * i + (k + 1) % 4, k0 + 4 * i + 4 + (k + 1) % 4, k0 + 4 * i + 4 + k) for i in range(a, b) for k in range(4)] + [(k0 + 4 * a + 3, k0 + 4 * a + 2, k0 + 4 * a + 1, k0 + 4 * a), tuple(k0 + 4 * b + k for k in range(4))]
+    F, plate = ring(0, 0, n - 1), 0
+    if bar and r.get("web"):  # a black plate stands behind the opening, set back below the bar
+        low = lo[:, 2] - 6
+        V = np.r_[V, np.concatenate([np.stack([[*(A[i, :2] + side[i, :2] * d), z] for d, z in ((-2, low[i]), (2, low[i]), (2, foot[i, 2] + 5), (-2, foot[i, 2] + 5))]) for i in range(n)])]
+        up = np.flatnonzero(rise > 1)
+        more = ring(4 * n, max(up[0] - 1, 0), min(up[-1] + 1, n - 1))
+        F, plate = F + more, len(more)
     me = bpy.data.meshes.new(name)
     me.from_pydata((V / mm).tolist(), [], F)
     me.update()
@@ -366,6 +392,9 @@ def sweep(name, r, mm):
     sub.levels = sub.render_levels = 3
     mat = bpy.data.materials.get(r["material"]) or paint_of(r["material"])
     me.materials.append(mat)
+    if plate:
+        me.materials.append(bpy.data.materials.get("seal") or paint_of("seal"))
+        me.polygons.foreach_set("material_index", [int(i >= len(F) - plate) for i in range(len(F))])
     return ob
 
 
