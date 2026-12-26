@@ -649,3 +649,184 @@ def places(X, value, limit, names=None, apart=70.0, most=40):
         rows.append(dict(at_mm=X[i].round().astype(int).tolist(), deg=round(float(value[i]), 1), points=int(near.sum()), **({} if names is None else dict(panel=str(names[i])))))
         at = at[~near]
     return rows
+
+
+def seams(q):
+    """Every edge between two squares -> its two points, the one square, the other"""
+    e = np.sort(np.vstack([q[:, [i, (i + 1) % 4]] for i in range(4)]), 1)
+    f = np.tile(np.arange(len(q)), 4)
+    o = np.lexsort((e[:, 1], e[:, 0]))
+    e, f = e[o], f[o]
+    k = np.flatnonzero((e[1:] == e[:-1]).all(1))
+    return e[k], f[k], f[k + 1]
+
+
+def nicks(X, q, line, S, least=25.0):
+    """Degrees by which the metal turns at every edge where it should not, else 0. line: points on drawn creases.
+
+    A crease turns along its line, and here about as much as a little farther on. What turns any other way, far more than the crease beside it, or folds back over itself is a nick:
+    the narrow rows beside a crease that were pushed over their neighbours, a fan of squares that ends right on a line. A few mm each, and every light catches on them"""
+    e, a, b = S
+    p, turn = X[q], np.zeros(len(e))
+    n = np.cross(p[:, 2] - p[:, 0], p[:, 3] - p[:, 1])
+    n /= np.maximum(np.linalg.norm(n, axis=1), 1e-12)[:, None]
+    turn = np.degrees(np.arccos(np.clip((n[a] * n[b]).sum(1), -1, 1)))
+    k = np.flatnonzero(turn > 3)
+    out = np.zeros(len(e))
+    if not len(k):
+        return out
+    m, w = X[e[k]].mean(1), unit(X[e[k, 1]] - X[e[k, 0]])
+    g = e[line[e].all(1)]
+    beside = np.zeros(len(k), bool)
+    if len(g):
+        d, i = cKDTree(X[g].mean(1)).query(m)
+        beside = (d < 25) & (np.abs((w * unit(X[g[i, 1]] - X[g[i, 0]])).sum(1)) > 0.9)
+    sharp = (turn[k] > least) & ~line[e[k]].all(1)
+    out[k[sharp & ~beside]] = turn[k[sharp & ~beside]]
+    j, c = np.flatnonzero(sharp & beside), np.flatnonzero(beside)
+    if len(j):
+        d, i = cKDTree(m[c]).query(m[j], np.arange(1, min(80, len(c)) + 1), distance_upper_bound=45.0)
+        usual = np.nanpercentile(np.where(np.isfinite(d), np.append(turn[k[c]], np.nan)[i], np.nan), 85, axis=1)  # a row that turns as much all along is the crease itself
+        odd = (turn[k[j]] > 140) | (turn[k[j]] > np.maximum(least, 1.5 * usual))
+        out[k[j[odd]]] = turn[k[j[odd]]]
+    return out
+
+
+def on_to(P, X, q, most=14):
+    """The nearest place on a sheet of squares for each point -> places, how far"""
+    t = np.vstack([q[:, [0, 1, 2]], q[:, [0, 2, 3]]])
+    a, b, c = (X[t[:, i]] for i in range(3))
+    k = min(most, len(t))
+    i = cKDTree((a + b + c) / 3).query(P, k)[1].reshape(len(P), k)
+    p, A, B, C = P[:, None], a[i], b[i], c[i]
+    n = unit(np.cross(B - A, C - A))
+    r = p - ((p - A) * n).sum(2, keepdims=True) * n
+    within = lambda U, V: (np.cross(V - U, r - U) * n).sum(2) >= 0
+
+    def side(U, V):
+        d = V - U
+        return U + np.clip(((p - U) * d).sum(2) / np.maximum((d * d).sum(2), 1e-12), 0, 1)[..., None] * d
+
+    inside = within(A, B) & within(B, C) & within(C, A)
+    K = np.stack([side(A, B), side(B, C), side(C, A), np.where(inside[..., None], r, 1e9)], 2).reshape(len(P), -1, 3)
+    d = np.linalg.norm(K - p, axis=2)
+    j = d.argmin(1)
+    return K[np.arange(len(P)), j], d[np.arange(len(P)), j]
+
+
+def heal(X, q, hard, line, apart=15.0, reach=75.0):
+    """Lays the sheet anew around every nick, place by place. -> X, degrees of the nicks that are left per edge, the edges, how many edges before and after"""
+    X, S, was = X.copy(), seams(q), X
+    now = nicks(X, q, line, S)
+    told = [int((now > 0).sum())]
+    for _ in range(3):
+        k = np.flatnonzero(now > 0)
+        if not len(k):
+            break
+        m = X[S[0][k]].mean(1)
+        e = cKDTree(m).query_pairs(apart, output_type="ndarray")
+        of = connected_components(coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), (len(k), len(k))), False)[1]
+        c, moved = X[q].mean(1), 0
+        for place in range(of.max() + 1):
+            at = m[of == place]
+            f = np.flatnonzero((np.abs(c - at.mean(0)) < reach + np.ptp(at, axis=0) / 2 + 1).all(1))
+            f = f[cKDTree(at).query(c[f])[0] < reach]
+            if len(f) < 12:
+                continue
+            ids, small = np.unique(q[f], return_inverse=True)
+            small = small.reshape(-1, 4)
+            e_, count = np.unique(np.sort(np.vstack([small[:, [i, (i + 1) % 4]] for i in range(4)]), 1), axis=0, return_counts=True)
+            edge = np.zeros(len(ids), bool)
+            edge[e_[count == 1]] = True
+            new = _heal(X[ids], small, hard[ids] | edge, line[ids], was[ids], at, apart, line[ids] & ~edge)
+            if new is not None:
+                X[ids], moved = new, moved + 1
+        now = nicks(X, q, line, S)
+        told.append(int((now > 0).sum()))
+        if not moved:
+            break
+    return X, now, S, told
+
+
+def _heal(X, q, hard, line, was, at, apart, free_line, most=2.5):
+    """One place: a few rows on one side of the crease, smooth into what lies around, without passing over a line. Where that does not do, the points of the crease itself are crowded:
+    then they are spread along it, and both sides are laid anew. The best of all tries is taken if it is much better than before and lies within most mm of where the metal was, else None"""
+    n, S = len(X), seams(q)
+    e, A = graph(q, n)
+    A = A.tocsr()
+    deg = np.maximum(np.asarray(A.sum(1)).ravel(), 1)
+    L = (diags(1 / deg) @ A - identity(n)).tocsr()
+    g = e[line[e].all(1)]
+    B = coo_matrix((np.ones(2 * len(g)), (np.r_[g[:, 0], g[:, 1]], np.r_[g[:, 1], g[:, 0]])), (n, n)).tocsr()  # the creases alone
+    glide = free_line & (np.asarray(B.sum(1)).ravel() == 2)  # corners and ends stay
+    now = nicks(X, q, line, S)
+    here = (now > 0) & (cKDTree(at).query(X[S[0]].mean(1))[0] < apart)
+    before, best = now.sum(), (0.7 * now.sum(), None)  # all of them count, also those that a try makes farther on
+    if not here.any():
+        return None
+    beside = line.copy()  # the narrow rows along a crease carry its roll. They are touched right at the nick only, or a clean edge gets ragged
+    for _ in range(2):
+        beside |= (A @ beside.astype(float)) > 0
+    beside &= cKDTree(at).query(X)[0] > 6.0
+    for slide in (0, 1):
+        for wide in (1, 2, 3, 4, 6, 8):
+            zone = np.zeros(n, bool)
+            zone[q[S[1][here]]] = zone[q[S[2][here]]] = True
+            wall = (hard & ~line) | (line & ~glide) if slide else hard
+            for _ in range(wide):
+                zone |= ((A @ (zone & ~wall).astype(float)) > 0) & ~beside
+            zone &= ~beside
+            free, V0 = np.flatnonzero(zone & ~hard), X.copy()
+            slid = np.flatnonzero(zone & glide) if slide else np.zeros(0, int)
+            if not len(free) or (slide and not len(slid)):
+                continue
+            if len(slid):
+                C, rest = B[slid], np.setdiff1d(np.arange(n), slid)
+                goal = splu((2.0 * identity(len(slid)) - C[:, slid] + 1e-9 * identity(len(slid))).tocsc()).solve(C[:, rest] @ X[rest])
+                a, b = was[g[:, 0]], was[g[:, 1]]
+                i = cKDTree((a + b) / 2).query(goal, np.arange(1, min(16, len(g)) + 1))[1]
+                d = b[i] - a[i]
+                K = a[i] + np.clip(((goal[:, None] - a[i]) * d).sum(2) / np.maximum((d * d).sum(2), 1e-12), 0, 1)[..., None] * d
+                V0[slid] = K[np.arange(len(slid)), np.linalg.norm(K - goal[:, None], axis=2).argmin(1)]
+            rows, kept = np.zeros(n, bool), np.ones(n, bool)
+            rows[free], kept[free] = True, False
+            rows |= ((A @ rows.astype(float)) > 0) & ~hard
+            fixed = np.flatnonzero(kept)
+            M = L[np.flatnonzero(rows)]
+            Mf, eps = M[:, free], 1e-9 * identity(len(free))
+            Y, Z = V0.copy(), V0.copy()
+            Y[free] = splu((Mf.T @ Mf + eps).tocsc()).solve(-(Mf.T @ (M[:, fixed] @ V0[fixed])))
+            # The same place with its points spread as evenly as can be and laid on to that sheet: it does not overshoot where narrow rows begin
+            G = A[free]
+            Z[free] = splu((diags(deg[free]) - G[:, free] + eps).tocsc()).solve(G[:, fixed] @ V0[fixed])
+            Z[free] = on_to(Z[free], Y, q[rows[q].any(1)])[0]
+            moves = np.r_[free, slid]
+            for W in (Y, Z, None):
+                if W is None:  # what still lies askew goes point by point to where its worst corner is best
+                    W = untangle(Z, q, kept, 25)[0]
+                then = nicks(W, q, line, S).sum()
+                if then < best[0] and on_to(W[moves], was, q)[1].max() < most:
+                    best = (then, W)
+            if best[0] < 0.35 * before:  # the smallest place that does: the crease keeps its roll all around it
+                return best[1]
+    return best[1]
+
+
+def nicked(X, q, now, S, names=None, apart=12.0):
+    """The places of nicks that are left, the widest first: how far each reaches, how sharply it turns and how far the metal stands out there"""
+    k = np.flatnonzero((now > 0) & (X[S[0], 1].mean(1) > 0))
+    if not len(k):
+        return []
+    m = X[S[0][k]]
+    p = X[q]
+    area = np.linalg.norm(np.cross(p[:, 2] - p[:, 0], p[:, 3] - p[:, 1]), axis=1) / 2
+    wide = np.minimum(area[S[1][k]], area[S[2][k]]) / np.maximum(np.linalg.norm(m[:, 1] - m[:, 0], axis=1), 1e-6)
+    lift = wide * np.sin(np.radians(np.minimum(now[k], 90)))  # how far the smaller square stands out
+    e = cKDTree(m.mean(1)).query_pairs(apart, output_type="ndarray")
+    of = connected_components(coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), (len(k), len(k))), False)[1]
+    rows = []
+    for c in range(of.max() + 1):
+        i = np.flatnonzero(of == c)
+        p = m[i].reshape(-1, 3)
+        rows.append(dict(panel=str(names[S[1][k[i[0]]]]).split("~")[0] if names is not None else None, mm=round(float(np.linalg.norm(np.ptp(p, axis=0))), 1), deg=round(float(now[k[i]].max())), out_mm=round(float(lift[i].max()), 2), at_mm=np.round(p.mean(0)).astype(int).tolist()))
+    return sorted(rows, key=lambda r: -r["mm"])

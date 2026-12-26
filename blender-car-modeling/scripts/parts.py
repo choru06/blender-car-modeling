@@ -827,7 +827,7 @@ def run(src, dst, background):
     spec = read(src)
     check(set(spec) <= {"body", "parts", "materials", "drop", "cover", "cameras", "draft"}, "parts.json holds body, parts, and if needed materials, drop, cover, cameras, draft")
     folder = (src.parent / spec["body"]).resolve(strict=True)
-    wobbly = [f"{i['where']} {i.get('deg')} deg" for i in read(folder / "report.json").get("issues", []) if i["code"] in ("SHEET_WAVY", "SHEET_BLOTCHED") and i["severity"] == "FAIL"] if (folder / "report.json").exists() else []
+    wobbly = [f"{i['where']} {i.get('deg')} deg" for i in read(folder / "report.json").get("issues", []) if i["code"] in ("SHEET_WAVY", "SHEET_BLOTCHED", "SHEET_NICKED") and i["severity"] == "FAIL"] if (folder / "report.json").exists() else []
     check(not wobbly or spec.get("draft"), "This body has wobbly faces: " + ", ".join(wobbly[:6]) + ". Cure them first (references/finish.md). To look at parts on it meanwhile say draft: true. A draft is never handed over")
     cams = read((src.parent / spec["cameras"]).resolve(strict=True)) if spec.get("cameras") else {}
     car, made, names = Car(folder, cams.get("cameras", cams)), [], set()

@@ -32,7 +32,7 @@
 | joints | 범퍼, 그릴, 램프처럼 각진 곳을 꼭짓점부터 푼다. 눈높이 사진에서 수평선만으로는 깊이를 알 수 없지만 꼭짓점은 사진 두 장이면 정해진다. 한 장으로 눌린 면은 한 면으로 묶는다. [선 따기](blender-car-modeling/references/strokes.md) |
 | critique의 세기 검사 | 캐릭터라인을 가로지르는 명암 변화를 사진과 모델에서 비교해, 어느 선이 몇 도 덜 꺾였는지 구간별로 알려 준다. live의 turn_deg와 step_mm으로 그만큼 각을 세운다 |
 | strength | 캐릭터라인의 강약을 사진에서 읽는다. 선을 11cm씩 나눠 구간마다 몇 도 꺾여야 하는지 구하고, 그 값이 들어간 새 설정을 써 준다. [마감](blender-car-modeling/references/finish.md) |
-| live의 마감 | 면을 다려 우글거림을 없애고, 파팅라인 양쪽 가장자리를 한 선에서 같은 거리로 놓는다. 깊이가 틀린 선은 면이 밀어낸 만큼 보고한다. 우글거리는 면이 남으면 FAIL이며 asset이 받지 않는다. [마감](blender-car-modeling/references/finish.md) |
+| live의 마감 | 면을 다려 우글거림을 없애고, 파팅라인 양쪽 가장자리를 한 선에서 같은 거리로 놓는다. 깊이가 틀린 선은 면이 밀어낸 만큼 보고한다. 캐릭터라인 옆이나 귀퉁이에서 격자가 접혀 쥐파먹은 듯 보이는 곳은 그 자리만 다시 깔고, 남으면 위치를 알려 준다. 우글거리는 면이 남으면 FAIL이며 asset이 받지 않는다. [마감](blender-car-modeling/references/finish.md) |
 | flow | 섭디비전 전 격자를 파트가 분리되고 파팅라인이 실제 폭으로 벌어진 상태로 보여 준다. 찌그러진 사각형, 폴, 맞은편에 짝이 없는 점을 표시한다. [격자 규칙](blender-car-modeling/references/topology.md) |
 | peek | 단면과 격자 흐름을 2초 만에 그려 왜 지저분하거나 밋밋한지 보여 준다. [반복 작업](blender-car-modeling/references/loop.md) |
 | live의 surface | 차체를 크고 차분한 면 몇 장으로 만든다. 면과 선을 함께 풀되 사진에 보이는 선 위치는 지키고 깊이만 움직인다. [면 만들기](blender-car-modeling/references/sheets.md) |

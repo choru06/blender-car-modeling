@@ -24,6 +24,7 @@ ROUND = 3.0  # mm, radius of a panel corner seen from outside
 WAVY = 4.0  # degrees the light may leave its steady bend. What the eye calls wobbly begins here
 RING = 0.5  # degrees. A closed ring in the reflection that is deeper than this is seen as a blotch
 BLOTCH = 1.5  # and deeper than this no body goes out
+NICK = 12.0  # mm. No body goes out with a place wider than this where the net folds over itself or kinks
 WAY = np.pi / 2 * np.arange(1, 5) / 4  # the roll of a lip in four steps
 MIRROR = np.array([1.0, -1.0, 1.0])
 ease = lambda x: np.clip(x, 0, 1) ** 2 * (3 - 2 * np.clip(x, 0, 1))
@@ -1017,6 +1018,13 @@ def skin(plan, lines, look, level=3, calm=True, flush=(), pockets=None):
         marks = np.zeros(g.max() + 1, bool)
         marks[rail(g, small_q, set(rolled))] = True
         X, told["knots_open"] = iron.untangle(X + D, F, rims_ | marks[come] | middle | (X[:, 1] < 0))
+        before = X
+        X, sharp_, S_, told["nicks_healed"] = iron.heal(X, F, rims_ | marks[come] | middle | (X[:, 1] < 0), marks[come])
+        left = iron.nicked(X, F, sharp_, S_, np.repeat(own, (g.shape[1] - 1) ** 2))
+        told["nicked"] = [*told.get("nicked", []), *(r for r in left if r not in told.get("nicked", []))]  # the other half, where it opens elsewhere
+        new = np.zeros(len(X), bool)
+        new[F[(np.linalg.norm(X - before, axis=1) > 1e-6)[F].any(1)]] = True
+        N[new] = lean(X, F)[new]
         N = np.where((lean(X, F) * N).sum(1)[:, None] < 0.5, lean(X, F), N)
         k = g.shape[1] - 1
         of = np.repeat(np.arange(len(small_q)), k * k)

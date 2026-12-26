@@ -1732,6 +1732,7 @@ def behind(m, edges, way, deep, reach=45.0):
 
 WAVY = finish.WAVY
 BLOTCH = finish.BLOTCH
+NICK = finish.NICK
 
 
 def edge_book(m, carve=(), pairs=(), folds=None):
@@ -1903,6 +1904,8 @@ def run(src, dst, background, spec=None):
         for w in told["wavy"][:12]:
             if w["points"] > 6 and w["deg"] > WAVY:
                 flag(issues, "SHEET_WAVY", w["panel"], f"The light leaves its steady bend by {w['deg']} degrees within 30 mm here. That is a wobbly face, and no wobbly face goes out. The lines around it do not agree in depth, or a panel of the plan is too pointed: see needles and faces_say.", at_mm=w["at_mm"], deg=w["deg"])
+        for w in told.get("nicked", ())[:12]:
+            flag(issues, "SHEET_NICKED", w["panel"], f"The net folds or turns by {w['deg']} degrees at one spot of {w['mm']} mm and stands out by {w['out_mm']} mm beside a crease or in a corner, and light catches on it like on a nibbled edge. The tool laid the place anew and could not cure it: the panel is too narrow there, or two lines come closer together than the metal between them can follow. Move one of them, end one earlier, or cut the corner square across.", "FAIL" if w["mm"] > NICK and w["out_mm"] > 1 and w["deg"] > 35 else "REVIEW", at_mm=w["at_mm"], deg=w["deg"], mm=w["mm"], out_mm=w["out_mm"])
         for w in told.get("ringed", ())[:12]:
             if w["points"] > 6:
                 flag(issues, "SHEET_BLOTCHED", w["panel"], f"The face turns to and back by {w['deg']} degrees here amid the sheet, so every light closes to a ring on it: a blotch, a dent or a lump. A real shape of that kind has a line of its own or shows in a photo. The lines around it stand too deep or too high, or one is too strong for the sheet beside it: see strength and lines_against_sheets.", "FAIL" if w["deg"] > BLOTCH else "REVIEW", at_mm=w["at_mm"], deg=w["deg"])
@@ -1975,7 +1978,7 @@ def run(src, dst, background, spec=None):
     data = dict(status=result(issues), scope="Body bound to its lines. Change it with edits and run again, never by moving polygons.", issues=issues, edits=changes, sheets=m.get("forms"), lines_against_sheets=dict(sorted((m.get("strain") or {}).items(), key=lambda x: -x[1]["across_mm"])), ready_for_panel_trial=False,
                 how_made=dict(laid_out="panel plan and folds", computed="points on lines, rows between them, calm sheet between the lines, subdivision", hand_moved_polygons=0), rules=state["told"], character_lines=m["edges_made"], paint=m.get("paint"), parts=m["parts"],
                 line_depth_mm=dict(sorted(m.get("depth_open", {}).items(), key=lambda x: -x[1])),
-                structure=dict(roles=roles, joints={f"{a} | {b}": j for (a, b), j in joints.items()}, touch=touch) if roles else None, gap_widths=widths, net=m.get("net"), finish=final and {k: v for k, v in final["told"].items() if k in ("trimmed_mm", "waves_deg", "calmed", "rings", "wavy", "ringed", "ironed_mm", "folds", "knots", "knots_open")}, metal=metal, faces_say=told_by_faces, still_only_drawn=sorted(details), closed_details=closed, missing=missing,
+                structure=dict(roles=roles, joints={f"{a} | {b}": j for (a, b), j in joints.items()}, touch=touch) if roles else None, gap_widths=widths, net=m.get("net"), finish=final and {k: v for k, v in final["told"].items() if k in ("trimmed_mm", "waves_deg", "calmed", "rings", "wavy", "ringed", "nicked", "nicks_healed", "ironed_mm", "folds", "knots", "knots_open")}, metal=metal, faces_say=told_by_faces, still_only_drawn=sorted(details), closed_details=closed, missing=missing,
                 brief=dict(finished=not missing, missing=missing, lines=sum(not n.startswith(("F_", "C_")) for n in shown), details=len(details), loose_ends=len(open_ends), snapped_details=snapped, quads_per_half=half, parts=len(m["parts"]), welded_ends=welded, skin_to_line_mm=skin["median_mm"], worst_line_mm=skin["max_mm"], waves_deg=metal and metal["waves_deg"], waves_most=[f"{r['panel']} {r['hot_deg']} deg" for r in metal["worst"][:4]] if metal else [], look_at="views.jpg", metal="stripes.jpg", body="Live.blend",
                            next="Write edits for what is wrong and run live again"))  # fmt: skip
     write(dst / "report.json", data)

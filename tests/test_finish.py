@@ -161,6 +161,42 @@ class Iron(unittest.TestCase):
         bump[:, 2] += 4.0 * np.exp(-((near / 14) ** 2))
         self.assertGreater(iron.waves(bump, q, cut)[~cut & (near < 30)].max(), 4.0)  # a real dent right beside it is still seen
 
+    def creased(self, turn=30):
+        """A sheet with a rolled crease along x: two narrow rows on each side of it, as roll makes them"""
+        y = np.array([-60.0, -50, -40, -30, -20, -10, -2, -1, 0, 1, 2, 10, 20, 30, 40, 50, 60])
+        x = np.arange(41) * 6.0
+        nx, ny = len(x), len(y)
+        half = np.tan(np.radians(turn / 2))
+        z = -half * np.where(np.abs(y) > 2, np.abs(y), 1 + y**2 / 4)
+        X = np.stack([np.repeat(x, ny), np.tile(y, nx), np.tile(z, nx)], 1)
+        q = np.array([[a * ny + b, (a + 1) * ny + b, (a + 1) * ny + b + 1, a * ny + b + 1] for a in range(nx - 1) for b in range(ny - 1)])
+        line = np.zeros(len(X), bool)
+        line[np.arange(nx) * ny + 8] = True
+        return X, q, line, ny
+
+    def test_a_crease_is_no_nick(self):
+        for turn in (20, 60, 100):
+            X, q, line, _ = self.creased(turn)
+            self.assertEqual((iron.nicks(X, q, line, iron.seams(q)) > 0).sum(), 0, turn)
+
+    def test_a_nick_beside_a_crease_is_found_and_healed(self):
+        """Three points of the narrow row were pushed over the row behind them"""
+        X, q, line, ny = self.creased()
+        bad = X.copy()
+        for a in (19, 20, 21):
+            bad[a * ny + 10] += [0, 14, -3.5]
+        S = iron.seams(q)
+        now = iron.nicks(bad, q, line, S)
+        found = iron.nicked(bad, q, now, S)
+        self.assertEqual(len(found), 1)
+        self.assertLess(np.linalg.norm(np.array(found[0]["at_mm"])[:2] - [120, 8]), 12)
+        rim = (X[:, 0] < 1) | (X[:, 0] > 239) | (np.abs(X[:, 1]) > 59)
+        Y, left, _, told = iron.heal(bad, q, rim | line, line)
+        self.assertLess(left.sum(), 0.2 * now.sum(), told)
+        np.testing.assert_allclose(Y[line | rim], bad[line | rim])  # the crease itself and the rim stay
+        far = np.abs(X[:, 0] - 120) > 75
+        np.testing.assert_allclose(Y[far], bad[far])
+
     def test_ball_and_cylinder_have_no_waves(self):
         for z in (lambda x, y: np.sqrt(900.0**2 - (x - 160) ** 2) - 900, lambda x, y: np.sqrt(900.0**2 - (x - 160) ** 2 - (y - 160) ** 2) - 900):
             X, q, cut = self.net(z)
