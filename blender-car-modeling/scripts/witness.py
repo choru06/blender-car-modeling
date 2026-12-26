@@ -17,6 +17,7 @@ from tracer import shoot
 STEP, ALONG, HALF = 0.5, 4.0, 42.0  # mm: across, along, how far to each side
 REACH = 16.0  # mm a drawn line may lie beside the real one and still be found
 DARK = 0.10  # light that comes out of a joint, as a part of what the metal beside it gives
+TIGHT = 8.0  # mm radius up to which light says where an edge lies
 EVEN = 60.0  # mm of line judged together
 LOW = 0.33  # of the height: below it wheels and the road end the car, not the sheet
 
@@ -64,6 +65,18 @@ def light(photo):
     g = photo[..., :3].astype(np.float32) / 255
     g = np.where(g <= 0.04045, g / 12.92, ((g + 0.055) / 1.055) ** 2.4)
     return (g @ np.array([0.0722, 0.7152, 0.2126], np.float32)).astype(np.float32)
+
+
+def twin(file):
+    """The picture of the model, and what in it tells where the model ends. A picture without a background knows that exactly, with its rails and mirrors. Against a painted
+    background a dark pillar before a dark wall would have no end"""
+    m = cv.imread(str(file), cv.IMREAD_UNCHANGED)
+    check(m is not None, f"No picture of the model: {file}")
+    if m.ndim == 3 and m.shape[2] == 4 and m[..., 3].min() < 128:
+        a = m[..., 3:].astype(np.float32) / 255
+        return (m[..., :3] * a + 58 * (1 - a)).astype(np.uint8), dict(mask=a[..., 0].copy())
+    m = m[..., :3] if m.ndim == 3 else cv.cvtColor(m, cv.COLOR_GRAY2BGR)
+    return m, light(m)
 
 
 class Look:
@@ -119,7 +132,7 @@ def track(R, u, stay=11.0):
     return way
 
 
-def weigh(u, F, mm, dark=DARK):
+def weigh(u, F, mm, dark=DARK, width=np.arange(0, 15.01, 0.25), place=np.arange(-2, 2.01, 1.0)):
     """How much light is missing in each profile, in mm of black. Two lit sheets, each with its own tone that may change towards the line, a dark slot between them,
     and all of it as unsharp as the photo. Every width and place is tried, the tones follow by themselves"""
     near = np.abs(u) <= max(11.0, 4.2 * mm)
@@ -127,7 +140,6 @@ def weigh(u, F, mm, dark=DARK):
     s, far = 0.8 * mm + 0.15, 0.55 * u.max()
     a, b = (np.maximum(np.median(F[:, k], 1), 0) for k in (u < -far, u > far))
     low, top = dark * np.minimum(a, b), np.maximum(np.maximum(a, b), 1e-4)
-    width, place = np.arange(0, 15.01, 0.25), np.arange(-2, 2.01, 1.0)
     best, out = np.full(len(F), np.inf), np.zeros((len(F), 4))
     for x in place:
         for w in width:
@@ -153,6 +165,34 @@ def ridge(I, u, a):
     r = (low - I) / (0.5 * (L + Rr) + 0.02)
     r[:, : j + 1] = r[:, -j - 1 :] = -1
     return r
+
+
+def step(J, a):
+    """How far the light jumps across, as a part of itself"""
+    j = max(1, int(round(a / 2 / STEP)))
+    L, R = np.roll(J, j, 1), np.roll(J, -j, 1)
+    r = (R - L) / (R + L + 0.04)
+    r[:, : j + 1] = r[:, -j - 1 :] = 0
+    return r
+
+
+def jump(J, u, m):
+    """Where the light jumps for good, brighter or darker: the edge of a ledge or a bevel, the border of two materials. -> mm beside the line, how clear it is"""
+    window, best = np.abs(u) <= REACH, (0.0, 0.0)
+    for sign in (1, -1):
+        R = sign * step(J, max(4.0, 1.6 * m))[:, window]
+        way = track(R, u[window])
+        much = float(np.median(R[np.arange(len(R)), way]))
+        if much > best[1]:
+            best = float(np.mean(np.abs(u[window][way]))), much
+    return best
+
+
+def pressed(folder):
+    """Lines the body turns on a tight radius. There the light jumps at the edge itself, whatever it mirrors"""
+    f = folder / "report.json"
+    rows = read(f).get("character_lines", []) if f.is_file() else []
+    return {r["line"] for r in rows if 0 < float(r.get("asked_radius_mm") or 0) <= TIGHT and float(r.get("turn_deg") or 0) >= 8}
 
 
 def ask(eye, P, sides, dark=DARK):
@@ -187,9 +227,10 @@ def ask(eye, P, sides, dark=DARK):
     if not got:
         return None
     w, other = np.array([p["mm"] for p in got]), np.array([p["mm"] for p in seen["bright"]])
+    edge, clear = jump(J, u, m)
     tone = float(np.median([np.mean(p["sides"]) for p in got]))
     return dict(photo=eye.name, mm_per_px=round(m, 2), length=round(float(ok.sum() * ALONG)), gap=round(float(np.median(w)), 2), spread=round(float(np.percentile(w, 75) - np.percentile(w, 25)) / 2, 2), found=round(float((w > 0.45).mean()), 2),
-                noise=round(float(np.median(other)), 2), off=round(float(np.median([p["at_line"] + p["at"] for p in got])), 1), beside=round(float(np.mean([abs(p["at_line"] + p["at"]) for p in got])), 1), step=round(float(np.median([p["step"] for p in got])), 2), tone=round(tone, 3), pieces=[[p["first"], round(p["mm"], 2)] for p in got])  # fmt: skip
+                noise=round(float(np.median(other)), 2), off=round(float(np.median([p["at_line"] + p["at"] for p in got])), 1), beside=round(float(np.mean([abs(p["at_line"] + p["at"]) for p in got])), 1), step=round(float(np.median([p["step"] for p in got])), 2), tone=round(tone, 3), jump=round(clear, 2), jump_mm=round(edge, 1), pieces=[[p["first"], round(p["mm"], 2)] for p in got])  # fmt: skip
 
 
 def verdict(rows):
@@ -292,18 +333,18 @@ def run(src, dst):
     model = pictures(base, photos, cams, spec["model"]) if spec.get("model") else {}
     X, q, owner, C, N = metal(folder)
     tree = cKDTree(C)
-    eyes, twins, files = [], {}, {}
+    eyes, twins, ends, files = [], {}, {}, {}
     for v, f in photos.items():
         im = cv.imread(str(f))
         check(im is not None and im.shape[1] == cams[v]["width"], f"{v}: the photo is not the one its camera was solved for")
         eyes.append(Look(v, cams[v], im, X, q, owner))
         files[v] = [im]
         if v in model and model[v].exists():
-            m = cv.imread(str(model[v]))
+            m, ends[v] = twin(model[v])
             check(m.shape[:2] == im.shape[:2], f"{v}: the picture of the model must be as large as the photo")
             twins[v] = light(m)
             files[v].append(m)
-    plan = {r["line"]: r["mm"] for r in read(folder / "gaps.json")}
+    plan, sharp = {r["line"]: r["mm"] for r in read(folder / "gaps.json")}, pressed(folder)
     want = spec.get("lines") or ["*"]
     out, issues, frames = [], [], {}
     for name, P in lines_of(folder).items():
@@ -332,6 +373,8 @@ def run(src, dst):
         row = dict(line=name, planned_mm=plan.get(name), length_mm=round(ALONG * (len(P) - 1)), at_mm=P[len(P) // 2].round().astype(int).tolist(), **verdict(rows))
         good = [r for r in rows if r["found"] >= 0.6 and r["mm_per_px"] < 7]
         row["off_mm"] = round(middle([r["beside"] for r in good], [r["length"] / r["mm_per_px"] ** 2 for r in good]), 1) if good else None
+        clear = [r for r in rows if r["jump"] > 0.12 and r["tone"] > 0.012 and r["mm_per_px"] < 7]
+        row["edge_mm"] = round(middle([r["jump_mm"] for r in clear], [r["length"] / r["mm_per_px"] ** 2 for r in clear]), 1) if name in sharp and len(clear) > 2 else None
         if row["says"] == "joint":
             edge = middle(*zip(*same)) if same and plan.get(name) else EDGE  # what this eye makes of a gap that is known
             edge = edge if abs(edge) < 5 else EDGE
@@ -356,7 +399,7 @@ def run(src, dst):
         sheet += [head] + [x for f in files[e.name] for x in (unrolled(e, f, Q, sides), np.full((3, 1150, 3), 255, np.uint8))]
     if sheet:
         cv.imwrite(str(dst / "strips.jpg"), np.vstack(sheet), [cv.IMWRITE_JPEG_QUALITY, 90])
-    rows = brink.run(eyes, twins, X[:, 2].min() + LOW * np.ptp(X[:, 2]))
+    rows = brink.run(eyes, ends, X[:, 2].min() + LOW * np.ptp(X[:, 2]))
     brink.told(rows, issues)
     im = brink.picture(eyes, {v: f[0] for v, f in files.items()}, rows)
     if im is not None:
@@ -380,5 +423,7 @@ def told(r, issues):
         flag(issues, "JOINT_CHANGES", n, f"One line, two joints: {a} mm wide up to {s:.0f} mm from its start, {b} mm after that. Other parts meet there. Divide the line where the part ends and give each piece its own joint.", "REVIEW", at_along_mm=s, **at)
     elif p and r["says"] == "joint" and r["photos"] >= 2 and abs(r["gap_mm"] - p) > max(1.2, 0.3 * p):
         flag(issues, "GAP_NOT_LIKE_PHOTO", n, f"Drawn {p} mm wide, the photos say {r['gap_mm']} mm. Write the width into gaps, or the photo into your doubts if a lamp or a black edge lies beside it.", "REVIEW", mm=r["gap_mm"], **at)
+    if r.get("edge_mm") is not None and r["edge_mm"] > 4 and not p:
+        flag(issues, "EDGE_BESIDE_ITSELF", n, f"The metal turns sharply here and the light jumps {r['edge_mm']} mm beside the line. A ledge or a bevel drawn beside its place comes out as mush. pull moves it, across and in depth. Where the photo shows more than 15 mm, draw it anew in three photos with stroke.", "REVIEW", mm=r["edge_mm"], **at)
     if r["off_mm"] is not None and r["off_mm"] > 3 and r["says"] == "joint" and r["photos"] >= 2:
         flag(issues, "LINE_BESIDE_ITSELF", n, f"The line lies {r['off_mm']} mm beside the joint in the photos. Run pull on this report: it moves all lines and cameras at once.", "REVIEW", mm=r["off_mm"], **at)

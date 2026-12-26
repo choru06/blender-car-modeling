@@ -11,6 +11,7 @@ from tracer import shoot
 
 ALONG, HALF, REACH = 5.0, 34.0, 18.0  # mm: along the outline, how far to each side it is looked at, how far beside the model it may lie
 OFF, LONG = 4.0, 80.0  # mm: what counts, and over which length
+PART = 4.0  # mm the model may end beside its own sheet. More is another part, a rail or a mirror
 
 
 def rims(eye, low):
@@ -20,7 +21,7 @@ def rims(eye, low):
     ids = e.body.seen(e.c, e.size, k)
     h, w = ids.shape
     mask = cv.morphologyEx((ids >= 0).astype(np.uint8), cv.MORPH_CLOSE, np.ones((5, 5), np.uint8))
-    out = []
+    out, soft = [], mask.astype(np.float32)
     for loop in cv.findContours(mask, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_NONE)[0]:
         p = loop[:, 0].astype(np.float32)
         if len(p) < 300:
@@ -33,6 +34,7 @@ def rims(eye, low):
         if inside(1).mean() > inside(-1).mean():
             n = -n
         i = np.clip((p - 4 * n).round().astype(int), 0, [w - 1, h - 1])
+        p = p + n * np.nan_to_num(crossing(soft, p, n, np.arange(-3, 3.01, 0.25)))[:, None]  # a contour runs through the middle of the last pixels, the car ends at their far side
         f = ids[i[:, 1], i[:, 0]]
         at = e.mid[np.maximum(f, 0)]
         mm = np.linalg.norm(at - e.eye, axis=1) / e.cam["f_px"] / k
@@ -44,9 +46,48 @@ def rims(eye, low):
     return out
 
 
+def crossing(mask, p, n, u):
+    """Where a mask from 1 to 0 ends the car, along n from p: the place nearest to 0, nan where there is none"""
+    X = p[:, None] + n[:, None] * (u[None, :, None] if u.ndim == 1 else u[..., None])
+    u = np.broadcast_to(u, X.shape[:2])
+    I = cv.remap(mask, X[..., 0].astype(np.float32), X[..., 1].astype(np.float32), cv.INTER_LINEAR, borderMode=cv.BORDER_REPLICATE)
+    a, b = I[:, :-1], I[:, 1:]
+    out = (a >= 0.5) & (b < 0.5)
+    at = np.where(out, u[:, :-1] + (a - 0.5) / np.maximum(a - b, 1e-6) * (u[:, 1:] - u[:, :-1]), np.nan)
+    k = np.where(np.isfinite(at), np.abs(at), 1e9).argmin(1)
+    return at[np.arange(len(at)), k]
+
+
+def end_of_model(twin, r, far):
+    """Where the picture of the model ends it, in the same mm, and where that can be relied on. A mask knows it to a part of a pixel. In a picture with a background it is looked for like in the photo"""
+    if isinstance(twin, dict):
+        u = np.arange(-HALF, HALF + 0.25, 0.5)
+        own = crossing(twin["mask"], r["p"], r["n"], u[None] / r["mm"][:, None])
+        return own, np.isfinite(own) & (np.abs(own) < PART)
+    own, sure = edge(twin, r, far)
+    return own, (sure > 0.12) & (np.abs(own) < 2.5)
+
+
+def outermost(R, u):
+    """The car ends at the last edge that runs along with it, not at the strongest one: beside a bright pillar edge lies black rubber, and black against glass is the stronger contrast.
+    What lies behind the car has edges as well, but none that keeps its distance for long. -> for every place the edge that is meant, nan where there is none"""
+    n, m = R.shape
+    wide = cv.dilate(R.astype(np.float32), np.ones((1, 5), np.uint8))  # it may run a little askew
+    want = np.full(n, np.nan)
+    size = int(LONG / ALONG) * 2
+    for a in range(0, n, size // 2):
+        a = max(0, min(a, n - size))
+        P = np.percentile(wide[a : a + size], 25, axis=0)
+        P = cv.GaussianBlur(P.reshape(1, -1), (0, 0), 1.0)[0]
+        peak = np.flatnonzero((P[1:-1] >= P[:-2]) & (P[1:-1] >= P[2:]) & (P[1:-1] > max(0.07, 0.25 * P.max()))) + 1
+        if len(peak):
+            want[a : a + size] = np.fmax(want[a : a + size], u[peak[-1]])
+    return want
+
+
 def edge(lin, r, far):
     """Where the picture itself ends the car: mm outwards from the outline of the model, and how clear that is"""
-    from pull import step
+    from witness import step
 
     u = np.arange(-HALF, HALF + witness.STEP / 2, witness.STEP)
     X = r["p"][:, None] + r["n"][:, None] * (u[None, :, None] / r["mm"][:, None, None])
@@ -55,15 +96,18 @@ def edge(lin, r, far):
     turn = np.flatnonzero(np.diff(np.r_[False, r["ok"], False].astype(int)))
     near = np.abs(u) <= far
     for a, b in zip(turn[::2], turn[1::2]):
-        if (b - a) * ALONG < LONG:
+        if (b - a) * ALONG < 2 * LONG:
             continue
         m = float(np.median(r["mm"][a:b]))
         J = cv.GaussianBlur(I[a:b], (0, 0), sigmaX=1e-3 + 0.35 * m / witness.STEP, sigmaY=12 / ALONG)
-        R = np.abs(step(J, max(5.0, 2.0 * m)))
-        way = witness.track(R[:, near], u[near], far)
+        R = np.abs(step(J, max(3.0, 1.4 * m)))[:, near]
+        want = outermost(R, u[near])
+        beside = np.abs(u[near][None] - np.nan_to_num(want)[:, None]) > 4.0
+        top = R >= cv.dilate(R.astype(np.float32), np.ones((1, 5), np.uint8)) - 1e-6  # the flank of a stronger edge beside it is no edge
+        way = witness.track(np.where(beside, 0.0, np.where(cv.dilate(top.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0, R, 0.2 * R)), u[near], far)
         i = np.flatnonzero(near)[way]
-        off[a:b], much[a:b] = u[i], R[np.arange(b - a), i]
-        much[a:b][np.abs(u[i]) > far - 1] = 0
+        off[a:b], much[a:b] = u[i], R[np.arange(b - a), way]
+        much[a:b][(np.abs(u[i]) > far - 1) | ~np.isfinite(want)] = 0
     return off, much
 
 
@@ -74,8 +118,8 @@ def ask(eye, low, twin=None):
         off, much = edge(eye.lin, r, REACH)
         ok = much > 0.12
         if twin is not None:
-            own, sure = edge(twin, r, REACH)
-            ok &= (sure > 0.12) & (np.abs(own) < 2.5)
+            own, sure = end_of_model(twin, r, REACH)
+            ok &= sure
             off = off - np.where(np.isfinite(own), own, 0)
         k = np.flatnonzero(ok)
         if len(k) < LONG / ALONG:
@@ -101,7 +145,32 @@ def ask(eye, low, twin=None):
     return dict(photo=eye.name, seen_mm=round(long), off_mm=round(float(np.median(np.abs(every))), 1) if len(every) else None, places=sorted(out, key=lambda x: -abs(x["mm"]) * x["length_mm"]))
 
 
-def readings(eyes, twins, low, lines, panels):
+def instead(e, at, way, off, panel, panes, skin):
+    """A pane never stands out beyond its frame. Where a photo shows the car further out than the glass, it is the pillar beside it that is still too flat: what the photo says goes to the pillar, at the place nearest to the line of sight"""
+    names, count = np.unique(panel, return_counts=True)
+    p = str(names[count.argmax()])
+    near = panes.get(p)
+    if not near or np.median(off) < 2.0:
+        return None
+    mid, up, owner = skin
+    f = np.flatnonzero(np.isin(owner, sorted(near)) & (mid[:, 1] * np.sign(at[:, 1].mean()) > 0) & (np.linalg.norm(mid - at.mean(0), axis=1) < 400))
+    if len(f) < 4:
+        return None
+    X = at + way * off[:, None]
+    ray = X - e.e.eye
+    ray /= np.linalg.norm(ray, axis=1)[:, None]
+    d = X[:, None] - mid[f][None]
+    d -= np.einsum("nfk,nk->nf", d, ray)[..., None] * ray[:, None]  # from each face straight to the line of sight
+    i = np.linalg.norm(d, axis=2).argmin(1)
+    h, n = d[np.arange(len(X)), i], up[f[i]]
+    mm = np.linalg.norm(h, axis=1)
+    if np.median(mm) > 45:
+        return None
+    sign = np.where(np.einsum("ij,ij->i", h, n) < 0, -1.0, 1.0)
+    return mid[f[i]], h / (mm[:, None] + 1e-9) * sign[:, None], mm * sign, owner[f[i]], n
+
+
+def readings(eyes, twins, low, lines, panels, panes=None, skin=None, read=()):
     """Every clear place of every outline, and which lines carry the sheet there: the borders of the panel, near ones more than far ones. What the photo says about the sheet is so said to its lines"""
     from pull import carried
 
@@ -112,8 +181,8 @@ def readings(eyes, twins, low, lines, panels):
             off, much = edge(e.lin, r, REACH)
             ok = much > 0.12
             if e.name in twins:
-                own, sure = edge(twins[e.name], r, REACH)
-                ok &= (sure > 0.12) & (np.abs(own) < 2.5)
+                own, sure = end_of_model(twins[e.name], r, REACH)
+                ok &= sure
                 off = off - np.where(np.isfinite(own), own, 0)
             ok &= np.isfinite(off)
             turn = np.flatnonzero(np.diff(np.r_[False, ok, False].astype(int)))
@@ -128,6 +197,10 @@ def readings(eyes, twins, low, lines, panels):
                     ray = r["at"][k] - e.e.eye
                     ray /= np.linalg.norm(ray, axis=1)[:, None]
                     way -= np.einsum("ij,ij->i", way, ray)[:, None] * ray
+                    at, gap, who, up = r["at"][k], off[k], r["panel"][k], r["up"][k]
+                    other = instead(e, at, way, gap, who, panes, skin) if panes else None
+                    if other:
+                        at, way, gap, who, up = other
                     p, cam = shoot(e.e.c, e.e.size, r["at"][k]), []
                     for i in range(7):
                         d = 1e-4 if i < 3 else 1e-3
@@ -135,8 +208,35 @@ def readings(eyes, twins, low, lines, panels):
                         c7[i] += d
                         cam.append(np.einsum("ij,ij->i", (shoot(c7, e.e.size, r["at"][k]) - p) / d, r["n"][k]) * r["mm"][k])
                     trust = np.clip((np.median(much[k]) - 0.08) / 0.25, 0, 1) / np.hypot(2.0, 0.5 * r["mm"][k])
-                    out.append(dict(photo=j, at=r["at"][k], way=way, panel=r["panel"][k], up=r["up"][k], off=off[k], w=trust, cam=np.stack(cam, 1), carry=carried(r["at"][k], r["panel"][k], lines, panels)))
+                    carry, part = carried(at, who, lines, panels, read=read)
+                    out.append(dict(photo=j, at=at, way=way, panel=who, up=up, off=gap, w=trust, part=part, cam=np.stack(cam, 1), carry=carry, frame=bool(other)))
     return out
+
+
+def one_sheet(rims, cam, alike=6.0, sway=3.0):
+    """One panel is one calm sheet: how far it lies from the photos may tilt and bow over the panel, but not leap. Where the car ends in a photo a roof rail or a mirror may stand
+    before the metal, and two photos can fall for the same rail. Together they would raise a hump there. All readings of a panel are laid on one calm field, and what stands off it by
+    more than `alike` mm belongs to something else. -> for each of rims which of its points stay"""
+    keep = [np.ones(len(o["at"]), bool) for o in rims]
+    table = [(i, k, str(p).split("~")[0].split(".")[0]) for i, o in enumerate(rims) for k, p in enumerate(o["panel"])]
+    for panel in sorted({p for *_, p in table}):
+        rows = [(i, k) for i, k, p in table if p == panel]
+        photo = np.array([rims[i]["photo"] for i, _ in rows])
+        if len(rows) < 20 or len(set(photo.tolist())) < 3:
+            continue
+        X = np.array([rims[i]["at"][k] * ([1, -1, 1] if rims[i]["at"][k][1] < 0 else [1, 1, 1]) for i, k in rows], float)
+        m = np.array([float(rims[i]["off"][k] - rims[i]["cam"][k] @ cam[rims[i]["photo"]]) for i, k in rows])
+        T = (X - X.mean(0)) @ np.linalg.svd(X - X.mean(0), full_matrices=False)[2][:2].T
+        T /= T.std(0) + 1e-9
+        B = np.c_[np.ones(len(T)), T, T[:, 0] ** 2, T[:, 0] * T[:, 1], T[:, 1] ** 2]
+        own = 1 / np.sqrt([(photo == p).sum() for p in photo])  # a photo that sees much of the panel is still one photo
+        rest = m - np.median(m)
+        for turn in range(40):
+            w = own / np.maximum(np.abs(rest), 1.0) if turn < 8 else own / (1 + (rest / sway) ** 2) ** 2
+            rest = m - B @ np.linalg.solve((B * w[:, None]).T @ B + np.diag([0.0, 0.1, 0.1, 0.2, 0.2, 0.2]) + 1e-9 * np.eye(6), (B * w[:, None]).T @ m)
+        for (i, k), d in zip(rows, rest):
+            keep[i][k] = abs(d) <= alike
+    return keep
 
 
 def agreed(rims, cam, names, near=160.0, alike=6.0):
@@ -145,8 +245,12 @@ def agreed(rims, cam, names, near=160.0, alike=6.0):
     flip = lambda X: X * np.where(X[..., 1:2] < 0, [1, -1, 1], 1)
     rows = []
     for o in rims:
+        on = np.broadcast_to(np.asarray(o["w"], float), len(o["at"])) > 0  # what stood off the sheet has no weight any more
+        if not on.any():
+            continue
+        o = {k: v[on] if isinstance(v, np.ndarray) and len(v) == len(on) else [x for x, y in zip(v, on) if y] if isinstance(v, (list, tuple)) and len(v) == len(on) else v for k, v in o.items()}
         side = np.where(o["at"][:, 1:2] < 0, [1, -1, 1], 1)
-        rows.append(dict(photo=o["photo"], left=o["at"][:, 1].mean() < 0, at=o["at"] * side, way=o["way"] * side, up=o["up"] * side, panel=o["panel"], mm=o["off"] - o["cam"] @ cam[o["photo"]], w=o["w"]))
+        rows.append(dict(photo=o["photo"], left=o["at"][:, 1].mean() < 0, at=o["at"] * side, way=o["way"] * side, up=o["up"] * side, panel=o["panel"], frame=o.get("frame", False), mm=o["off"] - o["cam"] @ cam[o["photo"]], w=o["w"]))
     out, told = [], dict(kept=0, alone=0, contradicted=0)
     for i, a in enumerate(rows):
         m, x, v = np.median(a["mm"]), a["at"].mean(0), a["way"].mean(0)
@@ -158,9 +262,9 @@ def agreed(rims, cam, names, near=160.0, alike=6.0):
             told["contradicted" if others else "alone"] += 1
             continue
         told["kept"] += 1
-        sure = float(1.0 if close > 1 else 1.3 if close else 2.0)  # mm. The light on a panel speaks in thousands of squares, the outline in a few places. It must be heard all the same
+        sure = float(0.25 if close > 1 else 0.33 if close else 2.0)  # mm. The light on a panel speaks in thousands of squares, the outline in a few places. Held out photos fit twice as well when it is heard this loud
         for p, w, n, q, d in zip(a["at"], a["way"], a["up"], a["panel"], a["mm"]):
-            out.append(dict(at=p.round(3).tolist(), half=-1.0 if a["left"] else 1.0, out=w.round(4).tolist(), mm=round(float(d), 2), sure=sure, panel=str(q), photo=names[a["photo"]], round=bool(abs(n @ w) > 0.85), agreed=bool(close)))
+            out.append(dict(at=p.round(3).tolist(), half=-1.0 if a["left"] else 1.0, out=w.round(4).tolist(), mm=round(float(d), 2), sure=sure, panel=str(q), photo=names[a["photo"]], round=bool(a["frame"] or abs(n @ w) > 0.85), agreed=bool(close)))
     return out, told
 
 

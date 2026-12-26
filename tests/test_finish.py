@@ -113,6 +113,18 @@ class Finish(unittest.TestCase):
             deep = -P[np.abs(P[:, 1] - 160) < 0.5, 2].max()
             self.assertAlmostEqual(deep, radius * (1 / np.cos(np.radians(20)) - 1), delta=0.25 * radius * 0.0642 + 0.08)
 
+    def test_a_line_that_has_faded_leaves_the_squares_alone(self):
+        """It ends on another line, so no loose end opens the rows. Where nothing is left of it they lie as they did"""
+        P, Q, i = sheet(z=lambda x, y: -0.2 * np.abs(y - 160))
+        edges = [(i(a, 3), i(a + 1, 3)) for a in range(8)]
+        X, g = finish.grids(Q, len(P), {tuple(sorted(e)): 9.0 for e in edges}, P, 3)
+        end = i(8, 3)
+        new, _ = finish.roll(X, g, Q, edges, np.full(8, 6.0), np.linspace(1, 0, 8), stops={end, i(0, 3)})
+        went = np.linalg.norm(new - X, axis=1)
+        near = lambda x: went[(np.abs(X[:, 0] - x) < 6) & (np.abs(X[:, 1] - 160) < 30)].max()
+        self.assertGreater(near(40), 1.0)
+        self.assertLess(near(320), 0.15)
+
     def test_line_gets_the_strength_that_was_asked_for(self):
         """Near the line the sheets lean in, some cm away they lie where they were"""
         for want in (16.0, 40.0):
@@ -203,6 +215,21 @@ class Iron(unittest.TestCase):
             self.assertLess(iron.waves(X, q, cut)[~cut].max(), 0.15)
             Y, move, _ = iron.press(X, q, cut)
             self.assertLess(np.abs(move).max(), 0.05)
+
+    def test_a_long_hollow_in_a_roof_is_found(self):
+        """Half a roof with a crown of 40 mm. Two humps of 15 mm leave a dip of 5 mm along the middle. On 30 mm that turns the light by hardly more than the crown does"""
+        x, y = np.linspace(-600, 600, 61), np.linspace(0, 500, 26)
+        X, Y = np.meshgrid(x, y)
+        i = np.arange(X.size).reshape(X.shape)
+        q = np.stack([i[:-1, :-1], i[:-1, 1:], i[1:, 1:], i[1:, :-1]], -1).reshape(-1, 4)
+        for hump in (0.0, 15.0):
+            Z = 1600 - Y**2 / 6000 - X**2 / 20000 + hump * np.exp(-(((Y - 240) / 90) ** 2) - (X / 200) ** 2)
+            r = iron.hollows(np.stack([X.ravel(), Y.ravel(), Z.ravel()], 1), q, ["RoofC"] * len(q), ["RoofC", "Screen"])
+            if not hump:
+                self.assertLess(sum(x["mm"] for x in r), 0.3)
+        self.assertEqual([x["panel"] for x in r], ["RoofC"])
+        self.assertTrue(4 < r[0]["mm"] < 7, r)
+        self.assertLess(abs(r[0]["at_mm"][1]), 150)
 
     def test_line_with_a_wrong_depth_gives_way(self):
         """A shut line drawn 3 mm too deep pulls a groove into the sheet. The sheet says so, and the line comes back most of the way"""

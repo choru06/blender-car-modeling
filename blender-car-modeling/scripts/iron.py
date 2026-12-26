@@ -7,6 +7,7 @@ along the sheet (the least variation of curvature, after Moreton and Sequin). Dr
 Concave corners need a hand of their own: the usual subdivision rules fold the sheet over there, whatever the cage looks like (Biermann, Levin and Zorin)."""
 
 import numpy as np
+from scipy.interpolate import LinearNDInterpolator
 from scipy.optimize import minimize
 from scipy.sparse import coo_matrix, csr_matrix, diags, identity
 from scipy.sparse.csgraph import connected_components
@@ -19,17 +20,45 @@ unit = lambda v: v / (np.linalg.norm(v, axis=-1, keepdims=True) + 1e-12)
 
 def lean(X, q, n=None):
     """Which way the metal faces at each point. Wide faces have the say"""
-    a = np.cross(X[q[:, 2]] - X[q[:, 0]], X[q[:, 3]] - X[q[:, 1]])
+    a = cross(X[q[:, 2]] - X[q[:, 0]], X[q[:, 3]] - X[q[:, 1]])
     N = np.zeros((n or len(X), 3))
     for k in range(3):
         N[:, k] = np.bincount(q.ravel(), np.repeat(a[:, k], 4), len(N))
     return unit(N)
 
 
+def cross(a, b):
+    """np.cross for tables of 3, without its detours. A finish asks for it half a million times"""
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    out = np.empty(np.broadcast_shapes(a.shape, b.shape))
+    for i, j, k in ((0, 1, 2), (1, 2, 0), (2, 0, 1)):
+        out[..., i] = a[..., j] * b[..., k] - a[..., k] * b[..., j]
+    return out
+
+
+def edges(q, count=False):
+    """Every edge of the squares once, the smaller point first, in order"""
+    e = np.sort(np.vstack([q[:, [0, 1]], q[:, [1, 2]], q[:, [2, 3]], q[:, [3, 0]]]).astype(np.int64), 1)
+    n = int(e.max()) + 1 if len(e) else 1
+    k = np.unique(e[:, 0] * n + e[:, 1], return_counts=count)
+    k, times = k if count else (k, None)
+    e = np.stack([k // n, k % n], 1)
+    return (e, times) if count else e
+
+
+def most_of(rows, share):
+    """np.nanpercentile along each row, for many short rows at once"""
+    n, v = np.isfinite(rows).sum(1), np.sort(rows, axis=1)  # what is missing goes to the end
+    at = share * np.maximum(n - 1, 0)
+    i = np.floor(at).astype(int)
+    a, b = (np.take_along_axis(v, np.minimum(k, np.maximum(n - 1, 0))[:, None], 1)[:, 0] for k in (i, i + 1))
+    return np.where(n > 0, a + (b - a) * (at - i), np.nan)
+
+
 def folded(X, q, limit=0.35):
     """Quads that lie over their neighbours, or are twisted within themselves"""
     p = X[q]
-    c = np.stack([np.cross(p[:, (i + 1) % 4] - p[:, i], p[:, (i + 3) % 4] - p[:, i]) for i in range(4)], 1)
+    c = np.stack([cross(p[:, (i + 1) % 4] - p[:, i], p[:, (i + 3) % 4] - p[:, i]) for i in range(4)], 1)
     mean = unit(c.sum(1))
     own = (unit(c) * mean[:, None]).sum(2).min(1)
     n = len(X)
@@ -40,7 +69,7 @@ def folded(X, q, limit=0.35):
 
 
 def graph(q, n):
-    e = np.unique(np.sort(np.vstack([q[:, [0, 1]], q[:, [1, 2]], q[:, [2, 3]], q[:, [3, 0]]]), 1), axis=0)
+    e = edges(q)
     return e, coo_matrix((np.ones(2 * len(e)), (np.r_[e[:, 0], e[:, 1]], np.r_[e[:, 1], e[:, 0]])), (n, n)).tocsr()
 
 
@@ -75,7 +104,7 @@ def healthy(X, q, bad=None, rings=4):
     """Which way the metal faces, asked from the good quads some rows around. Coarse, but never turned over"""
     bad = folded(X, q, 0.5) if bad is None else bad
     n, p = len(X), X[q]
-    a = np.cross(p[:, 2] - p[:, 0], p[:, 3] - p[:, 1]) * ~bad[:, None]
+    a = cross(p[:, 2] - p[:, 0], p[:, 3] - p[:, 1]) * ~bad[:, None]
     N = np.zeros((n, 3))
     np.add.at(N, q.ravel(), np.repeat(a, 4, 0))
     ring = graph(q, n)[1] + identity(n)
@@ -99,7 +128,7 @@ def untangle(X, q, fixed, rounds=40):
         """The worst corner of each quad around v when v lies at each of P: sine of the corner, less than 0 when turned over"""
         c = X[q[fs]][None].repeat(len(P), 0)
         c[:, q[fs] == v] = P[:, None]
-        k = np.stack([np.cross(c[:, :, (i + 1) % 4] - c[:, :, i], c[:, :, (i + 3) % 4] - c[:, :, i]) @ N[v] for i in range(4)], 2)
+        k = np.stack([cross(c[:, :, (i + 1) % 4] - c[:, :, i], c[:, :, (i + 3) % 4] - c[:, :, i]) @ N[v] for i in range(4)], 2)
         l_ = np.linalg.norm(c - np.roll(c, 1, 2), axis=3)
         return (k / np.maximum(l_ * np.roll(l_, -1, 2), 1e-9)).min((1, 2))
 
@@ -115,8 +144,8 @@ def untangle(X, q, fixed, rounds=40):
             fs, to = faces.indices[faces.indptr[v] : faces.indptr[v + 1]], A.indices[A.indptr[v] : A.indptr[v + 1]]
             d = X[to] - X[v]
             step = np.linalg.norm(d, axis=1).mean() * 0.5 * 0.93**turn
-            t = unit(np.cross(N[v], d[0]) if np.linalg.norm(np.cross(N[v], d[0])) > 1e-9 else d[0])
-            s = np.cross(N[v], t)
+            t = unit(cross(N[v], d[0]) if np.linalg.norm(cross(N[v], d[0])) > 1e-9 else d[0])
+            s = cross(N[v], t)
             P = np.vstack([X[v], X[to].mean(0), X[v] + step * (np.cos(angle)[:, None] * t + np.sin(angle)[:, None] * s)])
             w = worst(P, v, fs)
             i = int(np.argmax(w))
@@ -132,7 +161,7 @@ def corner_sines(X, q, N):
     """Of each quad the sine of its worst corner, seen from outside. Under 0 it is turned over there"""
     p = X[q]
     a, b = np.roll(p, -1, 1) - p, np.roll(p, 1, 1) - p
-    d = (np.cross(a, b) * N[q]).sum(2)
+    d = (cross(a, b) * N[q]).sum(2)
     return (d / np.maximum(np.linalg.norm(a, axis=2) * np.linalg.norm(b, axis=2), 1e-9)).min(1)
 
 
@@ -170,8 +199,8 @@ def straighten(X, q, fixed, poor=0.25, rings=8, steps=(0.3, 0.1, 0.03, 0.01)):
     one = np.where(np.arange(4) % 2 == 0, size[:, :1], size[:, 1:])  # length of the edge that leaves corner i, and of the one that comes in
     two = np.where(np.arange(4) % 2 == 0, size[:, 1:], size[:, :1])
     first = np.where(np.abs(N[free][:, :1]) < 0.8, [[1.0, 0, 0]], [[0, 1.0, 0]])
-    u = unit(np.cross(N[free], first))
-    v = np.cross(N[free], u)
+    u = unit(cross(N[free], first))
+    v = cross(N[free], u)
     M, start, scale = N[Q], X[free], np.zeros(n)
     np.maximum.at(scale, Q.ravel(), np.repeat(size.mean(1), 4))
     scale = scale[free]
@@ -182,13 +211,13 @@ def straighten(X, q, fixed, poor=0.25, rings=8, steps=(0.3, 0.1, 0.03, 0.01)):
         Y[free] = start + z[:, :1] * u + z[:, 1:] * v
         p = Y[Q]
         a, b = (np.roll(p, -1, 1) - p) / one[..., None], (np.roll(p, 1, 1) - p) / two[..., None]
-        d = (np.cross(a, b) * M).sum(2)
+        d = (cross(a, b) * M).sum(2)
         root = np.sqrt(d * d + eps * eps)
         x = (d + root) / 2
         top = (a * a).sum(2) + (b * b).sum(2)
         slope = top / x**2 * (1 + d / root) / 2
-        ga = (2 * a / x[..., None] - slope[..., None] * np.cross(b, M)) / one[..., None]
-        gb = (2 * b / x[..., None] - slope[..., None] * np.cross(M, a)) / two[..., None]
+        ga = (2 * a / x[..., None] - slope[..., None] * cross(b, M)) / one[..., None]
+        gb = (2 * b / x[..., None] - slope[..., None] * cross(M, a)) / two[..., None]
         ids = np.concatenate([np.roll(Q, -1, 1).ravel(), np.roll(Q, 1, 1).ravel(), Q.ravel()])
         G = np.stack([np.bincount(ids, np.concatenate([ga[..., c].ravel(), gb[..., c].ravel(), -(ga + gb)[..., c].ravel()]), n) for c in range(3)], 1)[free]
         keep = 0.02 * z / scale[:, None]
@@ -236,7 +265,7 @@ def stiffness(X, q):
     T = np.vstack([q[:, [0, 1, 2]], q[:, [0, 2, 3]], q[:, [1, 2, 3]], q[:, [1, 3, 0]]])
     p = X[T]
     I, J, W = [], [], []
-    area = np.linalg.norm(np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), axis=1) / 2
+    area = np.linalg.norm(cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), axis=1) / 2
     for k in range(3):
         a, b = p[:, (k + 1) % 3] - p[:, k], p[:, (k + 2) % 3] - p[:, k]
         cot = np.clip((a * b).sum(1) / np.maximum(2 * area, 1e-9), -1.0, 8.0) / 4  # two diagonals, two triangles beside an edge
@@ -278,8 +307,8 @@ def bends(X, q, N, ids):
     ring = csr_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), (n, n))
     ring.sort_indices()
     first = np.where(np.abs(N[:, :1]) < 0.8, [[1.0, 0, 0]], [[0, 1.0, 0]])
-    one = unit(np.cross(N, first))
-    two = np.cross(N, one)
+    one = unit(cross(N, first))
+    two = cross(N, one)
     size = np.diff(ring.indptr)[ids]
     I, J, W, now = [], [], [], np.zeros((n, 3))
     for k in np.unique(size):
@@ -306,9 +335,9 @@ def bends(X, q, N, ids):
 
 def change(i, j, w, N, one, two, n):
     """Differences of the bends of neighbours, each pair told in one frame. The frame is carried over from one to the other without turning, so a cylinder has none"""
-    axis = np.cross(N[j], N[i])
+    axis = cross(N[j], N[i])
     c = (N[i] * N[j]).sum(1)
-    carry = lambda t: t * c[:, None] + np.cross(axis, t) + axis * ((axis * t).sum(1) / (1 + np.maximum(c, -0.9)))[:, None]
+    carry = lambda t: t * c[:, None] + cross(axis, t) + axis * ((axis * t).sum(1) / (1 + np.maximum(c, -0.9)))[:, None]
     t = carry(one[j])
     x, y = (t * one[i]).sum(1), (t * two[i]).sum(1)
     size = np.hypot(x, y) + 1e-12
@@ -396,8 +425,8 @@ def trim(X, q, cut, rim, skip=None, inner=12.0, outer=48.0, most=4.0):
         near = near[(sheet[near] == sheet[v]) & (N[near] @ N[v] > 0.7)]
         if len(near) < 14 or np.median(wide[near]) < 90:
             continue
-        a = unit(np.cross(N[v], [1.0, 0, 0] if abs(N[v, 0]) < 0.8 else [0, 1.0, 0]))
-        b, off = np.cross(N[v], a), X[near] - X[v]
+        a = unit(cross(N[v], [1.0, 0, 0] if abs(N[v, 0]) < 0.8 else [0, 1.0, 0]))
+        b, off = cross(N[v], a), X[near] - X[v]
         x, y, h = off @ a / outer, off @ b / outer, off @ N[v]
         if min(np.ptp(x), np.ptp(y)) < 0.4:
             continue
@@ -502,7 +531,7 @@ def press(X, q, cut, same=None, reach=REACH, most=6.0, firm=None, hold=None, tur
         ha, hb = np.linalg.norm(da, axis=1), np.linalg.norm(db, axis=1)
         up = unit(N[one] + N[two])
         now = -(np.arcsin(np.clip((da * up).sum(1) / ha, -1, 1)) + np.arcsin(np.clip((db * up).sum(1) / hb, -1, 1)))  # a ridge turns more than 0, a hollow less
-        want = np.radians(goal) * np.where(np.abs(now) > np.radians(0.7), np.sign(now), np.sign(now.sum() or 1))
+        want = np.broadcast_to(np.radians(goal), now.shape)
         W = 60.0 * piece / r[one] ** 3
         S = csr_matrix((np.r_[1 / ha, 1 / hb, -1 / ha - 1 / hb], (np.tile(row_(v), 3), np.r_[one, two, v])), (len(v), n))
         rows_.append((also(S, W, now - want), now, want))
@@ -522,8 +551,8 @@ def beyond(X, N, i, J, seg, reach):
     if not len(seg):
         return np.zeros(J.shape, bool)
     m, x = N[i], X[i]
-    t = unit(np.cross(m, np.where(np.abs(m[:, :1]) < 0.8, [[1.0, 0, 0]], [[0, 1.0, 0]])))
-    s = np.cross(m, t)
+    t = unit(cross(m, np.where(np.abs(m[:, :1]) < 0.8, [[1.0, 0, 0]], [[0, 1.0, 0]])))
+    s = cross(m, t)
     flat = lambda Y: np.stack([((Y - x[:, None]) * t[:, None]).sum(2), ((Y - x[:, None]) * s[:, None]).sum(2)], 2)
     k = min(48, len(seg))
     near = cKDTree(X[seg].mean(1)).query(x, k, distance_upper_bound=reach)[1].reshape(len(i), k)
@@ -573,8 +602,8 @@ def waves(X, q, cut, span=30.0, most=36):
 def _unsteady(X, N, at, J, ok, span):
     d = X[J] - X[at][:, None]
     m = N[at]
-    t = unit(np.cross(m, np.where(np.abs(m[:, :1]) < 0.8, [[1.0, 0, 0]], [[0, 1.0, 0]])))
-    A = np.stack([np.ones(J.shape), (d * t[:, None]).sum(2) / span, (d * np.cross(m, t)[:, None]).sum(2) / span], 2) * ok[..., None]
+    t = unit(cross(m, np.where(np.abs(m[:, :1]) < 0.8, [[1.0, 0, 0]], [[0, 1.0, 0]])))
+    A = np.stack([np.ones(J.shape), (d * t[:, None]).sum(2) / span, (d * cross(m, t)[:, None]).sum(2) / span], 2) * ok[..., None]
     Y = N[J] * ok[..., None]
     C = np.linalg.solve(np.einsum("nki,nkj->nij", A, A) + np.eye(3) * 1e-6, np.einsum("nki,nkj->nij", A, Y))
     rest = np.linalg.norm(Y - A @ C, axis=2)
@@ -600,7 +629,7 @@ def rings(X, q, cut, least=0.4, sizes=(20.0, 220.0), ways=4):
     whole = unit(np.stack([np.bincount(lump, N[:, c] * mass) for c in range(3)], 1))[lump]
     a = np.where(np.abs(whole[:, 2:]) < 0.8, [[0, 0, 1.0]], [[1.0, 0, 0]])
     one = unit(a - (a * whole).sum(1)[:, None] * whole)
-    two = np.cross(whole, one)
+    two = cross(whole, one)
     first, to, open_at, size, ids, depth = A.indptr.tolist(), A.indices.tolist(), edge.tolist(), mass.tolist(), np.flatnonzero(~cut), np.zeros(n)
     for turn in range(ways):
         t = np.pi * turn / ways
@@ -668,7 +697,7 @@ def nicks(X, q, line, S, least=25.0):
     the narrow rows beside a crease that were pushed over their neighbours, a fan of squares that ends right on a line. A few mm each, and every light catches on them"""
     e, a, b = S
     p, turn = X[q], np.zeros(len(e))
-    n = np.cross(p[:, 2] - p[:, 0], p[:, 3] - p[:, 1])
+    n = cross(p[:, 2] - p[:, 0], p[:, 3] - p[:, 1])
     n /= np.maximum(np.linalg.norm(n, axis=1), 1e-12)[:, None]
     turn = np.degrees(np.arccos(np.clip((n[a] * n[b]).sum(1), -1, 1)))
     k = np.flatnonzero(turn > 3)
@@ -686,10 +715,65 @@ def nicks(X, q, line, S, least=25.0):
     j, c = np.flatnonzero(sharp & beside), np.flatnonzero(beside)
     if len(j):
         d, i = cKDTree(m[c]).query(m[j], np.arange(1, min(80, len(c)) + 1), distance_upper_bound=45.0)
-        usual = np.nanpercentile(np.where(np.isfinite(d), np.append(turn[k[c]], np.nan)[i], np.nan), 85, axis=1)  # a row that turns as much all along is the crease itself
+        usual = most_of(np.where(np.isfinite(d), np.append(turn[k[c]], np.nan)[i], np.nan), 0.85)  # a row that turns as much all along is the crease itself
         odd = (turn[k[j]] > 140) | (turn[k[j]] > np.maximum(least, 1.5 * usual))
         out[k[j[odd]]] = turn[k[j[odd]]]
     return out
+
+
+def hollows(X, q, panel, which, step=20.0, rim=30.0):
+    """A roof is pressed and a pane is bent to one bowl. How far each of these sheets sinks below a straight edge laid across it, along it and slantwise, away from its rolled rim.
+    Waves this long pass under the nose of everything that looks at 30 mm at a time. -> panel, mm, where, how long the straight edge is there"""
+    panel, out = np.array([str(p).split("~")[0].split(".")[0] for p in panel]), []
+    for name in which:
+        f = q[panel == name]
+        if len(f) < 20:
+            continue
+        P = X[np.unique(f)]
+        n = cross(X[f[:, 2]] - X[f[:, 0]], X[f[:, 3]] - X[f[:, 1]]).sum(0)
+        if np.abs(P[:, 1]).min() < 2:  # it runs over the middle of the car
+            P, n = np.vstack([P[P[:, 1] >= -0.1], P[P[:, 1] >= -0.1] * [1, -1, 1]]), n * [1, 0, 1]
+        n /= np.linalg.norm(n) + 1e-12
+        c, u = P.mean(0), np.linalg.svd(P - P.mean(0), full_matrices=False)[2][0]
+        u = unit((u - (u @ n) * n)[None])[0]
+        v = cross(n, u)
+        T, h = np.stack([(P - c) @ u, (P - c) @ v], 1), (P - c) @ n
+        a, b = (np.arange(T[:, k].min() + rim, T[:, k].max() - rim, step) for k in (0, 1))
+        if len(a) < 5 or len(b) < 5:
+            continue
+        G = np.stack(np.meshgrid(a, b, indexing="ij"), -1)
+        H = LinearNDInterpolator(T, h)(G)
+        e, times = edges(f, True)
+        edge = X[np.unique(e[times == 1])]
+        edge = edge[np.abs(edge[:, 1]) > 2] if np.abs(P[:, 1]).min() < 2 else edge
+        edge = np.vstack([edge, edge * [1, -1, 1]]) if np.abs(P[:, 1]).min() < 2 else edge
+        edge = np.stack([(edge - c) @ u, (edge - c) @ v], 1)
+        H[(cKDTree(edge).query(G.reshape(-1, 2))[0] < rim).reshape(H.shape)] = np.nan
+        worst = (0.0, None, 0.0)
+        ways = [[(i, j) for j in range(len(b))] for i in range(len(a))] + [[(i, j) for i in range(len(a))] for j in range(len(b))]
+        ways += [[(i, i + k) for i in range(len(a)) if 0 <= i + k < len(b)] for k in range(-len(a) + 5, len(b) - 4)] + [[(i, k - i) for i in range(len(a)) if 0 <= k - i < len(b)] for k in range(4, len(a) + len(b) - 5)]
+        for way in ways:
+            I, J = np.array(way).T
+            z = H[I, J]
+            ok = np.isfinite(z)
+            if ok.sum() < 5:
+                continue
+            t, z = np.linalg.norm(G[I, J][ok] - G[I, J][ok][0], axis=1), z[ok]
+            top = []
+            for p in zip(t, z):  # the straight edge rests on what stands highest
+                while len(top) > 1 and (top[-1][0] - top[-2][0]) * (p[1] - top[-2][1]) >= (top[-1][1] - top[-2][1]) * (p[0] - top[-2][0]):
+                    top.pop()
+                top.append(p)
+            top = np.array(top)
+            deep = np.interp(t, *top.T) - z
+            k = int(deep.argmax())
+            if deep[k] > worst[0]:
+                j = np.searchsorted(top[:, 0], t[k])
+                worst = (float(deep[k]), G[I, J][ok][k], float(top[min(j, len(top) - 1), 0] - top[max(j - 1, 0), 0]))
+        if worst[1] is not None:
+            i = cKDTree(T).query(worst[1])[1]
+            out.append(dict(panel=name, mm=round(worst[0], 2), at_mm=(P[i] * [1, np.sign(P[i, 1]) or 1, 1]).round().astype(int).tolist(), over_mm=round(worst[2])))
+    return sorted(out, key=lambda r: -r["mm"])
 
 
 def on_to(P, X, q, most=14):
@@ -699,9 +783,9 @@ def on_to(P, X, q, most=14):
     k = min(most, len(t))
     i = cKDTree((a + b + c) / 3).query(P, k)[1].reshape(len(P), k)
     p, A, B, C = P[:, None], a[i], b[i], c[i]
-    n = unit(np.cross(B - A, C - A))
+    n = unit(cross(B - A, C - A))
     r = p - ((p - A) * n).sum(2, keepdims=True) * n
-    within = lambda U, V: (np.cross(V - U, r - U) * n).sum(2) >= 0
+    within = lambda U, V: (cross(V - U, r - U) * n).sum(2) >= 0
 
     def side(U, V):
         d = V - U
@@ -735,7 +819,7 @@ def heal(X, q, hard, line, apart=15.0, reach=75.0):
                 continue
             ids, small = np.unique(q[f], return_inverse=True)
             small = small.reshape(-1, 4)
-            e_, count = np.unique(np.sort(np.vstack([small[:, [i, (i + 1) % 4]] for i in range(4)]), 1), axis=0, return_counts=True)
+            e_, count = edges(small, True)
             edge = np.zeros(len(ids), bool)
             edge[e_[count == 1]] = True
             new = _heal(X[ids], small, hard[ids] | edge, line[ids], was[ids], at, apart, line[ids] & ~edge)
@@ -819,7 +903,7 @@ def nicked(X, q, now, S, names=None, apart=12.0):
         return []
     m = X[S[0][k]]
     p = X[q]
-    area = np.linalg.norm(np.cross(p[:, 2] - p[:, 0], p[:, 3] - p[:, 1]), axis=1) / 2
+    area = np.linalg.norm(cross(p[:, 2] - p[:, 0], p[:, 3] - p[:, 1]), axis=1) / 2
     wide = np.minimum(area[S[1][k]], area[S[2][k]]) / np.maximum(np.linalg.norm(m[:, 1] - m[:, 0], axis=1), 1e-6)
     lift = wide * np.sin(np.radians(np.minimum(now[k], 90)))  # how far the smaller square stands out
     e = cKDTree(m.mean(1)).query_pairs(apart, output_type="ndarray")

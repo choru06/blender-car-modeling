@@ -19,7 +19,7 @@ The whole car takes about three minutes, most of it for the further looks at wob
 | finish | true. false gives the cage with live modifiers instead, for a first look only |
 | finish_level | 3, squares per side of a cage square doubled so many times. 2 for quick rounds |
 | flush | panel patterns that lie in one form with the glass, like black window frames: ["Win*"] |
-| folds turn_deg | how hard a line breaks the light, one number or a list from its start to its end |
+| folds turn_deg | how hard a line breaks the light, + for a ridge, - for a hollow, one number or a list from its start to its end |
 
 Live.blend holds the finished Body and, hidden, the Cage with its modifiers.
 
@@ -44,6 +44,7 @@ A character line is alive because it changes: sharp over the rear wheel, gone in
 | NEEDLE_CORNER | two edges of a panel meet under 17 degrees. No net fills that | end the narrow panel square: a short edge across it, on the line it runs into. A ledge that runs out goes on as a band of the same width to the next border while its folds fade |
 | SHEET_WAVY | the lines around do not agree, or a panel is pointed or has a corner in the middle of a sheet | cure needles first. Then faces_say names the line whose depth was pushed the most: read it again |
 | SHEET_BLOTCHED | a broad soft dent or lump amid a sheet | a line beside it stands too deep or too high, or turns harder than the sheet there allows. Lower its turn_deg or read its depth again. A lump the real car has gets a line of its own |
+| SHEET_HOLLOW | a roof or a pane sinks below a straight edge laid on it. These are pressed or bent to one bowl. The wave is half a metre long, so no check that looks at 30 mm sees it, but every reflection of the sky does | the sheets keep roof and glass from hollowing by themselves (crown in [sheets](sheets.md)). What is left comes from a line at the rim, or from the middle line C_Roof: drawn too low, it holds the roof down while the outlines pull it up beside it. FAIL over 2 mm |
 | SHEET_NICKED | the net folds over itself or kinks at one spot beside a crease or in a corner, and light catches there like on a nibbled edge | the tool has laid the place anew a few rows wide and could not cure it. Two lines come closer together than the metal between them can follow: move one, end one earlier, or cut the corner square across. FAIL when it is wider than 12 mm and stands out by more than 1 mm |
 | JOINT_SWERVES | two lines that go on into each other make a hook at the point they share | the point lies wrong or one line was read past its end. Move the point, or draw both in one go |
 | faces_say | how far each line was moved by the metal | over 4 mm the drawing is wrong, not the metal |

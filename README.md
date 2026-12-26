@@ -10,7 +10,7 @@ A Codex skill and local Blender tools for reconstructing car proportions from ph
 
 ## 작업 순서
 
-버전 2.27은 큰 것부터 작은 것으로 내려가는 한 가지 길을 따른다. 단계마다 [`critique`](blender-car-modeling/references/loop.md)가 모델을 모든 사진의 같은 시점에 다시 겹쳐 보고, 가장 틀린 곳과 지금 해야 할 단계를 알려 준다. 앞 단계가 맞지 않으면 다음 단계로 넘어가지 않는다.
+버전 2.28은 큰 것부터 작은 것으로 내려가는 한 가지 길을 따른다. 단계마다 [`critique`](blender-car-modeling/references/loop.md)가 모델을 모든 사진의 같은 시점에 다시 겹쳐 보고, 가장 틀린 곳과 지금 해야 할 단계를 알려 준다. 앞 단계가 맞지 않으면 다음 단계로 넘어가지 않는다.
 
 1. **자료와 차 읽기** — 여러 각도의 사진과 제원을 모으고, 비율·덩어리·선의 역할을 [디자인 기준](blender-car-modeling/references/design.md)으로 먼저 읽는다. [`gather`](blender-car-modeling/references/gather.md)가 빠진 각도를 알려 주고 `frames`가 영상에서 쓸 장면을 고른다.
 2. **화각과 구도** — [`aim`](blender-car-modeling/references/aim.md)이 사진마다 이름 붙은 점 몇 개로 모든 사진의 위치와 렌즈를 처음부터 구한다. 이어서 [`trace`](blender-car-modeling/references/trace.md)가 모든 사진의 카메라와 첫 선을 함께 푼다. 이 카메라는 선을 딸 때만이 아니라 면, 부품, 재질을 만질 때도 계속 기준이 된다.
@@ -19,6 +19,7 @@ A Codex skill and local Blender tools for reconstructing car proportions from ph
 5. **선** — 눈금이 있는 확대 사진에서 읽은 점으로 [선을 딴다](blender-car-modeling/references/strokes.md). 범퍼나 램프처럼 각진 곳은 `joints`로 꼭짓점부터 푼다. 선은 직선, 완만한 곡선, 둥근 모서리라는 규칙으로만 저장되므로 손떨림이 남지 않는다. 사진에는 있는데 아무도 따지 않은 선은 누락 장부가 찾아낸다. 반사는 시점마다 움직이므로 걸러진다.
    디자인권으로 공개된 부품 도면이 있으면 [`partline`](blender-car-modeling/references/designs.md)이 범퍼, 램프, 그릴의 선을 도면에서 읽고 `seat`가 사진 카메라와 함께 차체 위 제자리에 놓는다. 이렇게 확정된 선은 면을 만들 때 밀려나지 않는다.
    캐릭터라인마다 꺾이는 세기를 사진의 명암과 비교한다. [`strength`](blender-car-modeling/references/finish.md)가 선을 11cm 단위로 나눠 어디서 살아나고 어디서 스러지는지 각도로 읽어 그대로 반영한다.
+   여기까지의 "재고 → 고치고 → 다시 만들고 → 다시 재기"는 [`converge`](blender-car-modeling/references/loop.md)가 혼자 돈다. 선, 윤곽, 꺾임, 면, 문 열림을 매번 같은 자로 재고 차 전체가 좋아진 판만 남긴다. 선이 몇 mm 움직여도 폴리곤 배치는 그대로 따라가고, 새로 깨진 자리는 그 자리 선만 되돌려 나머지 개선을 살린다. 결과는 판마다 숫자가 적힌 표와 사진 | 처음 | 지금 비교 그림이다.
 6. **구조** — 패널마다 역할(문, 펜더, 범퍼, 유리…)을 정하면 [이음 표](blender-car-modeling/references/structure.md)가 틈 폭, 단차, 모서리 둥글기, 깊이를 실차처럼 정한다. 움직이는 부품은 벌어지고, 고정된 부품은 바짝 붙고, 몰딩은 얹히고, 유리는 틀보다 낮게 앉는다. `structure`가 이음마다 단면을 잘라 보여 주고 문, 보닛, 테일게이트를 실제로 열어 부딪히는 곳을 찾는다. 안쪽 패널과 문틀도 만든다. 다 만든 차체는 [`witness`와 `pull`](blender-car-modeling/references/witness.md)로 사진에 다시 묻는다. 그 이음이 실차에 정말 있는지, 폭과 자리가 맞는지, 차 윤곽이 사진과 같은 곳에서 끝나는지 mm로 재고, 틀린 선을 한꺼번에 옮긴 뒤 계산에 넣지 않은 사진으로 나아졌는지 확인한다.
 7. **부품** — 램프 속, 휠, 미러, 그릴, 손잡이, 실내를 실제 형상으로 [붙인다](blender-car-modeling/references/parts.md).
 8. **납품** — [`asset`](blender-car-modeling/references/asset.md)이 문, 보닛, 트렁크를 경첩에 달린 별도 물체로 나누고 바퀴 축, UV, 단계별 밀도를 만들어 glb, fbx, usd로 내보낸다.

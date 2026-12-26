@@ -14,6 +14,7 @@ score   what a wire view shows: angles, proportions, jumps in size, poles in bad
 from collections import defaultdict
 from fnmatch import fnmatchcase
 
+import math
 import numpy as np
 from scipy.sparse import coo_matrix
 
@@ -107,7 +108,8 @@ class Net:
             yield rungs, between, ring
 
     def len(self, a, b):
-        return float(np.linalg.norm(self.P[a] - self.P[b]))
+        (x, y, z), (u, v, w) = self.P[a].tolist(), self.P[b].tolist()  # asked for a million times, and there this is four times as fast
+        return math.sqrt((x - u) ** 2 + (y - v) ** 2 + (z - w) ** 2)
 
     def regular(self, v):
         return len(self.touch[v]) == (3 if v in self.rim else 4)
@@ -855,6 +857,9 @@ def price(P, quads, owner, size, on_line=None, curves=None):
             over = max(abs(t[1] - t[0]) - 45, 0) / 30
             for g in by[key(*e)] if over else ():
                 out[who[g]] += min(4 * over**2, 16)
+            long = float(np.log2(max(np.linalg.norm(P[e[0]] - P[e[1]]), 1e-6) / size)) - 0.7  # a drawn line is held by its points. One long edge among short ones leaves the metal beside it to itself
+            for g in by[key(*e)] if long > 0 else ():
+                out[who[g]] += min(3 * long**2, 16)
     return dict(out)
 
 

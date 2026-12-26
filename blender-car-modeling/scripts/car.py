@@ -100,6 +100,32 @@ def doctor(exe):
     return 0 if good else 1
 
 
+def another(blender):
+    """Runs one more command of this skill in a process of its own, so that what one needs in memory is gone before the next begins"""
+
+    def tool(action, spec, folder):
+        folder = Path(folder)
+        if isinstance(spec, dict):
+            folder.parent.mkdir(parents=True, exist_ok=True)
+            put(folder.parent / (folder.name + ".json"), spec)
+            spec = folder.parent / (folder.name + ".json")
+        cmd = [sys.executable, "-B", HERE / "car.py", action, spec, folder, "--blender", blender]
+        for again in (True, False):
+            done = subprocess.run([str(c) for c in cmd], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf8", errors="replace", check=False)
+            if done.returncode >= 0 or (folder / "report.json").exists():
+                break
+            if again:  # the system stopped it, mostly because something else took the memory. That says nothing about the car
+                shutil.rmtree(folder, ignore_errors=True)
+        if not (folder / "report.json").exists():
+            raise RuntimeError(f"{action}: " + ("the system stopped it twice, most likely for lack of memory. Run nothing else beside it" if done.returncode < 0 else done.stdout[-600:]))
+        report = load(folder / "report.json")
+        if report.get("status") == "ERROR":
+            raise RuntimeError(f"{action}: {report.get('reason') or done.stdout[-600:]}")
+        return report
+
+    return tool
+
+
 def job(a, folder):
     src = a.spec.resolve(strict=True)
     outcome = folder / "report.json"
@@ -316,6 +342,18 @@ def job(a, folder):
         from asset import run
 
         return run(src, folder, background)
+    if tool == "shots":
+        if any((a.blend, a.trial, a.registration, a.request, a.controls)):
+            raise ValueError("shots takes one JSON and a fresh output folder")
+        from shots import run
+
+        return run(src, folder, background)
+    if tool == "converge":
+        if any((a.blend, a.trial, a.registration, a.request, a.controls)):
+            raise ValueError("converge takes one JSON and a fresh output folder")
+        from converge import run
+
+        return run(src, folder, another(a.blender))
     if tool == "critique":
         if any((a.blend, a.trial, a.registration, a.request, a.controls)):
             raise ValueError("critique takes one JSON and a fresh output folder")
@@ -509,6 +547,8 @@ def main():
             "structure",
             "witness",
             "pull",
+            "shots",
+            "converge",
             "hunt",
             "confirm",
             "photos",

@@ -52,6 +52,31 @@ creases in the report compares the jump of brightness across every fold in the p
 
 `peek peek.json seen` takes two seconds. A cut shows the section of the finished skin with every line that passes it: a gutter, a belly between two lines, a line at the wrong depth. A net shows the squares over the shaded skin from a solved photo: rows that crowd at a sharp corner, a panel that folds over. Crowded rows mean the layout is wrong there, not the shape: let the border between two panels meet a line squarely instead of running into its end.
 
+## Round after round by itself: converge
+
+~~~powershell
+python -B $T converge converge.json c1
+~~~
+
+~~~json
+{"plan": "live.json", "cameras": "request.json", "images": "request.json", "rounds": 4, "minutes": 240,
+ "body": "body8", "pull": {"kinds": {"BeltUp": "none"}}, "paint": [0.32, 0.36, 0.42]}
+~~~
+
+What would otherwise be ten commands and a good memory is one. It builds the plan (or takes the finished body), draws it from every photo camera, asks `witness`, `strength` and `structure`, lets `pull` move lines, cameras and outlines and `strength` turn the creases, builds that, and measures again with the same tools. **A round stays only if the body as a whole is better.** Nearer lines are not bought with a wobbly sheet, a broken rule or a door that no longer opens, and what is no gain is thrown away. A plan that does not build is tried again half the way.
+
+- **The polygons stay.** Every round lays the net of the best body on the moved lines, see net in [live](live.md). What changes from round to round is the shape, not the layout.
+- **What broke goes back, the rest is kept.** If the lines came nearer but the metal broke in a few places, the lines there return to where the body was whole, over 40 cm they go over into the new ones, and it is built once more. Such a round is called 1-mended.
+
+- report.json, rounds: every round with joints_mm, joints_far_mm (the worst tenth), edges_mm (ledges and bevels), outline_mm, crease_deg, bad_faces, whether everything opens, kept or not, and why. Show this table to the user as it is.
+- best/live.json and best/cameras.json: go on from here. best.body in the report is the body.
+- pictures/pairs.jpg and close.jpg: photo, first body, best body, and the places the photos like least, cut out at the same size. **Open them.** Numbers say how far, pictures say what.
+- One round takes as long as one build and about six minutes more. It may run while you sleep. With body the first build is saved.
+- A run that was cut off, or one you want to go on with: {"from": "c1", "images": ...} goes on from its best body and measures nothing twice. With plan it takes the lines you put right by hand in the meantime.
+- NOTHING_BETTER, or left over things that stay where they are from round to round: moving lines does not help there. A line is missing, a corner is drawn on the wrong edge, a step is drawn as a crease. Look, draw it right, start converge again. The loop does the patience, you do the seeing.
+
+`shots shots.json s1` makes the pictures alone: the finished body through the photo cameras, pairs.jpg, close.jpg with "close": [["gate", "P13", [1940, 0, 1120], 420]] (name, photo, place in mm, half the width) or "worst": "w1", and with "before": "s0" three columns instead of two. With "car": "car7", a folder of `parts` made on this body, the whole car stands there with wheels, lamps and glass. **That is the picture to show the user**, and the one in which big things show that no number names: a roof with two humps, a guard in the wrong tone.
+
 ## One round
 
 1. Read stage, verdict and first. Open next.jpg: each row is one place, photo left, model right.

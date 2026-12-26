@@ -178,6 +178,7 @@ def roll(X, g, quads, edges, radius, share, stops=(), marked=()):
             v = edges[i][0 if forward == (end == 0) else 1]
             if meets[v] == 1 and v not in stops:
                 whole = np.minimum(whole, ease(far_ / min(60.0, 0.5 * s[-1])))
+        whole = np.minimum(whole, ease(R["w"] / 0.35))  # no edge, no rows beside it. Where it has faded before it comes to a gap, they would only lie in a heap there
         room = np.minimum(room, 0.42 * np.minimum(*far))  # in the tip between two lines there is room for less and less
         R.update(d=np.minimum(d, room), up=up, a=a, whole=whole)
         for M in (R["A"], R["B"]):
@@ -462,7 +463,7 @@ def follow(X, q, held, reach=14.0, firm=300.0):
     """The sheet gives way calmly, less and less with the distance. held: (points, how far each moves, along) and along is None where a point goes exactly there,
     or a way in which it may still slide: a row beside one line may run along it when a second line crosses"""
     n = len(X)
-    e = np.unique(np.sort(np.vstack([q[:, [0, 1]], q[:, [1, 2]], q[:, [2, 3]], q[:, [3, 0]]]), 1), axis=0)
+    e = iron.edges(q)
     w = 1 / np.maximum(np.linalg.norm(X[e[:, 0]] - X[e[:, 1]], axis=1), 0.3) ** 2
     A = coo_matrix((np.r_[w, w], (np.r_[e[:, 0], e[:, 1]], np.r_[e[:, 1], e[:, 0]])), (n, n)).tocsr()
     size = np.asarray(A.sum(1)).ravel()

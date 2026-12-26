@@ -7,6 +7,7 @@ and what is plainly meant to differ is left alone and named."""
 from fnmatch import fnmatchcase
 
 import numpy as np
+from scipy.ndimage import gaussian_filter1d
 from scipy.spatial import cKDTree
 
 import edit
@@ -15,7 +16,7 @@ import law
 HELP = ("F_", "C_")
 
 
-def beside(A, B, near=6.0, far=95.0, step=8.0):
+def beside(A, B, near=6.0, far=95.0, step=8.0, turn=14.0):
     """Where line B runs along line A -> (place along A mm, width mm, place along B mm), or None. Only a stretch that is long for one of the two counts"""
     sa, sb = edit.measure(A)[-1], edit.measure(B)[-1]
     if min(sa, sb) < 120:
@@ -28,7 +29,7 @@ def beside(A, B, near=6.0, far=95.0, step=8.0):
     ta, tb = (t / (np.linalg.norm(t, axis=1)[:, None] + 1e-9) for t in (ta, tb))
     way = (Q - P[i]) - ((Q - P[i]) * ta[i]).sum(1)[:, None] * ta[i]
     wide = np.linalg.norm(way, axis=1)
-    ok = (wide > near) & (wide < far) & (np.abs((ta[i] * tb).sum(1)) > np.cos(np.radians(14))) & (i > 0) & (i < len(P) - 1)
+    ok = (wide > near) & (wide < far) & (np.abs((ta[i] * tb).sum(1)) > np.cos(np.radians(turn))) & (i > 0) & (i < len(P) - 1)
     # the longest stretch without a break
     edges = np.flatnonzero(np.diff(np.r_[0, ok.astype(int), 0]))
     runs = [(b - a, a, b) for a, b in zip(edges[::2], edges[1::2])]
@@ -119,6 +120,44 @@ def widths(C, panels, look=(), given=(), sure=(), leave=(), most=(4.0, 12.0)):
         if f["kept"]:
             bands[f["line"]] = {"beside": f["beside"], "mm": f["mm"][0] if len(mm) == 1 else f["mm"], "fade_mm": 60}
     return bands, found
+
+
+def waists(C, panels, look=(), leave=(), least=3.0, share=0.35, most=14.0, thin=10.0):
+    """A strip may grow or taper, but none on a car is pinched in its middle and grows wide again: there one of its two lines was drawn into the other. The pinched stretch
+    gets the width of the narrower of its two shoulders. And none whose ends lie apart is thinner than thin mm: no press can form it and no net can hold it.
+    Moves the shorter line. Returns what was mended"""
+    out = []
+    for a, b in strips(panels, look):
+        if any(n.startswith(HELP) or n not in C or len(C[n]) < 4 or any(fnmatchcase(n, k) for k in leave) for n in (a, b)):
+            continue
+        lead, tail = (a, b) if edit.measure(C[a])[-1] >= edit.measure(C[b])[-1] else (b, a)
+        r = beside(C[lead], C[tail], near=1.0, turn=45.0)
+        if r is None:
+            continue
+        _u, w, v = r
+        shoulder = np.minimum(np.maximum.accumulate(w), np.maximum.accumulate(w[::-1])[::-1])
+        k = int((shoulder - w).argmax())
+        level = shoulder if max(least, share * shoulder[k]) <= shoulder[k] - w[k] <= most else w
+        if min(np.linalg.norm(C[lead][e] - C[tail][f]) for e in (0, -1) for f in (0, -1)) > thin:  # two lines that meet in a tip come as close as they like
+            level = np.maximum(level, thin)
+        lack = level - w
+        k = int(lack.argmax())
+        if lack[k] < least:
+            continue
+        lack = gaussian_filter1d(np.where(lack > 0.2, lack, 0.0), 3.0, mode="nearest")
+        X = np.asarray(C[tail], float)
+        s = edit.measure(X)
+        L = law.even(C[lead], max(40, int(edit.measure(C[lead])[-1] / 2)))
+        t = np.gradient(L, axis=0)
+        t /= np.linalg.norm(t, axis=1)[:, None] + 1e-9
+        i = cKDTree(L).query(X)[1]
+        way = X - L[i]
+        way -= (way * t[i]).sum(1)[:, None] * t[i]
+        way /= np.linalg.norm(way, axis=1)[:, None] + 1e-9
+        by = np.interp(s, v if v[-1] > v[0] else v[::-1], lack if v[-1] > v[0] else lack[::-1])
+        C[tail] = X + way * by[:, None]
+        out.append(dict(line=tail, beside=lead, kind="waist", narrow_mm=round(float(w[k]), 1), shoulder_mm=round(float(level[k]), 1), moves_mm=round(float(by.max()), 1), xyz_mm=X[int(np.argmax(by))].round().astype(int).tolist()))
+    return out
 
 
 def run_on(C, least=0.6, most=7.0, reach=160.0):

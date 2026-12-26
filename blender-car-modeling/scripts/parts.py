@@ -157,6 +157,24 @@ class Car:
             out.append(O + d * t[i] + n / np.linalg.norm(n) * sink)
         return np.array(out)
 
+    def seen(self, obs, y=None):
+        """Where a point lies that was clicked in several photos: {"P1": [x, y], ..}. y: how far out it is, if that is known better. -> place on the +y half, mm by which the photos disagree"""
+        rows, rhs, eyes = [], [], []
+        for v, px in obs.items():
+            check(v in self.cameras, "parts: no camera " + str(v) + ". Give cameras: the solved camera file")
+            cam = self.cameras[v]
+            M, c = np.asarray(cam["matrix_world"], float), cam.get("principal", [cam["width"] / 2, cam["height"] / 2])
+            d = M[:3, :3] @ [(px[0] - c[0]) / cam["f_px"], -(px[1] - c[1]) / cam["f_px"], -1.0]
+            side = [1, -1 if M[1, 3] < 0 else 1, 1]  # both sides of the car are alike
+            o, d = M[:3, 3] * 1000 * side, d / np.linalg.norm(d) * side
+            Q = np.eye(3) - np.outer(d, d)
+            rows.append(Q), rhs.append(Q @ o), eyes.append((o, Q))
+        if y is not None:
+            rows.append(np.diag([0, 100.0, 0])), rhs.append([0, 100.0 * y, 0])
+        check(len(obs) > 1 or y is not None, "parts: one photo does not say how far away a point is. Click it in a second one")
+        X = np.linalg.lstsq(np.vstack(rows), np.concatenate(rhs), rcond=None)[0]
+        return X, max(float(np.linalg.norm(Q @ (X - o))) for o, Q in eyes)
+
     def out(self, P, k=12):
         """Which way is out of the skin at these points"""
         _, i = self.tree.query(P, k=k)
@@ -540,15 +558,23 @@ def lathe(profile, n=96):
 
 @kind
 def wheel(car, p):
-    """centre_mm, tyre "215/45R18", spokes: a real tyre section, a rim barrel, twin spokes, disc and caliper"""
+    """centre_mm, tyre "215/45R18", spokes: a real tyre section, a rim barrel, twin spokes, disc and caliper.
+    hub: the middle of the cap clicked in two photos or more says where the wheel stands along the car and how high, centre_mm then only how far out.
+    arm: the outline of one spoke as read off a photo from the side, in parts of the rim radius: r, left, right. fork: from which r on its groove opens like a V, deep_mm there,
+    ridge: how much of the width stays high on each side of it, crease_mm: how deep the groove is before"""
     try:
         w, rest = p.get("tyre", "215/45R18").upper().split("/")
         asp, inch = rest.split("R")
         w, asp, rr = float(w), float(asp), float(inch) * 12.7
     except ValueError:
         check(False, 'wheel: write tyre as "215/45R18"')
-    h, C, name = w * asp / 100, np.asarray(p["centre_mm"], float), p["name"]
+    h, C, name = w * asp / 100, np.array(p["centre_mm"], float), p["name"]
     R, b = rr + h, w / 2
+    if p.get("hub"):
+        X, miss = car.seen(p["hub"], C[1] + b * p.get("face", 0.66) + 13)
+        check(miss < 25, f"{name}: the photos disagree by {miss:.0f} mm about the middle of the wheel. Click the cap again")
+        car.told.append(dict(wheel=name, centre_mm=[round(float(X[0]), 1), float(C[1]), round(float(X[2]), 1)], moved_mm=round(float(np.hypot(X[0] - C[0], X[2] - C[2])), 1), photos_disagree_mm=round(miss, 1)))
+        C[[0, 2]] = X[[0, 2]]
     out = []
     half = [[rr + 10, b * 0.80], [rr + 15, b * 0.90], [rr + 0.21 * h, b * 0.965], [rr + 0.24 * h, b * 0.995], [rr + 0.27 * h, b * 0.985], [rr + 0.42 * h, b * 1.01], [rr + 0.62 * h, b * 1.005], [rr + 0.66 * h, b * 1.012], [rr + 0.69 * h, b * 0.998], [rr + 0.80 * h, b * 0.97], [rr + 0.92 * h, b * 0.90], [R - 3.5, b * 0.80], [R - 1.2, b * 0.68]]
     tread, g = [], b * 0.05
@@ -575,7 +601,26 @@ def wheel(car, p):
     dip = np.interp(fine, [0, 0.12, 0.45, 1], [1, 5, 13, 36]) * p.get("dip", 1.0)
     rim_w = np.interp(fine, [0, 0.45, 1], [0.60, 0.46, 0.26])  # how much of each side the ridge takes
     arm = Mesh(name + " spokes", p.get("rim", "gloss black"), 1.6, 0, 20)
-    for j in range(k):
+    if p.get("arm"):
+        q = p["arm"]
+        check(set(q) >= {"r", "left", "right"} and len(q["r"]) == len(q["left"]) == len(q["right"]) > 1 and (np.diff(q["r"]) > 0).all(), f"{name}: arm holds r, left and right, equally long, r growing")
+        at = np.unique(np.r_[q["r"], q.get("fork", 0.66), np.linspace(q["r"][0], q["r"][-1], 13)])
+        L_, R_ = (np.interp(at, q["r"], q[n]) * rr for n in ("left", "right"))
+        deep, open_ = float(q.get("deep_mm", 11.0)), np.clip((at - q.get("fork", 0.66)) / (at[-1] - q.get("fork", 0.66)), 0, 1)
+        crease, g = float(q.get("crease_mm", 2.0)), float(q.get("crease_at", 0.0)) * rr
+        top = np.interp(at, [at[0], at[0] + 0.1, 0.75, at[-1]], [2, 3, -3, -6]) + face
+        rows_ = []
+        for l, u, o, z in zip(L_, R_, open_, top):
+            m = float(q.get("ridge", 0.2)) * (u - l)  # how much of the spoke stays high on both sides of the V
+            a, c = (1 - o) * (g - 5) + o * (l + m), (1 - o) * (g + 5) + o * (u - m)
+            d, s_ = crease + o * deep, 4 + 6 * o
+            m_ = (a + c) / 2
+            rows_.append([(l, z - 36), (l, z - 6), (l + 5, z), (a, z), (min(a + s_, m_ - 0.5), z - d), (m_, z - d), (max(c - s_, m_ + 0.5), z - d), (c, z), (u - 5, z), (u, z - 6), (u, z - 36)])
+        for j in range(k):
+            a = 2 * np.pi * (j / k) + np.radians(p.get("turn_deg", 90))
+            e, s = np.array([np.cos(a), 0, np.sin(a)]), np.array([-np.sin(a), 0, np.cos(a)])
+            arm.add(*grid(np.array([[e * x * rr + s * t + [0, z, 0] for t, z in row] for x, row in zip(at, rows_)])))
+    for j in range(k if not p.get("arm") else 0):
         a = 2 * np.pi * (j / k) + np.radians(p.get("turn_deg", 90))
         e, s = np.array([np.cos(a), 0, np.sin(a)]), np.array([-np.sin(a), 0, np.cos(a)])
         X = []
@@ -827,11 +872,11 @@ def run(src, dst, background):
     spec = read(src)
     check(set(spec) <= {"body", "parts", "materials", "drop", "cover", "cameras", "draft"}, "parts.json holds body, parts, and if needed materials, drop, cover, cameras, draft")
     folder = (src.parent / spec["body"]).resolve(strict=True)
-    wobbly = [f"{i['where']} {i.get('deg')} deg" for i in read(folder / "report.json").get("issues", []) if i["code"] in ("SHEET_WAVY", "SHEET_BLOTCHED", "SHEET_NICKED") and i["severity"] == "FAIL"] if (folder / "report.json").exists() else []
+    wobbly = [f"{i['where']} {i['deg']} deg" if i.get("deg") else f"{i['where']} {i.get('mm')} mm" for i in read(folder / "report.json").get("issues", []) if i["code"] in ("SHEET_HOLLOW", "SHEET_WAVY", "SHEET_BLOTCHED", "SHEET_NICKED") and i["severity"] == "FAIL"] if (folder / "report.json").exists() else []
     check(not wobbly or spec.get("draft"), "This body has wobbly faces: " + ", ".join(wobbly[:6]) + ". Cure them first (references/finish.md). To look at parts on it meanwhile say draft: true. A draft is never handed over")
     cams = read((src.parent / spec["cameras"]).resolve(strict=True)) if spec.get("cameras") else {}
     car, made, names = Car(folder, cams.get("cameras", cams)), [], set()
-    car.home = src.parent
+    car.home, car.told = src.parent, []
     for p in spec["parts"]:
         k = p.get("type")
         check(k in KINDS, "parts: type is one of " + ", ".join(sorted(KINDS)))
@@ -856,6 +901,6 @@ def run(src, dst, background):
     if wobbly:
         flag(issues, "SHEET_WAVY", ", ".join(wobbly[:6]), "Draft on a body with wobbly faces. asset does not take it")
     report = dict(status=result(issues), scope="Parts bolted to the body, made from detail lines and numbers. Sizes that no photo shows are estimates.", issues=issues,
-                  brief=dict(parts=len(spec["parts"]), meshes=len(made), faces=faces, quads_percent=round(100 * quads / max(faces, 1)), result="Car.blend"))  # fmt: skip
+                  brief=dict(parts=len(spec["parts"]), meshes=len(made), faces=faces, **({"wheels": car.told} if car.told else {}), quads_percent=round(100 * quads / max(faces, 1)), result="Car.blend"))  # fmt: skip
     write(dst / "report.json", report)
     return report

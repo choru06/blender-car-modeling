@@ -1,0 +1,220 @@
+"""The loop that measures, mends and builds again, with tools that only pretend. What counts is what it keeps, what it throws away and what it says about it"""
+
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+import cv2 as cv
+import numpy as np
+
+HERE = Path(__file__).resolve().parents[1]
+SCRIPTS = next(p for p in (HERE / "scripts", HERE / "blender-car-modeling" / "scripts") if p.exists())
+sys.path.insert(0, str(SCRIPTS))
+
+import converge  # noqa: E402
+import shots  # noqa: E402
+
+
+class Shop:
+    """Bodies are numbers in a plan. pull halves what lies beside, strength halves what the creases lack. Some of what they propose does not build, some of it has a price"""
+
+    def __init__(self, breaks=(), price=None, fails=False):
+        self.calls, self.breaks, self.price, self.fails, self.built = [], set(breaks), price, fails, 0
+
+    def __call__(self, action, spec, folder):
+        folder = Path(folder)
+        self.calls.append(action)
+        folder.mkdir(parents=True)
+        read, put = lambda f: json.loads(Path(f).read_text()), lambda f, x: Path(f).write_text(json.dumps(x))
+        out = dict(status="PASS", issues=[])
+        if action == "live":
+            self.built += 1
+            if self.built in self.breaks:
+                raise RuntimeError("live: sides do not close")
+            state = read(spec)["state"]
+            put(folder / "state.json", state)
+            out["issues"] = [dict(code="SHEET_WAVY", severity="REVIEW", where="Hood")] * state["bad"]
+            out["structure"] = dict(roles=dict(Hood="hood"))
+        elif action == "witness":
+            state = read(Path(spec["body"]) / "state.json")
+            out["lines"] = [dict(line=f"L{i}", photos=3, planned_mm=4, says="joint", off_mm=state["mm"]) for i in range(5)]
+            out["outline"], out["asked"] = [dict(photo="P1", off_mm=state["rim"])], dict(body=spec["body"])
+        elif action == "strength":
+            state = read(Path(spec["body"]) / "state.json")
+            put(folder / "turns.json", [dict(line="C", crowded=False, pieces=[dict(lacks_deg=state["deg"], unsure_deg=1, photos=3)] * 3)])
+            if spec.get("plan"):
+                plan = read(spec["plan"])
+                plan["state"]["deg"] /= 2
+                put(folder / "live.json", plan)
+        elif action == "pull":
+            plan, share = read(spec["plan"]), spec["share"]
+            stay = spec.get("stay") == ["*"]
+            for k in ("rim",) if stay else ("mm", "rim"):
+                plan["state"][k] *= 1 - 0.5 * share
+            plan["state"]["bad"] += self.price or 0
+            put(folder / "live.json", plan)
+            put(folder / "cameras.json", {"cameras": {}})
+            out["status"] = "FAIL" if self.fails and not stay else "PASS"
+        put(folder / "report.json", out)
+        return out
+
+
+class Converge(unittest.TestCase):
+    def go(self, shop, **more):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "live.json").write_text(json.dumps(dict(state=dict(mm=4.0, rim=6.0, deg=12.0, bad=1))))
+            (tmp / "cams.json").write_text(json.dumps({"cameras": {}}))
+            (tmp / "p.jpg").write_bytes(b"x")
+            (tmp / "c.json").write_text(json.dumps(dict(plan="live.json", cameras="cams.json", images={"P1": "p.jpg"}, pictures=False, **more)))
+            (tmp / "out").mkdir()
+            report = converge.run((tmp / "c.json").resolve(), (tmp / "out").resolve(), shop)
+            best = json.loads((tmp / "out" / "best" / "live.json").read_text())["state"]
+            self.assertTrue((tmp / "out" / "best" / "cameras.json").exists())
+        return report, best
+
+    def test_it_goes_on_from_the_best(self):
+        report, best = self.go(Shop(), rounds=3)
+        self.assertEqual([r["kept"] for r in report["rounds"]], [True] * 4)
+        self.assertAlmostEqual(best["mm"], 0.5)
+        self.assertAlmostEqual(best["deg"], 1.5)
+        self.assertLess(report["brief"]["best"]["outline_mm"], report["brief"]["first"]["outline_mm"])
+
+    def test_a_plan_that_does_not_build_is_tried_half_the_way(self):
+        report, best = self.go(Shop(breaks=[2]), rounds=1)
+        self.assertEqual([(r["round"], r["kept"]) for r in report["rounds"]], [("0", True), ("1", False), ("1-half", True)])
+        self.assertIn("did not build", report["rounds"][1]["why"])
+        self.assertAlmostEqual(best["mm"], 3.0)
+
+    def test_nearer_lines_do_not_buy_wobbly_sheets(self):
+        report, best = self.go(Shop(price=4), rounds=5)
+        kept = [r for r in report["rounds"] if r["kept"]]
+        self.assertTrue(all("pull" not in r["did"] for r in kept))
+        self.assertLessEqual(best["bad"], 1)
+        self.assertLess(best["deg"], 12, "what the creases lacked was mended all the same")
+
+    def test_lines_that_are_as_good_as_the_photos_stay(self):
+        report, best = self.go(Shop(fails=True), rounds=1, moves=[["pull"]])
+        self.assertEqual((best["mm"], best["rim"]), (4.0, 3.0))
+        self.assertEqual(report["rounds"][1]["did"], ["outline"])
+
+    def test_it_goes_on_where_an_earlier_run_stopped(self):
+        """The best body of the first run is not built and not measured again"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp, shop = Path(tmp).resolve(), Shop()
+            (tmp / "live.json").write_text(json.dumps(dict(state=dict(mm=4.0, rim=6.0, deg=12.0, bad=1))))
+            (tmp / "cams.json").write_text(json.dumps({"cameras": {}}))
+            (tmp / "p.jpg").write_bytes(b"x")
+            ask = dict(images={"P1": "p.jpg"}, pictures=False, rounds=1)
+            for name, more in (("one", dict(plan="live.json", cameras="cams.json")), ("two", {"from": "one"})):
+                (tmp / f"{name}.json").write_text(json.dumps({**ask, **more}))
+                (tmp / name).mkdir()
+                (tmp / name / "report.json").unlink(missing_ok=True)
+                report = converge.run(tmp / f"{name}.json", tmp / name, shop)
+            self.assertEqual(shop.calls.count("live"), 3)
+            self.assertAlmostEqual(json.loads((tmp / "two" / "best" / "live.json").read_text())["state"]["mm"], 1.0)
+            self.assertEqual(report["rounds"][0]["joints_mm"], 2.0)
+
+    def test_nothing_better_is_said(self):
+        report, best = self.go(Shop(price=9), rounds=2, moves=[["pull"]])
+        self.assertEqual(best, dict(mm=4.0, rim=6.0, deg=12.0, bad=1))
+        self.assertEqual([i["code"] for i in report["issues"]], ["NOTHING_BETTER"])
+
+
+class Stopped(unittest.TestCase):
+    def test_a_command_the_system_killed_runs_again(self):
+        """Out of memory says nothing about the car. Once more, and only then is the round lost"""
+        import subprocess
+        from types import SimpleNamespace
+        from unittest import mock
+
+        import car
+
+        for kills in (1, 2):
+            with tempfile.TemporaryDirectory() as tmp:
+                out, left = Path(tmp) / "strength", [kills]
+
+                def run(cmd, **_):
+                    out.mkdir(parents=True, exist_ok=False)
+                    if left[0]:
+                        left[0] -= 1
+                        return SimpleNamespace(returncode=-9, stdout="")
+                    (out / "report.json").write_text('{"status": "PASS"}')
+                    return SimpleNamespace(returncode=0, stdout="")
+
+                with mock.patch.object(subprocess, "run", run):
+                    if kills == 1:
+                        self.assertEqual(car.another("blender")("strength", {}, out)["status"], "PASS")
+                    else:
+                        self.assertRaisesRegex(RuntimeError, "memory", car.another("blender"), "strength", {}, out)
+
+
+class Brittle:
+    """A body with one line that belongs 4 mm higher. Pull says so, but the metal near x = 500 breaks as soon as the line moves there"""
+
+    def __call__(self, action, spec, folder):
+        folder = Path(folder)
+        folder.mkdir(parents=True)
+        put = lambda f, x: Path(f).write_text(json.dumps(x))
+        plan_of = lambda f: (json.loads(Path(f).read_text()), Path(f).parent)
+        out = dict(status="PASS", issues=[])
+        if action == "live":
+            plan, at = plan_of(spec)
+            X = np.array(json.loads((at / plan["lines"]).read_text())["A"])
+            put(folder / "A.json", X.tolist())
+            if np.interp(500, X[:, 0], X[:, 2]) > 902:
+                out["issues"] = [dict(code="SHEET_NICKED", severity="FAIL", where="Hood", at_mm=[500, 700, 900])]
+        elif action == "witness":
+            X = np.array(json.loads((Path(spec["body"]) / "A.json").read_text()))
+            out["lines"] = [dict(line="A", photos=3, planned_mm=4, says="joint", off_mm=float(abs(z - 904))) for z in X[:, 2]]
+        elif action == "pull":
+            plan, at = plan_of(spec["plan"])
+            X = np.array(json.loads((at / plan["lines"]).read_text())["A"])
+            put(folder / "lines.json", {"A": (X + [0, 0, 4]).tolist()})
+            put(folder / "live.json", {**plan, "lines": "lines.json", "nodes": dict(a=[500.0, 700, 904], b=[0.0, 700, 904])})
+            put(folder / "cameras.json", {"cameras": {}})
+        put(folder / "report.json", out)
+        return out
+
+
+class Mended(unittest.TestCase):
+    def test_what_broke_stays_as_it_was_and_the_rest_is_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp).resolve()
+            put = lambda f, x: (tmp / f).write_text(json.dumps(x))
+            put("lines.json", {"A": [[x, 700, 900] for x in range(0, 2001, 20)]})
+            put("live.json", dict(lines="lines.json", nodes=dict(a=[500, 700, 900], b=[0, 700, 900]), panels={}, folds={"A": dict(turn_deg=5)}))
+            put("cams.json", {"cameras": {}})
+            (tmp / "p.jpg").write_bytes(b"x")
+            put("c.json", dict(plan="live.json", cameras="cams.json", images={"P1": "p.jpg"}, pictures=False, rounds=1, moves=[["pull"]]))
+            (tmp / "out").mkdir()
+            report = converge.run(tmp / "c.json", tmp / "out", Brittle())
+            self.assertEqual([(r["round"], r["kept"]) for r in report["rounds"]], [("0", True), ("1", False), ("1-mended", True)])
+            plan = json.loads((tmp / "out" / "best" / "live.json").read_text())
+            X = np.array(json.loads((tmp / "out" / "best" / plan["lines"]).resolve().read_text())["A"])
+            self.assertAlmostEqual(float(np.interp(500, X[:, 0], X[:, 2])), 900)
+            self.assertAlmostEqual(float(X[-1, 2]), 904)
+            self.assertLess(np.abs(np.diff(X[:, 2], 2)).max(), 0.15, "it goes over from one to the other calmly")
+            self.assertEqual((plan["nodes"]["a"][2], plan["nodes"]["b"][2]), (900, 904))
+
+
+class Shots(unittest.TestCase):
+    def test_the_same_place_is_cut_out_of_photo_and_picture(self):
+        """The picture shows a box of the photo at another scale. A mark on the car has to come out in the middle of both squares"""
+        M = np.eye(4)
+        M[:3, :3], M[:3, 3] = [[1, 0, 0], [0, 0, -1], [0, 1, 0]], [0, -4, 1]
+        c = dict(matrix_world=M.tolist(), f_px=1000.0, width=1200, height=800)
+        P = np.array([300.0, 0, 1200])  # 4 m away: 75 px to the right of the middle, 50 up
+        photo = np.zeros((800, 1200, 3), np.uint8)
+        cv.circle(photo, (675, 350), 6, (255,) * 3, -1)
+        box, k = [400, 200], 1.7
+        part = cv.warpAffine(photo, np.array([[k, 0, -box[0] * k], [0, k, -box[1] * k]]), (900, 700))
+        for im, z, b in ((photo, 1.0, [0, 0]), (part, k, box)):
+            y, x = np.nonzero(shots.cut(im, z, b, c, P, 200.0)[..., 0] > 128)
+            self.assertLess(np.hypot(x.mean() - shots.SIDE / 2, y.mean() - shots.SIDE / 2), 2.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

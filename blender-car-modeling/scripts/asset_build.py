@@ -266,6 +266,15 @@ for n, level in enumerate(ask["levels"]):
     scene.collection.children.link(col)
     root = bpy.data.objects.new(f"{ask['name']}_LOD{n}", None)
     col.objects.link(root)
+    if n == 0:  # a car stands on its wheels. The frame it was drawn in may lean by a degree against the road
+        feet = sorted((float(b[:, 0].mean()), float(b[:, 2].min())) for b in (box(m) for k, m in bags.items() if k[0] in wheels))
+        stand = Matrix.Identity(4)
+        if len(feet) > 1 and feet[-1][0] - feet[0][0] > 1:
+            mid = (feet[0][0] + feet[-1][0]) / 2
+            (xf, zf), (xr, zr) = (np.mean([f for f in feet if (f[0] < mid) == front], 0) for front in (True, False))
+            stand = Matrix.Rotation(float(np.arctan2(zr - zf, xr - xf)), 4, "Y")
+            stand = Matrix.Translation((0, 0, -(stand @ Vector((xf, 0, zf))).z)) @ stand
+    root.matrix_world = stand
     count = 0
     for k, meshes in sorted(bags.items()):
         if k not in spots:

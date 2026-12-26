@@ -557,7 +557,7 @@ def _from(plan, f, dst):
     return os.path.relpath((Path(plan).resolve().parent / f).resolve(), Path(dst).resolve()).replace(os.sep, "/")
 
 
-def rebased(d, old, new, keys=("lines", "cameras", "details", "paint", "surface", "images", "body")):
+def rebased(d, old, new, keys=("lines", "cameras", "details", "paint", "surface", "images", "body", "net")):
     """A live file that goes to another folder: whatever names a file beside the old place is named from the new one"""
     old, new = Path(old).resolve(), Path(new).resolve()
 

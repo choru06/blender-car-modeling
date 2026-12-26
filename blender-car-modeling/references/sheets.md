@@ -6,9 +6,10 @@ The skin of a car is a few large, calm sheets that cross in the drawn edges. `li
 2. Each sheet is one stiff function with few numbers. Around the corners of the car it gets more of them, along the flank few.
 3. All sheets and all lines are solved together. A line stays where the photos show it (photo_mm) and gives way in depth (depth_mm), as a whole and calmly.
 4. The sheets hold on to the entire line, not only to the points of the net.
-5. With paint, the light in the photos bends the sheets as well.
-6. A sheet too stiff for its lines gets more numbers. If that does not help it gets them taken away again, because then the lines contradict each other and more numbers would only make waves.
-7. The net is set down on the result: points between lines on their sheet, points of an edge where two sheets cross.
+5. With paint, the light in the photos bends the sheets as well. It speaks of what is smaller than a sheet: a hollow, a crown between two lines. How light the sky is at one end of the car and at the other nobody knows, so every sheet may drift slowly in every picture. Where a sheet as a whole lies is said by its lines and by the outlines, never by the light.
+6. Where two sheets meet in a line with turn_deg they take that turn as a whole.
+7. A sheet too stiff for its lines gets more numbers. If that does not help it gets them taken away again, because then the lines contradict each other and more numbers would only make waves.
+8. The net is set down on the result: points between lines on their sheet, points of an edge where two sheets cross.
 
 Usually nothing has to be set. When something is wrong:
 
@@ -24,6 +25,7 @@ Usually nothing has to be set. When something is wrong:
 | --- | --- |
 | cuts | Lines that are cut into finished metal and never shape it: door shuts, glass in its seal, the fuel door. ["DoorF", "GlassF_*"] |
 | rim | rim.json of [settle](settle.md): where the photos show the metal against the background. The sheets come out, or go back, to it. [pull](witness.md) writes a newer one. Its readings that several photos share are marked agreed: they are followed even where they lie far from what lines and light alone would give |
+| crown | Panels that are one bowl and never hollow. By itself all with the role roof, windscreen, rear or side glass in anatomy. [] turns it off, for a roof with pressed ribs name the smooth part |
 | certain | certain.json of `adjust`: how well each line point is known, every way on its own. Used while lines are still being settled |
 | sheets | Name the panels that are one surface, when `live` put them together wrongly. The names are free |
 | over | What a sheet is a height over: side, top, flat, or belt, a ring around the car for sheets that turn a corner |

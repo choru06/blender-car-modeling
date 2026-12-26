@@ -4,10 +4,12 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 import cv2 as cv
 import numpy as np
+from scipy.special import erf
 
 HERE = Path(__file__).resolve().parents[1]
 SCRIPTS = next(p for p in (HERE / "scripts", HERE / "blender-car-modeling" / "scripts") if p.exists())
@@ -40,8 +42,12 @@ def width_at(x, second):
     return np.where(x < 250, 8.0, second)
 
 
-def photo(cam, second=8.0):
-    """What this camera sees of the panel: light metal, a dark joint, sharp only as far as pixels go"""
+def true_ledge(x):
+    return 750 + 8 + 3 * np.cos(x / 300)
+
+
+def photo(cam, second=8.0, ledge=False):
+    """What this camera sees of the panel: light metal, a dark joint, sharp only as far as pixels go. ledge: above it the metal looks to the sky"""
     k = 4
     M = np.array(cam["matrix_world"])
     u, v = np.meshgrid((np.arange(SIZE[0] * k) + 0.5) / k - 0.5, (np.arange(SIZE[1] * k) + 0.5) / k - 0.5)
@@ -49,6 +55,7 @@ def photo(cam, second=8.0):
     t = (0.8 - M[1, 3]) / d[..., 1]
     x, z = (M[0, 3] + t * d[..., 0]) * 1000, (M[2, 3] + t * d[..., 2]) * 1000
     lin = 0.35 + 0.1 * z / 1000
+    lin = np.where(ledge & (z > true_ledge(x)), 1.6 * lin, lin)
     lin = np.where(np.abs(z - true_joint(x)) < width_at(x, second) / 2, 0.035, lin)
     lin = np.where((np.abs(x) < 1000) & (z > 0) & (z < 1000), lin, 0.15)
     lin = cv.GaussianBlur(cv.resize(lin.astype(np.float32), SIZE, interpolation=cv.INTER_AREA), (0, 0), 0.6)
@@ -57,7 +64,7 @@ def photo(cam, second=8.0):
     return np.repeat((np.clip(g, 0, 1) * 255).round().astype(np.uint8)[..., None], 3, 2)
 
 
-def world(folder, second=8.0, planned=4.0):
+def world(folder, second=8.0, planned=4.0, ledge=False):
     """A finished body with one line, drawn straight and in the wrong place, and its photos"""
     body = folder / "body"
     body.mkdir()
@@ -67,18 +74,24 @@ def world(folder, second=8.0, planned=4.0):
     i = np.arange(n * n).reshape(n, n)
     q = np.stack([i[:-1, :-1], i[1:, :-1], i[1:, 1:], i[:-1, 1:]], -1).reshape(-1, 4)  # looks to +y
     panel = np.where(P[q].mean(1)[:, 2] < 500, "Low", "High")
+    panel = np.where(ledge & (P[q].mean(1)[:, 2] > 750), "Top", panel)
     np.savez(body / "finished.npz", points=P, quads=q, kind=np.zeros(len(q), np.int8), panel=panel)
     line = [[float(t), 800.0, 500.0] for t in np.linspace(-700, 700, 60)]
-    (body / "lines.json").write_text(json.dumps({"Gap": line}))
+    lines = {"Gap": line, **({"Ledge": [[p[0], 800.0, 750.0] for p in line]} if ledge else {})}
+    (body / "lines.json").write_text(json.dumps(lines))
     (body / "gaps.json").write_text(json.dumps([{"line": "Gap", "mm": planned}]))
-    nodes = {"a": line[0], "b": line[-1]}
+    nodes = {"a": line[0], "b": line[-1], **({"c": lines["Ledge"][0], "d": lines["Ledge"][-1]} if ledge else {})}
     (body / "nodes.json").write_text(json.dumps(nodes))
+    (body / "report.json").write_text(json.dumps({"character_lines": [{"line": "Ledge", "asked_radius_mm": 4, "turn_deg": 30}]}))
     cams = {"P1": camera(0, 700, 2400), "P2": camera(-1500, 1300, 2300), "P3": camera(1600, 400, 2300), "P4": camera(500, 1500, 2300)}
     for v, c in cams.items():
-        cv.imwrite(str(folder / f"{v}.png"), photo(c, second))
+        cv.imwrite(str(folder / f"{v}.png"), photo(c, second, ledge))
     (folder / "request.json").write_text(json.dumps({"cameras": cams, "images": {v: f"{v}.png" for v in cams}}))
-    (folder / "drawn.json").write_text(json.dumps({"Gap": line}))
+    (folder / "drawn.json").write_text(json.dumps(lines))
     plan = {"lines": "drawn.json", "cameras": "request.json", "nodes": nodes, "panels": {"Low": ["Gap: a > b"], "High": ["Gap: b > a"]}, "look": [["*", "paint"]], "gaps": {"Gap": planned}, "edits": []}
+    if ledge:
+        plan["panels"] = {"Low": ["Gap: a > b"], "High": ["Gap: b > a", "Ledge: c > d"], "Top": ["Ledge: d > c"]}
+        plan["folds"] = {"Ledge": {"radius_mm": 4}}
     (folder / "live.json").write_text(json.dumps(plan))
     (folder / "witness.json").write_text(json.dumps({"body": "body", "cameras": "request.json", "images": "request.json"}))
     (folder / "w").mkdir()
@@ -149,6 +162,27 @@ class Pull(unittest.TestCase):
             self.assertTrue((t / "p" / plan["cameras"]).exists())
 
 
+    def test_a_sharp_edge_goes_to_where_the_light_jumps(self):
+        """No joint and no other material, only metal that turns on a tight radius. The same edge drawn as a soft crease goes with its neighbours"""
+        for radius in (4, 30):
+            with tempfile.TemporaryDirectory() as t:
+                t = Path(t)
+                row = next(r for r in world(t, ledge=True)["lines"] if r["line"] == "Ledge")
+                self.assertLess(abs(row["edge_mm"] - np.mean(true_ledge(np.linspace(-700, 700, 99)) - 750)), 1.0)
+                plan = json.loads((t / "live.json").read_text())
+                plan["folds"]["Ledge"]["radius_mm"] = radius
+                (t / "live.json").write_text(json.dumps(plan))
+                (t / "pull.json").write_text(json.dumps({"plan": "live.json", "witness": "w", "unseen": 1, "cameras_stay": True}))
+                (t / "p").mkdir()
+                r = pull.run(t / "pull.json", t / "p")
+                P = np.array(json.loads((t / "p" / "lines.json").read_text())["Ledge"])
+                off = np.abs(P[:, 2] - true_ledge(P[:, 0]))
+                self.assertEqual(r["lines"]["Ledge"]["kind"], "step" if radius == 4 else None)
+                if radius == 4:
+                    self.assertLess(np.median(off), 1.2)
+                    self.assertLess(off.max(), 3.0)
+
+
 class Rules(unittest.TestCase):
     def test_two_lines_do_not_fall_for_one_edge(self):
         x = np.arange(0, 400, 4.0)
@@ -164,6 +198,9 @@ class Rules(unittest.TestCase):
         self.assertEqual(pull.kinds_of(plan, seen), {"Gap": "dark", "Trim": "step"})
         askew = [dict(line="Gap", planned_mm=4, says="unclear", gap_mm=None, share=0.57, photos=6, seen_mm=10.4)]
         self.assertEqual(pull.kinds_of(plan, askew), {"Gap": "dark"})
+        edge = [dict(line="Crease", planned_mm=None, says="no joint", share=0.0, photos=5)]
+        for fold, kind in (({"radius_mm": 5}, "step"), ({"radius_mm": 14}, None), ({"radius_mm": 5, "turn_deg": [2, 3]}, None), ({"radius_mm": 5, "step_mm": 6}, None)):
+            self.assertEqual(pull.kinds_of({**plan, "folds": {"Crease": fold}}, edge).get("Crease"), kind, fold)
 
     def test_corner_lies_on_the_line_that_runs_through(self):
         x = np.linspace(0, 400, 101)
@@ -249,6 +286,22 @@ def around(turn, away=3000.0):
     return dict(width=SIZE[0], height=SIZE[1], f_px=1500.0, principal=[SIZE[0] / 2, SIZE[1] / 2], matrix_world=M.tolist())
 
 
+class Slot(unittest.TestCase):
+    def test_black_glass_does_not_pull_the_joint_over(self):
+        """A joint 6 mm wide between paint and black glass. The darkest line leans over to the glass, the joint does not"""
+        u = np.arange(-34, 34.25, witness.STEP)
+        x = 100 * np.sin(np.arange(60) / 30) / 40  # the drawn line lies up to 2.5 mm beside it
+        edge = lambda at: 0.5 * (1 + erf((u[None] - at[:, None]) / (np.sqrt(2) * 1.8)))
+        lin = 0.42 * (1 - edge(x - 3)) + 0.055 * edge(x + 3) + 0.004
+        I = (lin + np.random.default_rng(2).normal(0, 0.002, lin.shape)).astype(np.float32)
+        darkest = u[np.argmin(cv.GaussianBlur(I, (0, 0), 1.5)[:, 40:-40], 1) + 40]
+        at = x + 2.0  # as far off as the strongest contrast lets it be
+        self.assertLess(np.abs(at + pull.slot(I, at, u, 2.5) - x).mean(), 0.6)
+        self.assertLess(np.abs(np.median(darkest - x)), 3.0)
+        both = 0.42 * (1 - edge(x - 3)) + 0.40 * edge(x + 3) + 0.004
+        self.assertLess(np.abs(pull.slot(both.astype(np.float32), x, u, 2.5)).mean(), 0.3, "between two lit sheets it was right before")
+
+
 class Brink(unittest.TestCase):
     def looks(self, r, seen, turns=(-0.5, 0.0, 0.5)):
         X, q = ball(r)
@@ -273,6 +326,36 @@ class Brink(unittest.TestCase):
         rail = {e.name: witness.light(before(e.e.cam, 409.0)) for e in eyes}  # the picture of the model ends there as well, so something stands before the sheet
         self.assertFalse([p for r in brink.run(eyes, rail, 500.0) for p in r["places"]])
 
+    def test_the_last_edge_counts_not_the_strongest(self):
+        """The end of the car is a thin bright edge before a grey sky, and beside it lies black rubber: the strongest contrast is inside, 6 mm before the end. Behind it all stands a hedge"""
+        eyes = self.looks(400.0, 409.0)
+        rng = np.random.default_rng(4)
+        for e in eyes:
+            cam = e.e.cam
+            g = np.full((SIZE[1], SIZE[0]), 150.0, np.float32) + cv.GaussianBlur(rng.normal(0, 260, (SIZE[1], SIZE[0])).astype(np.float32), (0, 0), 4)
+            for r, tone in ((409.0, 235), (403.0, 8), (396.0, 90)):
+                g = np.where(before(cam, r)[..., 0] < 150, tone, g).astype(np.float32)
+            e.lin = witness.light(np.repeat(np.clip(cv.GaussianBlur(g, (0, 0), 0.7), 0, 255).astype(np.uint8)[..., None], 3, 2))
+        rows = brink.run(eyes, {}, 500.0)
+        self.assertTrue(all(abs(r["off_mm"] - 9) < 1.5 for r in rows), [r["off_mm"] for r in rows])
+
+    def test_a_picture_without_a_background_knows_where_the_model_ends(self):
+        """The model ends 1.5 mm outside its own sheet on one side of the picture, and a rail stands on the other. Neither can be seen in a dark picture before a dark wall, both are in the mask"""
+        eyes = self.looks(400.0, 409.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            twins = {}
+            for e in eyes:
+                own = np.where(np.arange(SIZE[0])[None, :, None] < SIZE[0] / 2, before(e.e.cam, 401.5), before(e.e.cam, 420.0))
+                rgba = np.dstack([np.full(own.shape, 30, np.uint8), np.where(own[..., 0] < 150, 255, 0).astype(np.uint8)])
+                f = Path(tmp) / f"{e.name}.png"
+                cv.imwrite(str(f), rgba)
+                shown, twins[e.name] = witness.twin(f)
+                self.assertEqual(shown.shape, (SIZE[1], SIZE[0], 3))
+            rows = brink.run(eyes, twins, 500.0)
+        for r in rows:
+            self.assertLess(abs(r["off_mm"] - 7.5), 1.5, "measured from where the model really ends")
+            self.assertTrue(all(max(p["px"][0][0][0], p["px"][0][-1][0]) < SIZE[0] / 2 + 12 for p in r["places"]), "and not a word about the side with the rail")
+
     def test_photos_agree_and_one_tree_does_not_count(self):
         eyes = self.looks(400.0, 409.0)
         x = np.linspace(-400, 400, 101)
@@ -289,6 +372,34 @@ class Brink(unittest.TestCase):
         i = int(np.argmin([np.sort(np.linalg.norm(middle - m, axis=1))[2] for m in middle]))
         wrong = [dict(o, off=o["off"] - 16) if j == i else o for j, o in enumerate(rims)]
         self.assertGreaterEqual(brink.agreed(wrong, none, ["P0", "P1", "P2"])[1]["contradicted"], 1)
+
+    def test_a_rail_in_front_of_the_roof_is_not_the_roof(self):
+        """Five photos see a roof that is 4 mm too low in front and 6 mm too high behind. Two of them end at a rail for a hand's breadth, 18 mm above, and agree with each other"""
+        rng, rims = np.random.default_rng(3), []
+        for photo, x in enumerate((-100.0, 0.0, 200.0, 500.0, 700.0)):
+            for left in (1, -1):
+                y = np.linspace(20, 480, 24) * left
+                at = np.c_[x + 0.2 * np.abs(y), y, 1600 - y**2 / 6000]
+                off = np.interp(at[:, 0], [-100, 700], [4, -6]) + rng.normal(0, 0.6, len(y))
+                if photo in (1, 2) and left > 0:
+                    off[12:18] = 18
+                rims.append(dict(photo=photo, at=at, off=off, cam=np.zeros((24, 7)), panel=["RoofC.1"] * 24, w=np.ones(24)))
+        keep = brink.one_sheet(rims, np.zeros((5, 7)))
+        self.assertEqual([int((~k).sum()) for k in keep], [0, 0, 6, 0, 6, 0, 0, 0, 0, 0])
+        self.assertFalse(keep[2][12:18].any())
+
+    def test_the_pillar_answers_for_the_pane(self):
+        """A photo shows the car 9 mm further out than the glass ends. Glass lies in its frame, so it is the pillar beside it that is too flat"""
+        eye = SimpleNamespace(e=SimpleNamespace(eye=np.array([0.0, 0, 4000.0])))
+        at = np.array([[x, 700.0, 1300.0] for x in np.linspace(-200, 200, 9)])
+        way, off = np.tile([0.0, 1, 0], (9, 1)), np.full(9, 9.0)
+        mid = np.array([[x, 703.0, 1290.0] for x in np.linspace(-250, 250, 11)] + [[x, 200.0, 1290.0] for x in np.linspace(-250, 250, 11)])
+        skin = mid, np.tile([0.0, 1, 0], (22, 1)), np.array(["Pillar"] * 11 + ["Hood"] * 11)
+        got = brink.instead(eye, at, way, off, np.array(["Glass"] * 9), {"Glass": {"Pillar"}}, skin)
+        self.assertEqual(set(got[3]), {"Pillar"})
+        self.assertTrue(np.allclose(got[2], 8.35, atol=0.1), got[2])  # from its own edge to the line of sight
+        self.assertIsNone(brink.instead(eye, at, way, -off, np.array(["Glass"] * 9), {"Glass": {"Pillar"}}, skin), "inside the glass is the glass itself")
+        self.assertIsNone(brink.instead(eye, at, way, off, np.array(["Hood"] * 9), {"Glass": {"Pillar"}}, skin))
 
 
 if __name__ == "__main__":

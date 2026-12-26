@@ -27,7 +27,7 @@ def run(src, dst, background):
     base = src.parent
     car = (base / spec["car"]).resolve(strict=True)
     told = car.parent / "report.json"
-    wobbly = [i["where"] for i in read(told).get("issues", []) if i["code"] in ("SHEET_WAVY", "SHEET_BLOTCHED", "SHEET_NICKED") and i["severity"] == "FAIL"] if told.exists() else []
+    wobbly = [i["where"] for i in read(told).get("issues", []) if i["code"] in ("SHEET_HOLLOW", "SHEET_WAVY", "SHEET_BLOTCHED", "SHEET_NICKED") and i["severity"] == "FAIL"] if told.exists() else []
     check(not wobbly, "The body has wobbly faces: " + ", ".join(wobbly[:6]) + ". No such car is handed over. See references/finish.md")
     groups = spec.get("groups") or USUAL
     for n, g in groups.items():

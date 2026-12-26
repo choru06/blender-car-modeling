@@ -20,7 +20,7 @@ A line is the name of a drawn line (name! runs backwards), points in mm, points 
 
 | Type | What it needs |
 | --- | --- |
-| wheel | centre_mm, tyre, spokes. Real tyre section, rim, spokes, disc and caliper |
+| wheel | centre_mm, tyre, spokes. Real tyre section, rim, spokes, disc and caliper. hub: {"P1": [722.8, 869.6], "P2": [971.8, 692.9]}, the middle of the cap clicked in two photos or more, says where it stands. arm: {"r": [0.2, 0.5, 0.66, 0.985], "left": [-0.13, -0.165, -0.2, -0.37], "right": [0.13, 0.15, 0.165, 0.27], "fork": 0.7}, one spoke read off a photo from the side in parts of the rim radius |
 | well | line: inner edge of the arch, to_mm |
 | recess | panel, deep_mm: walls and a floor behind an opening |
 | honeycomb, fins | panel and size: grille mesh, upright ribs |
@@ -35,6 +35,7 @@ A line is the name of a drawn line (name! runs backwards), points in mm, points 
 | seat, steering | for the interior behind the glass |
 
 - Order: wheels first, because everybody sees them. Then lamps, glass, grille and openings, mirrors. Then handles, plates, wiper. Then what is seen through the glass: seats, dashboard, wheel, door cards, roof lining.
+- **Wheels stand where the photos show them, not where the data sheet of another car has them.** Click both caps before anything else is judged. A front wheel 40 mm too low left a black gap in the arch that was blamed on the body for days. Leave out photos with the front wheels turned: the cap swings by 30 mm. The two axles need not come out at the same height, because the frame the car was drawn in may lean by a degree against the road. `asset` sets the car on its wheels.
 - cover turns a panel of the body into clear glass, drop removes it because a part takes its place.
 - Every part has a material of its own and is a mesh of its own. materials describes new ones: colour, metal, rough, clear, glow, coat.
 - Sizes that no photo shows are estimates. Say so.

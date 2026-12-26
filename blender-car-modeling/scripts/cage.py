@@ -5,7 +5,7 @@ points, panels are filled between them, and subdivision only rounds the result.
 """
 
 from collections import Counter, defaultdict
-from fnmatch import fnmatchcase
+from copy import deepcopy
 from fnmatch import fnmatchcase
 from pathlib import Path
 import re
@@ -411,6 +411,9 @@ def true_corners(patches, strips=(), tidy=False, plain=(), ways=None):
     return out, notes
 
 
+NICK = 13.0  # mm. A side of a panel shorter than this is no side
+
+
 def corners_of(patches, strips=(), tidy=0):
     """Count the corners the outline really has. Most lamp, fender and bumper panels have five.
     Pretending they have four is what folds the quads, so three and five corners get one pole in the calm middle
@@ -448,6 +451,13 @@ def corners_of(patches, strips=(), tidy=0):
         flat = sorted((k for k, (_, a, named) in enumerate(ring) if named and 145 < a < 215), key=lambda k: abs(ring[k][1] - 180))
         while sum(mark) > 4 and flat:
             mark[flat.pop(0)] = False
+        while sum(mark) > 4:  # a corner cut off by less than two snaps is one corner. Halved, such a side would fall into its own ends and no net closes there
+            at_ = [k for k in range(len(ring)) if mark[k]]
+            span = [sum(abs(q["b"] - q["a"]) * q["path"].length for q, _, _ in (ring[i % len(ring)] for i in range(k, j + len(ring) * (j <= k)))) for k, j in zip(at_, at_[1:] + at_[:1])]
+            k = int(np.argmin(span))
+            if span[k] >= NICK:
+                break
+            mark[max(at_[k], at_[(k + 1) % len(at_)], key=lambda i: ring[i][1])] = False
         n = sum(mark)
         if n > 6 or n < 3:
             check(not more and len(p["sides"]) == 4, f"{p['id']}: {n} corners. Split this panel")
@@ -817,7 +827,7 @@ def detach(patches, rows, gaps):
     return {i: top(i) for i in ids}, twins
 
 
-def weave_parts(pts, quads, owner, chain, rows, part, curves, longest, carve, gaps, snap, beside, about, banks=()):
+def weave_parts(pts, quads, owner, chain, rows, part, curves, longest, carve, gaps, snap, beside, about, banks=(), seen=None):
     """Every detached part gets a net of its own. Where both sides of a gap came out with the same count their points stand face to face"""
     face = np.array([part[o] for o in owner], object)
     names = list(dict.fromkeys(face))
@@ -841,7 +851,13 @@ def weave_parts(pts, quads, owner, chain, rows, part, curves, longest, carve, ga
             q = q[:, ::-1]
         lines = {(int(to[a]), int(to[b])): x for (a, b), x in lines.items()}
         panels = {base_name(owner[i]) for i in mine}
-        got = weave.weave(P, q, [owner[i] for i in mine], lines, curves, longest, [j for j in carve if j[1] in panels], snap, gaps=(*gaps, *beside))
+        here, seen = (P.tobytes(), q.tobytes(), tuple(owner[i] for i in mine), tuple(sorted((e, tuple(sorted(x))) for e, x in lines.items()))), {} if seen is None else seen
+        if here not in seen:  # the same part again, while another one is tried another way
+            before = {k: X for k, X in curves.items()}
+            got = weave.weave(P, q, [owner[i] for i in mine], lines, curves, longest, [j for j in carve if j[1] in panels], snap, gaps=(*gaps, *beside))
+            seen[here] = deepcopy(got), {k: X for k, X in curves.items() if before.get(k) is not X}
+        got, lids_ = deepcopy(seen[here])
+        curves.update(lids_)
         nets.append(got)
         told.append(dict(part=sorted(panels), **got[4]))
     nets = weave.balance(nets, curves, gaps, longest, snap, beside, banks)
@@ -899,51 +915,65 @@ def spare(owner, pts, quads, counts_of):
 
 def choose(first, laid, ids, size, curves):
     """A panel can be divided in several ways: corners cut off, one pole, or left with its four sides. Which is best shows only in the finished net.
-    So the other ways are laid too, each panel takes its cheapest, and the mix has to prove itself"""
+    So the other ways are laid too, each panel takes its cheapest, and the mix has to prove itself. A gap parts the net: what lies on its two sides shares no edge,
+    so every part of the car is judged on its own, and one net tries a question for each of them at the same time"""
     changed = {base_name(p["id"]) for p in first["patches"] if p["id"] not in ids} | {base_name(p["id"]) for p in first["patches"] if any(q["bridge"] and ":" in q["path"].name and q["path"].name.split(":")[1] == p["id"] for side in p["sides"] for q in side)}
     changed = (changed & ids) - first["plain"]
     if not changed:
         return first
+    parts = {k: frozenset(t["part"]) for k, t in enumerate(first["woven"]["parts"])}
+    of = {i: k for k, names in parts.items() for i in names}
+    asked = sorted({of[i] for i in changed})
     # a point at a gap with nobody across from it costs like a pole
-    price = lambda g: (weave.price(g["pts"], g["quads"], g["owner"], size, g["on_line"], curves), len(g["woven"]["left_out"]))
     alone = lambda g: 1.5 * (g["woven"]["matched"]["points"] - g["woven"]["matched"]["face_to_face"]) if g["woven"].get("matched") else 0
-    tried = [(first, *price(first), {i: "first" for i in changed})]
+
+    def weigh(g, ways):
+        cost = weave.price(g["pts"], g["quads"], g["owner"], size, g["on_line"], {**curves, **g["woven"]["lids"]})
+        out = {of[i]: len(t["left_out"]) for t in g["woven"]["parts"] for i in t["part"] if i in of}
+        return dict(net=g, ways=dict(ways), cost=cost, out=out, part={k: (out.get(k, 0), sum(cost.get(i, 0) for i in names)) for k, names in parts.items()}, all=(len(g["woven"]["left_out"]), sum(cost.values()) + alone(g)))
+
+    tried = [weigh(first, {i: "first" for i in changed})]
+
+    def ask(ways):
+        """One more net. None if it does not close"""
+        for t in tried:
+            if t["ways"] == ways:
+                return t
+        try:
+            t = weigh(laid({i for i, w in ways.items() if w == "plain"}, {i: 0 for i, w in ways.items() if w == 0}), ways)
+        except ValueError:
+            return None
+        tried.append(t)
+        return t
+
     for way in (0, "plain"):
-        try:
-            g = laid(changed if way == "plain" else (), None if way == "plain" else {i: way for i in changed})
-        except ValueError:
-            continue
-        tried.append((g, *price(g), {i: way for i in changed}))
-    worth = lambda t: (t[2], sum(t[1].values()) + alone(t[0]))
-    best = min(tried, key=worth)
-    # Each panel would like its own cheapest way, but neighbours share edges. So the wishes are tried together, and when that costs more than it gives, fewer of them
-    refused, share = set(), 1.0
-    for _ in range(3):
-        wish = {}
-        for i in changed:
-            cost, _name, way = min((t[1].get(i, 1e9), str(t[3][i]), t[3][i]) for t in tried)
-            gain = best[1].get(i, 0) - cost
-            if way != best[3][i] and gain > 0.4 and (i, way) not in refused:
-                wish[i] = (gain, way)
-        ranked = sorted(wish, key=lambda i: (-wish[i][0], i))
-        ranked = ranked[: max(1, int(np.ceil(share * len(ranked))))]
-        if not ranked:
+        ask({i: way for i in changed})
+    refused, share, best = set(), dict.fromkeys(asked, 1.0), {}
+    for _ in range(4):
+        # Each panel would like its own cheapest way, but neighbours share edges. So the wishes of a part are tried together, and when that costs more than it gives, fewer of them
+        best = {k: min(tried, key=lambda t: t["part"][k]) for k in asked}
+        ways, wish = {i: best[of[i]]["ways"][i] for i in changed}, {k: [] for k in asked}
+        for i in sorted(changed):
+            cost, _name, way = min((t["cost"].get(i, 1e9), str(t["ways"][i]), t["ways"][i]) for t in tried)
+            gain = best[of[i]]["cost"].get(i, 0) - cost
+            if way != ways[i] and gain > 0.4 and (i, way) not in refused:
+                wish[of[i]].append((-gain, i, way))
+        for k, w in wish.items():
+            wish[k] = sorted(w, key=lambda x: x[:2])[: max(1, int(np.ceil(share[k] * len(w))))]
+            ways.update({i: way for _, i, way in wish[k]})
+        if any(t["ways"] == ways for t in tried):
             break
-        ways = {**best[3], **{i: wish[i][1] for i in ranked}}
-        try:
-            g = laid({i for i, w in ways.items() if w == "plain"}, {i: 0 for i, w in ways.items() if w == 0})
-            trial = (g, *price(g), ways)
-        except ValueError:
-            trial = None
-        if trial is None or worth(trial) >= worth(best):
-            worse = {i for i in ranked if trial is None or trial[1].get(i, 1e9) > best[1].get(i, 0) - 0.2}
-            refused |= {(i, ways[i]) for i in (worse if trial is not None and worse else ranked if len(ranked) == 1 else ())}
-            share *= 0.5
-        if trial is not None:
-            tried.append(trial)
-            best = min(tried, key=worth)
-    best[0]["woven"]["divided"] = {i: str(w) for i, w in best[3].items()}
-    return best[0]
+        t = ask(ways)
+        for k, w in wish.items():
+            if w and (t is None or t["part"][k] >= best[k]["part"][k]):
+                worse = {(i, way) for _, i, way in w if t is None or t["cost"].get(i, 1e9) > best[k]["cost"].get(i, 0) - 0.2}
+                refused |= worse if t is not None and worse else {(i, way) for _, i, way in w} if len(w) == 1 else set()
+                share[k] *= 0.5
+    best = {k: min(tried, key=lambda t: t["part"][k]) for k in asked}
+    ask({i: best[of[i]]["ways"][i] for i in changed})
+    done = min(tried, key=lambda t: t["all"])
+    done["net"]["woven"]["divided"] = {i: str(w) for i, w in done["ways"].items()}
+    return done["net"]
 
 
 def build(spec, lines, sag):
@@ -959,7 +989,7 @@ def build(spec, lines, sag):
     pins = pin(patches)
     tidy = even is not None and spec.get("weave", False)
     whole, given = patches, {n: c.p for n, c in lines.curves.items()}
-    beside = spec.get("beside") or {}
+    beside, seen = spec.get("beside") or {}, {}
 
     def laid(plain=(), ways=None):
         """The net with each panel divided in one certain way"""
@@ -986,8 +1016,8 @@ def build(spec, lines, sag):
         pts, quads, chain, owner = net.mesh(patches, rows, counts, corners, rhythm_of)
         on_line, woven = None, None
         if tidy:  # the patches say where the lines run, this says how the squares lie between them
-            pts, quads, owner, on_line, woven = weave_parts(pts, quads, owner, chain, rows, part, given, longest, [(n, p, [given[f"{n}_{i}"] for i in range(4)]) for n, p in (spec.get("carve") or {}).items()],
-                                                            tuple(spec.get("detach") or ()), snap, beside, spec.get("part_of_car") or [pts[:, 0].mean(), np.median(pts[:, 2])], spec.get("banks") or ())  # fmt: skip
+            pts, quads, owner, on_line, woven = weave_parts(pts, quads, owner, chain, rows, part, dict(given), longest, [(n, p, [given[f"{n}_{i}"] for i in range(4)]) for n, p in (spec.get("carve") or {}).items()],
+                                                            tuple(spec.get("detach") or ()), snap, beside, spec.get("part_of_car") or [pts[:, 0].mean(), np.median(pts[:, 2])], spec.get("banks") or (), seen)  # fmt: skip
         return dict(patches=patches, poles=poles, faults=faults, corners=corners, rows=rows, counts=counts, pts=pts, quads=quads, chain=chain, owner=owner, on_line=on_line, woven=woven, plain=plain, ways=dict(ways or {}))
 
     got = laid()

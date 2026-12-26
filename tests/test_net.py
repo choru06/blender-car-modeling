@@ -1,12 +1,13 @@
 """The net a modeller would draw: rows end where nobody needs them, a lid sits in the grid, parts are apart where a gap is. No Blender, no real car."""
 
 from collections import Counter, defaultdict
+from types import SimpleNamespace
 from pathlib import Path
 import sys
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "blender-car-modeling/scripts"))
-import cage, direct, fairing, flow, weave
+import cage, direct, fairing, flow, stay, weave
 import shell_net as net
 
 
@@ -106,6 +107,20 @@ def test_corners():
     assert len(more) == 1 and sum(m for _, _, m in ring) == 4
 
 
+def test_a_corner_cut_off():
+    """Five corners, two of them 10 mm apart: that is one corner with its tip taken off. Halved, the short side would fall into its own ends"""
+    P = dict(a=(0, 0), b=(300, 0), c=(300, 190), d=(293, 197), e=(0, 200))
+    at = {k: np.array([x, 0.0, z]) for k, (x, z) in P.items()}
+    ring = ["a", "b", "c", "d", "e"]
+    side = lambda s, t: path(s + t, at[s], at[t])
+    p = dict(id="Low", sides=[[side(s, t)] for s, t in zip(ring, ring[1:] + ring[:1])])
+    out, _ = cage.corners_of([p], (), 2)
+    assert len(out) == 1 and len(out[0]["sides"]) == 4, [len(q["sides"]) for q in out]
+    at["c"], at["d"] = np.array([300.0, 0, 120]), np.array([230.0, 0, 200])  # a side of its own
+    p = dict(id="Low", sides=[[side(s, t)] for s, t in zip(ring, ring[1:] + ring[:1])])
+    assert len(cage.corners_of([p], (), 2)[0]) == 5
+
+
 def test_detach():
     """Where a shut line divides two parts each has a net of its own, and their points still stand face to face"""
     a = [(0, 600, 0), (600, 600, 0), (600, 600, 500), (0, 600, 500)]
@@ -201,16 +216,35 @@ def test_lay_even():
 
 
 def test_choose():
-    """Every way to divide a panel is laid, and each panel keeps the cheapest"""
-    way = lambda w: dict(id="A") if w == "plain" else dict(id=f"A.{w}")
+    """Every way to divide a panel is laid, and each panel keeps the cheapest. Two parts with a gap between them do not wait for each other: one likes no pole, the other its four sides"""
+    calls = []
 
     def laid(plain=(), ways=None):
-        w = "plain" if plain else (ways or {}).get("A", 2)
-        P, Q, _ = grid(np.arange(0, 301, 60.0), np.arange(0, 301, 60.0 if w == 0 else 12.0))
-        return dict(patches=[dict(way(w), sides=[[], [], [], []])], plain=set(plain), pts=P, quads=Q, owner=["A"] * len(Q), woven=dict(left_out=[]), way=w, on_line={})
+        w = {k: "plain" if k in plain else (ways or {}).get(k, 2) for k in "AB"}
+        calls.append(w)
+        P, Q, own, n, far = [], [], [], 0, dict(A=0, B=500.0)
+        for k, good in (("A", 0), ("B", "plain")):
+            X, q, _ = grid(np.arange(0, 301, 60.0) + far[k], np.arange(0, 301, 60.0 if w[k] == good else 12.0 if w[k] == 2 else 20.0))
+            P.append(X), Q.append(q + n)
+            own += [k] * len(q)
+            n += len(X)
+        parts = [dict(part=[k], left_out=[]) for k in "AB"]
+        return dict(patches=[dict(id=k if v == "plain" else f"{k}.{v}", sides=[[], [], [], []]) for k, v in w.items()], plain=set(), pts=np.vstack(P), quads=np.vstack(Q), owner=own, woven=dict(left_out=[], parts=parts, lids={}), way=w, on_line={})
 
-    got = cage.choose(laid(), laid, {"A"}, 60.0, {})
-    assert got["way"] == 0 and got["woven"]["divided"] == {"A": "0"}
+    got = cage.choose(laid(), laid, {"A", "B"}, 60.0, {})
+    assert got["way"] == dict(A=0, B="plain") and got["woven"]["divided"] == {"A": "0", "B": "plain"} and len(calls) == 4
+
+
+def test_a_drawn_line_keeps_its_points():
+    """A crease with one edge three times as long as the others costs both panels beside it. The same edge amid a panel does not"""
+    x = np.r_[0:200:5j, 350, 400]
+    P, Q, i = grid(x, np.arange(0, 201, 50.0))
+    on = named(i[2], "Crease")
+    own = ["A"] * 12 + ["B"] * 12
+    cost, free = (weave.price(P, Q, own, 50.0, o, {"Crease": P[i[2]]}) for o in (on, {}))
+    assert cost["A"] - free["A"] > 2 and np.isclose(cost["A"] - free["A"], cost["B"] - free["B"])
+    P, Q, i = grid(np.arange(0, 401, 50.0), np.arange(0, 201, 50.0))
+    assert np.isclose(sum(weave.price(P, Q, ["A"] * len(Q), 50.0, named(i[2], "Crease"), {"Crease": P[i[2]]}).values()), sum(weave.price(P, Q, ["A"] * len(Q), 50.0).values()))
 
 
 def test_flow():
@@ -228,6 +262,73 @@ def test_flow():
     v = next(v for v in {v for e in c["rim"] for v in e} if 50 < c["skin"][v, 2] < 150 and c["net"][(c["net"] == v).any(1)][:, 0].size)
     c["skin"][v, 2] += 40
     assert flow.across(c)[1] < 1
+
+
+def test_the_net_stays_when_a_line_moves():
+    """Two panels with a line between them and rows that are not even. The middle line goes up by 9 mm and bows, one corner slides along the lower edge. Every point keeps its place on
+    its line, the squares between follow, both halves of the car alike, and nothing is divided anew"""
+    xs, zs = np.r_[0:200:7j, 230:600:9j], np.r_[500:700:6j, 725:900:6j]
+    P, Q, i = grid(xs, zs)
+    on, C = outline(i, defaultdict(set), {}, P)
+    named(i[5], "Mid", on)
+    C["Mid"] = P[i[5]]
+    n = len(P)
+    P2, Q2 = np.vstack([P, P * [1, -1, 1]]), np.vstack([Q, Q[:, ::-1] + n])
+    on.update({(a + n, b + n): set(x) for (a, b), x in list(on.items())})
+    new = {k: X.copy() for k, X in C.items()}
+    new["Mid"][:, 2] += 9 + 5 * np.sin(np.pi * new["Mid"][:, 0] / 600)
+    new["Low"] = np.c_[np.linspace(0, 612, 40), np.full(40, 600.0), np.full(40, 500.0)]
+    new["Rear"] = np.c_[np.linspace(612, 600, 30), np.full(30, 600.0), np.linspace(500, 900, 30)]
+    new["Mid"][-1] = [612 - 12 * (new["Mid"][-1, 2] - 500) / 400, 600, new["Mid"][-1, 2]]
+    X, why = stay.moved(P2, Q2, on, C, new)
+    assert why is None and np.allclose(X[n:], X[:n] * [1, -1, 1])
+    for name, ids in dict(Mid=i[5], Low=i[0], Rear=i[:, -1]).items():
+        assert max(direct.edit.near(new[name], X[v])[1] for v in ids) < 0.05, name
+    assert np.linalg.norm(X[i[0, -1]] - [612, 600, 500]) < 0.05 and np.allclose(X[i[-1]], P[i[-1]], atol=0.05)
+    free = X[i[1:5, 1:-1]] - P[i[1:5, 1:-1]]
+    assert (np.diff(free[..., 2], axis=0) > 0).all() and 0 < free[..., 2].min() and free[..., 2].max() < 14.1, "between the lines it goes along by degrees"
+    assert weave.squareness(X, Q2).min() > 0.9
+    new["Mid"][:, 2] += 170  # that is no small move
+    new["Mid"][:, 0] = np.linspace(0, 1, len(new["Mid"])) ** 3 * 600
+    new["Rear"][:, 0] -= 520
+    assert stay.moved(P2, Q2, on, C, new)[0] is None
+
+
+def test_one_part_anew_and_the_others_keep_their_net():
+    """A door and a wing with a shut line between them. The wing is planned otherwise: the door keeps every point, the wing alone is laid anew and sees the steps of the door.
+    With no shut line there the two are one sheet, and neither can stay without the other"""
+    P, Q, i = grid(np.linspace(0, 600, 9), np.linspace(500, 900, 7))
+    W, q, j = grid(np.linspace(-500, 0, 7), np.linspace(500, 900, 7))
+    n, on, C = len(P), defaultdict(set), {}
+    for ids, X, by in ((i, P, 0), (j, W, n)):
+        for name, e in dict(Low=ids[0], High=ids[-1]).items():
+            named(e + by, name, on)
+            C[name] = np.vstack([X[e], C[name]]) if name in C else X[e]
+    C["Shut"] = P[i[:, 0]]
+    named(i[:, 0], "Shut", on), named(j[:, -1] + n, "Shut", on)
+    plan = dict(panels=dict(Door=["Low: a > b", "b > c", "High: c > d", "Shut: d > a"], Wing=["Low: e > a", "Shut: a > d", "High: d > f", "f > e"]), even_mm=60.0)
+    said = lambda p, gaps=("Shut",): stay.key(p, {}, gaps)
+    lines = SimpleNamespace(curves={k: SimpleNamespace(p=X) for k, X in C.items()})
+    part = lambda name: dict(part=[name], left_out=[], done=[], after={})
+    net_ = dict(points=np.vstack([P, W]), quads=np.vstack([Q, q + n]), owner=["Door"] * len(Q) + ["Wing"] * len(q), on_line=on, sharp=[], names={"Low", "High", "Shut"}, faults=[], counted={"Door": [8, 6], "Wing": [6, 6]},
+                woven=dict(lids={}, parts=[part("Door"), part("Wing")], left_out=[], matched=dict(points=5, face_to_face=5, not_matched=[])))  # fmt: skip
+    kept = [stay.pack(net_, lines, said(plan))]
+    m, anew, why = stay.follow(kept, said(plan), lines, {}, 20.0)
+    assert not anew and why is None and len(m["quads"]) == len(Q) + len(q) and m["counted"]["Wing"] == [6, 6]
+    other = dict(plan, panels=dict(plan["panels"], Wing=["Low: e > a", "Shut: a > d", "High: d > g", ["g > f", "f > e"]]))
+    m, anew, why = stay.follow(kept, said(other), lines, {}, 20.0)
+    assert anew == {"Wing"} and why and set(m["owner"]) == {"Door"} and np.allclose(m["points"], P)
+    assert len(stay.edges_beside(m)["Shut"]) == 6, "what the wing takes its steps from"
+    wing = dict(net_, points=W, quads=q, owner=["Wing"] * len(q), on_line=defaultdict(set, {(a - n, b - n): x for (a, b), x in on.items() if a >= n}), strength=[], radius=[], counted={"Wing": [6, 6]}, woven=dict(net_["woven"], parts=[part("Wing")]))
+    assert stay.slit(m, wing, ["Shut"]) is None and stay.slit(m, wing, []) == "Shut"
+    both = stay.together([m, wing])
+    assert len(both["points"]) == n + len(W) and len(sound(both["quads"])) == 2 * (8 + 6) + 2 * (6 + 6) and both["woven"]["after"]["square_mean"] == 1
+    assert stay.follow([dict(kept[0], folded=["Door"])], said(plan), lines, {}, 20.0)[1] == {"Door"}, "a net that had folded is not kept"
+    assert not stay.follow([dict(kept[0], folded=["Door"]), kept[0]], said(plan), lines, {}, 20.0)[1], "but the one of the body before it may do"
+    to = np.r_[np.arange(n), [i[k, 0] if c == 6 else n + j[k, c] for k in range(7) for c in range(7)]]
+    one = dict(net_, quads=to[net_["quads"]], on_line=defaultdict(set, {weave.key(int(to[a]), int(to[b])): x for (a, b), x in on.items()}))
+    whole = [stay.pack(one, lines, said(plan, ()))]
+    assert stay.follow(whole, said(other, ()), lines, {}, 20.0)[0] is None
 
 
 if __name__ == "__main__":

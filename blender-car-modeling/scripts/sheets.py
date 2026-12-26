@@ -285,6 +285,42 @@ def evidence(R, y, s2, K, stiff=(10.0, 3.0, 1.0, 0.3, 0.1, 0.03, 0.01, 3e-3, 1e-
     return best[1], best[2], says
 
 
+DRIFT = 15.0  # grey values by which the light over a whole sheet may be wrong
+TURN = 0.6  # degrees. How exactly two sheets take the turn that their line was given
+OTHER_WAY = 8.0  # degrees the metal has to turn by itself against the asked way before the sign is taken for a slip
+UNLIKE = 18.0  # degrees between the asked turn and the one the lines give. So much is another shape, not another strength
+
+
+def bowl(f, inside, at, out):
+    """Rows that say how much a sheet bends the wrong way, mm over 100 mm, in four directions at every place inside it. Near its border a shorter look has to do. More than 0 is a hollow"""
+    tree, rows = cKDTree(inside), []
+    for way in ((1, 0), (0, 1), (0.71, 0.71), (0.71, -0.71)):
+        open_ = np.ones(len(at), bool)
+        for reach in (50.0, 20.0):
+            e = reach * np.array(way)
+            k = open_ & (tree.query(at + e)[0] < 45.0) & (tree.query(at - e)[0] < 45.0)
+            if k.any():
+                rows.append((f.rows(at[k] + e) - 2 * f.rows(at[k]) + f.rows(at[k] - e)) * (50.0 / reach) ** 2)
+            open_ &= ~k
+    return out * np.vstack(rows) if rows else np.zeros((0, f.n0))
+
+
+def swing(n, across, deg, more=None):
+    """A way out turned about the line, towards the sheet across it"""
+    axis = np.cross(n, across)
+    k = axis / (np.linalg.norm(axis) + 1e-9)
+    K, t = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]]), np.radians(deg)
+    R = np.eye(3) + np.sin(t) * K + (1 - np.cos(t)) * K @ K
+    return R @ n if more is None else (R @ n, R @ more)
+
+
+def drift(uv):
+    """Light says how a sheet runs from place to place. How it leans as a whole it does not say: a lamp that is a little elsewhere, or a drawing of last year's car, and the
+    sheet would tilt or bulge by centimetres. So for each sheet and picture a slow change of tone is free, and what has the whole sheet stand where it stands are its lines and outlines"""
+    x = (uv - uv.mean(0)) / (np.abs(uv - uv.mean(0)).max(0) + 1e-9)
+    return np.stack([np.ones(len(x)), x[:, 0], x[:, 1], x[:, 0] ** 2, x[:, 0] * x[:, 1], x[:, 1] ** 2], 1)
+
+
 class Sheets:
     """All sheets of one part of the car"""
 
@@ -312,6 +348,7 @@ class Sheets:
             g = root.get(r["panel"])
             if g is not None and r["round"]:
                 self.rim.setdefault(g, []).append(dict(r, at=np.asarray(r["at"], float), out=np.asarray(r["out"], float)))
+        self.crown, bowls = {}, set(spec.get("crown") or ())
         calm = float(spec.get("calm", 1.0))
         ring = Belt(P[half_ids(P)]) if np.ptp(P[:, 0]) > 2500 else None
         for g in sorted(set(self.belongs)):
@@ -346,6 +383,8 @@ class Sheets:
             step = tuple(min(float(x), max(float(L) / 16, min(170.0, float(L) / 3))) for x, L in zip(say.get("step_mm", (long_, high)), box))
             self.plan[g] = (chart, np.vstack([uv, cen]), step, turning)
             self.made[g] = Form(chart, np.vstack([uv, cen]), [], step, turning)
+            if isinstance(chart, Flat) and all(p in bowls for p, r in root.items() if r == g):
+                self.crown[g] = bowl(self.made[g], np.vstack([uv, cen]), cen, 1.0 if m @ chart.R[2] > 0 else -1.0)
             self.soft[g] = float(say.get("calm", calm))
             self.rest[g] = self.at_rest(g, metal_of(spec.get("metal"), {p for p, r in root.items() if r == g}))
             for v in ids:
@@ -418,6 +457,76 @@ class Sheets:
                 worst = min(float(a @ b) for i, a in enumerate(M) for b in M[i + 1 :])
                 if worst < np.cos(np.radians(30)):
                     self.edge[v] = 1.0
+        self.bend = self.asked(on, folds, N)
+
+    def asked(self, on, folds, N):
+        """The turn a line was given: {point: [(sheet, sheet, way across, outward on either, degrees)]}. A ridge counts up, a valley down.
+        It is asked of the whole sheets, so the turn comes out of their form. Bent in afterwards, beside the line only, it leaves a dent there"""
+        P, quads, out, held = self.P0, self.quads, {}, defaultdict(set)
+        two = defaultdict(lambda: defaultdict(list))
+        for n, seq in on.items():
+            fold = next((x for k, x in folds.items() if fnmatchcase(n, k)), None)
+            if n.endswith("~") or not isinstance(fold, dict) or fold.get("turn_deg") is None or len(seq) < 2:
+                continue
+            for v in seq:
+                held[int(v)].add(n)
+        for f, q in enumerate(quads.tolist()):
+            if P[q, 1].mean() > 0:
+                for v in q:
+                    if v in held:
+                        two[v][self.belongs[f]].append((P[q].mean(0) - P[v], N[f]))
+        for n in sorted({n for x in held.values() for n in x}):
+            fold = next(x for k, x in folds.items() if fnmatchcase(n, k))
+            seq = [int(v) for v in on[n]]
+            s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(P[seq], axis=0), axis=1))]
+            deg = np.atleast_1d(np.asarray(fold["turn_deg"], float))
+            goal = np.interp(s / s[-1], np.linspace(0, 1, len(deg)), deg) if len(deg) > 1 else np.full(len(seq), deg[0])
+            if len(deg) == 1:
+                fade = np.atleast_1d(fold.get("fade_mm", 0)).astype(float)
+                for f, d in zip(fade if len(fade) == 2 else np.repeat(fade, 2), (s, s[-1] - s)):
+                    if f > 0:
+                        k = np.clip(d / f, 0, 1)
+                        goal = goal * k * k * (3 - 2 * k)
+            for i, v in enumerate(seq):
+                if len(two[v]) != 2 or len(held[v]) > 1 or i in (0, len(seq) - 1):  # where three sheets meet, or two such lines, the corner follows from its lines
+                    continue
+                g, h = two[v]
+                (dg, ng), (dh, nh) = (np.mean([[x, y] for x, y in two[v][k]], 0) for k in (g, h))
+                out[v] = (g, h, dh - dg, ng, nh, float(goal[i]))
+        return out
+
+    def turns(self):
+        """How far the sheets turn now where a line was given a turn: {point: degrees}, a ridge counts up, a valley down"""
+        out = {}
+        for v, (g, h, d, ng, nh, _deg) in self.bend.items():
+            p = (self.P0[v] + self.d.get(v, 0))[None]
+            a, b = (self.made[k].slope(p)[0] for k in (g, h))
+            a, b = a / (np.linalg.norm(a) + 1e-9) * np.sign(a @ ng), b / (np.linalg.norm(b) + 1e-9) * np.sign(b @ nh)
+            out[v] = float(np.degrees(np.arccos(np.clip(a @ b, -1, 1))) * (np.sign(d @ (b - a)) or 1.0))
+        return out
+
+    def right_way(self, folds):
+        """A turn asked as a ridge where the lines around it leave no doubt that the metal is hollow there was only written with the wrong sign: bent that way it would
+        leave a trench on either side. Such a line keeps its degrees and takes the way its lines have. Says which: {line: degrees the sheets turn by themselves}"""
+        now, out, self.unlike = self.turns(), {}, {}
+        for n in sorted({n for v in self.bend for n in self.real[v] if isinstance(folds.get(n), dict) and folds[n].get("turn_deg") is not None}):
+            r = [(self.bend[v][5], now[v]) for v in self.bend if n in self.real[v]]
+            if len(r) > 2 and abs(np.median([a - b for a, b in r])) > UNLIKE:
+                self.unlike[n] = [round(float(np.median(x)), 1) for x in zip(*r)]
+            r = [x for x in r if abs(x[0]) > 5]
+            if len(r) < 2:
+                continue
+            ask, has = np.array(r).T
+            own = float(np.average(has, weights=np.abs(ask)))
+            if own * ask.sum() < 0 and abs(own) > OTHER_WAY and np.mean(np.sign(has) != np.sign(ask)) > 0.8:
+                out[n] = round(own, 1)
+                self.unlike.pop(n, None)
+                deg = folds[n]["turn_deg"]
+                folds[n] = {**folds[n], "turn_deg": [-x for x in deg] if isinstance(deg, (list, tuple)) else -deg}
+                for v in self.bend:
+                    if n in self.real[v]:
+                        self.bend[v] = (*self.bend[v][:5], -self.bend[v][5])
+        return out
 
     def over(self, P, quads, owner, on, folds, middle, host=None, gaps=()):
         """The same sheets under another net. The sheets say how the metal lies, a net only says how it is divided"""
@@ -546,7 +655,7 @@ class Sheets:
                 if len(i) > 40:
                     p = X[s.at[i]]
                     m = np.where(p[:, 1:2] < 0, [[1, -1, 1]], [[1, 1, 1]]).astype(float)
-                    light.append((s, g, i, m, self.made[g].lean(p * m)))
+                    light.append((s, g, i, m, self.made[g].lean(p * m), drift(self.made[g].chart(p * m)[0])))
         for turn in range(rounds):
             A, b = base.copy(), still.copy()
             now = np.array([self.P0[v] + self.d[v] for v in lines])
@@ -615,6 +724,10 @@ class Sheets:
                 w = 0.4 / (1 + (0 if first and turn == 0 else 1) * (off / wide) ** 2) ** 2 / (L * sd) ** 2
                 A[at[g], at[g]] += R.T @ (R * w[:, None])
                 b[at[g]] += R.T @ (w * h)
+            for g, D in self.crown.items():  # a roof is pressed and a pane is bent to one bowl. Whatever the photos seem to say, it never hollows
+                hollow = D[D @ self.c[at[g]] > 0]
+                if g in at and len(hollow):
+                    A[at[g], at[g]] += hollow.T @ hollow / 0.02**2
             # where no crease lies between two sheets, the way across is the same on both sides
             for g, ii in by.items():
                 p = now[ii]
@@ -623,7 +736,7 @@ class Sheets:
             for i, v in enumerate(lines):
                 two = self.of[v]
                 loose = 1 - self.edge.get(v, 0.0)
-                if len(two) < 2 or loose < 0.02:
+                if len(two) < 2 or loose < 0.02 and v not in self.bend:
                     continue
                 for a_, b_ in zip(two[:-1], two[1:]):
                     full, J = [], []
@@ -635,11 +748,18 @@ class Sheets:
                         T = np.eye(3) - np.outer(N, N) / L**2
                         full.append(N / L)
                         J.append(-(np.outer(T @ du, Ru) + np.outer(T @ dv, Rv)) / L)
-                    if full[0] @ full[1] < 0:  # two charts may count outwards the opposite way
+                    told = self.bend.get(v)
+                    if told:
+                        ng, nh, d = (told[3], told[4], told[2]) if a_ == told[0] else (told[4], told[3], -told[2])
+                        for x, out in enumerate((ng, nh)):
+                            if full[x] @ out < 0:
+                                full[x], J[x] = -full[x], -J[x]
+                        full[0], J[0] = swing(full[0], d, told[5], J[0])
+                    elif full[0] @ full[1] < 0:  # two charts may count outwards the opposite way
                         full[1], J[1] = -full[1], -J[1]
                     if full[0] @ full[1] < 0.2:
                         continue
-                    w = loose**2 / np.radians(0.25) ** 2 / 3
+                    w = 1 / np.radians(TURN) ** 2 / 3 if told else loose**2 / np.radians(0.25) ** 2 / 3
                     r = full[0] - full[1] - J[0] @ self.c[at[a_]] + J[1] @ self.c[at[b_]]
                     A[at[a_], at[a_]] += w * J[0].T @ J[0]
                     A[at[b_], at[b_]] += w * J[1].T @ J[1]
@@ -670,11 +790,11 @@ class Sheets:
     def shine(self, light, X, others, at, n, A, b, trust):
         """What the photos say about the slope of each sheet. As in form.Mold, with the light of each photo solved along"""
         N = {}
-        for s, g, i, m, (up, du, dv, Ru, Rv) in light:
+        for s, g, i, m, (up, du, dv, Ru, Rv), _ in light:
             c = self.c[at[g]]
             N.setdefault(id(s), np.full((len(s.at), 3), np.nan))[i] = (up - (Ru @ c)[:, None] * du - (Rv @ c)[:, None] * dv) * m
         rows = {}
-        for s, g, i, m, (up, du, dv, Ru, Rv) in light:
+        for s, g, i, m, (up, du, dv, Ru, Rv), slow in light:
             raw = N[id(s)]
             if id(s) not in rows:
                 gone = np.isnan(raw[:, 0])
@@ -687,20 +807,28 @@ class Sheets:
                 rows[id(s)] = (s, [], size, full)
             _, parts, size, full = rows[id(s)]
             t = (s.G[i] - (s.G[i] * full[i]).sum(1)[:, None] * full[i]) / size[i][:, None] * m
-            parts.append((g, i, -((t * du).sum(1)[:, None] * Ru + (t * dv).sum(1)[:, None] * Rv)))
+            parts.append((g, i, slow, -((t * du).sum(1)[:, None] * Ru + (t * dv).sum(1)[:, None] * Rv)))
         for s, parts, size, full in rows.values():  # every photo point speaks about one sheet, all of a photo share its light
             rough = max(s.s, 1.0 if getattr(s, "drawn", False) else 4.0)
             base = trust * s.k / rough**2
-            C = (np.diag(AIDS) if getattr(s, "drawn", False) else np.eye(s.A.shape[1]) * 2e-3) * trust * len(s.at) / rough**2
-            tail, sides = np.zeros(s.A.shape[1]), []
-            for g, i, L in parts:
+            k = s.A.shape[1]
+            aid = np.zeros((len(s.at), k + (6 * len(parts) if DRIFT else 0)))
+            aid[:, :k] = s.A
+            C = np.zeros((aid.shape[1],) * 2)
+            C[:k, :k] = (np.diag(AIDS) if getattr(s, "drawn", False) else np.eye(k) * 2e-3) * trust * len(s.at) / rough**2
+            C[range(k, len(C)), range(k, len(C))] = 1 / max(DRIFT, 1e-9) ** 2
+            if DRIFT:
+                for j, (g, i, slow, L) in enumerate(parts):
+                    aid[i, k + 6 * j : k + 6 * j + 6] = slow
+            tail, sides = np.zeros(len(C)), []
+            for g, i, slow, L in parts:
                 w = base[i] * (1.0 if getattr(s, "drawn", False) else self.lit[g])
                 r = s.r[i] + L @ self.c[at[g]]
-                B = s.A[i] * w[:, None]
+                B = aid[i] * w[:, None]
                 A[at[g], at[g]] += L.T @ (L * w[:, None])
                 b[at[g]] += L.T @ (w * r)
-                C += s.A[i].T @ B
-                tail += s.A[i].T @ (w * r)
+                C += aid[i].T @ B
+                tail += aid[i].T @ (w * r)
                 sides.append((g, L.T @ B))
             C = np.linalg.inv(C)
             for g, LB in sides:

@@ -27,12 +27,12 @@ def believed(p):
     d, u = p["lacks_deg"], max(p["unsure_deg"], 1.0)
     if p["photos"] < 2:
         u *= 2
-    step = 8.0 + 0.4 * abs(p["model_deg"])
+    step = min(8.0 + 0.4 * abs(p["model_deg"]), 14.0)  # the sheets on both sides have to follow, and the lines around them are only as good as this round
     return p["model_deg"] + step * np.tanh(d * d * d / (d * d + u * u) / step)
 
 
 def along(row, count=9):
-    """turn_deg as an even list along the line. Neighbouring pieces speak to each other, and a line that dies out does so gently"""
+    """turn_deg as an even list along the line, + for a ridge, - for a hollow. Neighbouring pieces speak to each other, and a line that dies out does so gently"""
     s = np.array([p["at_mm"] for p in row["pieces"]], float)
     v = np.array([believed(p) for p in row["pieces"]])
     w = np.array([1 / max(p["unsure_deg"], 1.0) ** 2 for p in row["pieces"]])
@@ -40,7 +40,7 @@ def along(row, count=9):
     k = np.exp(-(((x[:, None] - s[None]) / max(140.0, row["mm"] / 8)) ** 2)) * w[None]
     k /= np.maximum(k.sum(1, keepdims=True), 1e-12)
     sign = np.sign(np.median(v)) or 1.0
-    return [round(float(np.clip(t * sign, 0, MOST)), 1) for t in k @ v], sign
+    return [round(float(sign * np.clip(t * sign, 0, MOST)), 1) + 0.0 for t in k @ v], sign
 
 
 def run(src, dst):
@@ -87,7 +87,7 @@ def run(src, dst):
         P = lines[r["line"]]
         near = np.min([cKDTree(lines[n]).query(P)[0] for n in want if n != r["line"]] or [np.full(len(P), 1e9)], axis=0)
         r["crowded"] = bool(np.median(near) < CLOSE)  # its light mixes with that of the line beside it. Judge such a pair by eye, in zoom
-        if max(r["turn_deg"]) >= LEAST and not r["crowded"]:
+        if np.abs(r["turn_deg"]).max() >= LEAST and not r["crowded"]:
             told[r["line"]] = r["turn_deg"]
     write(dst / "turns.json", rows)
     if spec.get("plan"):

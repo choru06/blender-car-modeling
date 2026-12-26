@@ -16,6 +16,7 @@
 - Each group hangs on an empty at its hinge. Its own Z is the hinge axis, so turning it about Z opens the door. opens_deg is written on it. Wheels turn about their centre.
 - Panes are objects of their own. Every material is.
 - levels are steps of subdivision, the finest first. Each becomes a LOD with the same names.
+- The car is set on its wheels: both axles on the ground, however the frame it was drawn in leans.
 - true_mm brings the body to the size of the data sheet. Wheels move along but stay round. Above 3 percent it fails, because then the cameras are wrong. The report says how much was stretched. Pass it on to the user.
 - Everything is unwrapped, empty materials and building attributes are removed, faces without area are dissolved.
 - report.json lists triangles, share of quads, hinges in mm and what is not clean. Open one export again and turn a door before you hand it over.

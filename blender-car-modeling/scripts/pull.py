@@ -8,17 +8,20 @@ from pathlib import Path
 import brink
 import cage
 import cv2 as cv
+import edit
+import law
 import numpy as np
 import witness
 from quality import check, flag, read, result, write
 from scipy.interpolate import CubicSpline
 from scipy.signal import savgol_filter
-from scipy.sparse import coo_matrix, vstack
-from scipy.sparse.linalg import lsqr
+from scipy.sparse import coo_matrix, identity, vstack
+from scipy.sparse.linalg import lsqr, spsolve
 from scipy.spatial import cKDTree
 from tracer import shoot, unpack
 
 KNOT = 45.0  # mm between the places where a line may bend while it moves
+READ = 3  # photos that have to show a joint before nothing else may say where it lies
 SURE = dict(line=1.6, pixel=0.7)  # mm of doubt in every reading, and photo pixels
 
 
@@ -38,7 +41,7 @@ def threads(eye, P, sides, reach, kind="dark"):
         k = np.arange(b - a)
         best = None
         for sign in (1,) if kind == "dark" else (1, -1):
-            R = witness.ridge(J, u, max(5.0, 2.1 * m)) if kind == "dark" else sign * step(J, max(4.0, 1.6 * m))
+            R = witness.ridge(J, u, max(5.0, 2.1 * m)) if kind == "dark" else sign * witness.step(J, max(4.0, 1.6 * m))
             way = witness.track(R[:, inside], u[inside], reach)
             i = np.flatnonzero(inside)[way]
             if best is None or np.median(R[k, i]) > np.median(best[0][k, best[1]]):
@@ -47,18 +50,27 @@ def threads(eye, P, sides, reach, kind="dark"):
         lo, mid, hi = R[k, np.maximum(i - 1, 0)], R[k, i], R[k, np.minimum(i + 1, len(u) - 1)]  # between the steps: the top of a parabola
         d = np.clip((lo - hi) / (2 * (lo - 2 * mid + hi) - 1e-9), -0.5, 0.5)
         at[a:b], much[a:b] = u[i] + d * witness.STEP, mid
+        if kind == "dark":
+            at[a:b] += slot(I[a:b], at[a:b], u, m)
         edge = (np.abs(u[i]) > reach - 1) | (I[a:b].max(1) < 0.012)  # at the end of the search, or in the dark
         much[a:b][edge] = 0
     return at, much
 
 
-def step(J, a):
-    """How far the light jumps across, as a part of itself"""
-    j = max(1, int(round(a / 2 / witness.STEP)))
-    L, R = np.roll(J, j, 1), np.roll(J, -j, 1)
-    r = (R - L) / (R + L + 0.04)
-    r[:, : j + 1] = r[:, -j - 1 :] = 0
-    return r
+def slot(I, at, u, mm):
+    """Where the darkest line is not the middle of the joint. Beside black glass the gap has only one bright side, and the dark leans over to the other. A slot between two sheets,
+    each with its own tone, is fitted to every 60 mm. -> mm to add"""
+    n, v = max(4, int(witness.EVEN / witness.ALONG)), np.arange(-14 - 2 * mm, 14 + 2 * mm + witness.STEP / 2, witness.STEP)
+    v = v[(v + at.min() >= u[0]) & (v + at.max() <= u[-1])]
+    F, where = [], []
+    for s in range(0, len(at) - n // 2, n):
+        k = np.arange(s, min(s + n, len(at)))
+        F.append(np.median([np.interp(at[j] + v, u, I[j]) for j in k], 0)), where.append(k.mean())
+    if not F or np.ptp(v) < 16:
+        return np.zeros(len(at))
+    more = [p["at"] if p["mm"] > 0.4 else 0.0 for p in witness.weigh(v, np.array(F), mm, width=np.arange(0, 15.01, 0.5), place=np.arange(-4, 4.01, 0.5))]
+    more = np.median([np.r_[more[:1], more[:-1]], more, np.r_[more[1:], more[-1:]]], 0)  # one leaf or one drop does not bend a line
+    return np.interp(np.arange(len(at)), where, more)
 
 
 def gather(eyes, lines, kinds, C, N, reach, frames=None):
@@ -130,9 +142,28 @@ def tied(places, lines, base):
     return out
 
 
-def carried(X, panel, lines, panels, most=4):
-    """Which lines hold the sheet at a place, and how much: [(line, index, share)] for each"""
-    out = []
+def neighbours(lines, base, every=5, near=40.0):
+    """Places of two lines that lie close beside each other: [(line, index, other line, index, mm)]. The lip of a spoiler, a step in a bumper, the frame of a lamp are one small thing,
+    and one small thing moves as a whole. Each line going where its own readings are would fold it"""
+    names = [n for n in lines if n in base and len(lines[n]) > 1]
+    at = {n: np.unique(np.r_[np.arange(0, len(lines[n]), every), len(lines[n]) - 1]) for n in names}
+    P = np.concatenate([lines[n][at[n]] for n in names])
+    who, i = np.concatenate([np.full(len(at[n]), k) for k, n in enumerate(names)]), np.concatenate([at[n] for n in names])
+    tree, out = [cKDTree(lines[n]) for n in names], []
+    for a, n in enumerate(names):
+        for k in np.flatnonzero(who != a):
+            if who[k] < a:
+                continue
+            d, j = tree[a].query(P[k], distance_upper_bound=near)
+            if np.isfinite(d):
+                out.append((names[who[k]], int(i[k]), n, int(j), float(d)))
+    return out
+
+
+def carried(X, panel, lines, panels, most=4, read=()):
+    """Which lines hold the sheet at a place, and how much: [(line, index, share)] for each, and how much of the sheet there hangs on lines that may still move.
+    read: joints that enough photos show by themselves. Where they lie is known. An outline close to them speaks of the crown of the sheet, not of a line and not of the camera"""
+    out, open_ = [], []
     for x, p in zip(X, panel):
         side = 1 if x[1] >= 0 else -1
         near = []
@@ -143,8 +174,11 @@ def carried(X, panel, lines, panels, most=4):
             near.append((float(d[i]), n, i))
         near = sorted(near)[:most]
         w = np.array([1 / (d + 8) ** 2 for d, _, _ in near])
-        out.append([(n, i, float(a), side) for (_, n, i), a in zip(near, w / w.sum())] if near else [])
-    return out
+        free = np.array([n not in read for _, n, _ in near], bool)
+        part = float(w[free].sum() / w.sum()) if near else 0.0
+        open_.append(part)
+        out.append([(n, i, float(a / w[free].sum()), side) for (_, n, i), a, f in zip(near, w, free) if f] if part > 0 else [])
+    return out, np.array(open_)
 
 
 def solve(obs, lines, corners, C, N, photos, cameras=True, across=12.0, deep=10.0, stiff=(4.0, 8.0), rounds=10, hold=(), fixed=(), knot=KNOT, rims=()):
@@ -190,18 +224,19 @@ def solve(obs, lines, corners, C, N, photos, cameras=True, across=12.0, deep=10.
     for j, o in enumerate(rims):  # where the car ends in a photo: the sheet there goes with the lines that hold it
         if o["photo"] in hold:
             continue
-        r = r0 + np.arange(len(o["off"]))
-        for q, (way, carry, much) in enumerate(zip(o["way"], o["carry"], o["w"])):
+        r, weigh = r0 + np.arange(len(o["off"])), o["w"] * o.get("part", 1.0)
+        for q, (way, carry, much) in enumerate(zip(o["way"], o["carry"], weigh)):
             for name, i, share_, side in carry:
                 s, k, f, w = spread(name, i)
                 c = base[name][i] @ (way * [1, side, 1]) * share_ * much
                 R.append(np.full(6, r[q])), K.append(np.array([s + a * k + g for a in range(3) for g in (f, f + 1)])), V.append(np.array([c[a] * z for a in range(3) for z in (1 - w, w)]))
         if cameras:
             for a in range(7):
-                R.append(r), K.append(np.full(len(r), cam0 + 7 * o["photo"] + a)), V.append(o["cam"][:, a] * o["w"])
-        rhs.append(o["off"] * o["w"])
+                R.append(r), K.append(np.full(len(r), cam0 + 7 * o["photo"] + a)), V.append(o["cam"][:, a] * weigh)
+        rhs.append(o["off"] * weigh)
         who.append(np.full(len(r), len(obs) + j))
         r0 += len(r)
+    close = neighbours(lines, base)
     A = coo_matrix((np.concatenate(V), (np.concatenate(R), np.concatenate(K))), shape=(r0, n)).tocsr()
     y, who = np.concatenate(rhs), np.concatenate(who)
     pr, pc, pv, m = [], [], [], 0
@@ -234,6 +269,15 @@ def solve(obs, lines, corners, C, N, photos, cameras=True, across=12.0, deep=10.
                     c += [s + q * k + g for q in range(3) for g in (f, f + 1)]
                     v += [sign * 8 * (B[q] @ way) * z for q in range(3) for z in (1 - w, w)]
                 put(c, v)
+    for a, i, b, j, d in close:
+        for way in np.eye(3) / (0.3 + 0.05 * d):
+            c, v = [], []
+            for name, i_, sign in ((a, i, 1), (b, j, -1)):
+                s, k, f, w = spread(name, i_)
+                B = base[name][int(round(i_))]
+                c += [s + q * k + g for q in range(3) for g in (f, f + 1)]
+                v += [sign * 2.2 * (B[q] @ way) * z for q in range(3) for z in (1 - w, w)]
+            put(c, v)
     if cameras:
         for v in range(photos):
             for j, s in enumerate([0.004] * 3 + [0.02, 0.02, 0.05] + [0.01]):
@@ -280,8 +324,9 @@ def outside(rims, move, cam, photo=None):
     for o in rims:
         if photo in (None, o["photo"]):
             go = [sum(share * (move[n]["xyz"][i] @ (way * [1, side, 1])) for n, i, share, side in carry) if move else 0.0 for way, carry in zip(o["way"], o["carry"])]
-            out.append(np.abs(o["off"] - go - o["cam"] @ cam[o["photo"]]))
-    if not out:
+            on = np.broadcast_to(np.asarray(o.get("w", 1.0), float), len(o["off"])) > 0
+            out.append(np.abs(o["off"] - np.multiply(go, o.get("part", 1.0)) - o["cam"] @ cam[o["photo"]])[on])
+    if not out or not len(np.concatenate(out)):
         return None
     a = np.concatenate(out)
     return dict(mm=round(float(np.median(a)), 2), most_mm=round(float(np.percentile(a, 80)), 2), over_5mm=round(float((a > 5).mean()), 2))
@@ -373,7 +418,8 @@ SAME = {"gloss black": "black", "plastic": "black", "mesh": "black", "privacy": 
 
 
 def kinds_of(plan, seen):
-    """dark: the photos show a joint there. step: two materials meet. Everything else goes with its neighbours, above all creases: light alone does not say where they are"""
+    """dark: the photos show a joint there. step: two materials meet, or the metal turns on a tight radius, so the light jumps at the edge itself, whatever it mirrors.
+    Everything else goes with its neighbours, above all soft creases: there light alone does not say where they are"""
     of = {}
 
     def walk(x, m):
@@ -396,9 +442,18 @@ def kinds_of(plan, seen):
         # a line drawn askew leaves half of its joint, and a wide one looks unclear. Every photo that shows it says so all the same
         if r["planned_mm"] and (r["says"] == "joint" and (r["gap_mm"] or 0) < 12 or r["says"] == "unclear" and (r["share"] or 0) > 0.5 and (r["photos"] or 0) >= 3 and (r["seen_mm"] or 99) < 12):
             out[n] = "dark"
-        elif len(of.get(n, ())) > 1:
+        elif len(of.get(n, ())) > 1 or tight(plan, n) and (r.get("photos") or 0) >= READ:
             out[n] = "step"
     return out
+
+
+def tight(plan, name):
+    """An edge pressed sharp: a ledge, a bevel, the frame of an opening. A step in the sheet has two edges and no single place"""
+    f = next((f for k, f in reversed(list((plan.get("folds") or {}).items())) if fnmatchcase(name, k)), None)
+    if not isinstance(f, dict) or f.get("step_mm") or not 0 < float(f.get("radius_mm") or 0) <= witness.TIGHT:
+        return False
+    turn = np.atleast_1d(f["turn_deg"] if f.get("turn_deg") is not None else 90.0).astype(float)
+    return bool(np.abs(turn).max() >= 8)
 
 
 def sunk(plan):
@@ -497,6 +552,221 @@ def placed(body, lines, move, meet, apart=()):
     return body, there
 
 
+def field(P, U, X, near, reach):
+    """How things move at places X when they move by U at P, and how much that says there: 1 at P, 0 from reach on"""
+    d, i = cKDTree(P).query(X, k=min(16, len(P)), distance_upper_bound=reach)
+    d, i = d.reshape(len(X), -1), i.reshape(len(X), -1)
+    ok = np.isfinite(d)
+    w = np.where(ok, np.exp(-((np.where(ok, d, 0) / near) ** 2)), 0)
+    t = np.clip(1 - np.where(ok, d, reach).min(1) / reach, 0, 1)
+    return (w[..., None] * np.vstack([U, np.zeros((1, 3))])[np.where(ok, i, len(U))]).sum(1) / (w.sum(1)[:, None] + 1e-12), np.sqrt(t * t * (3 - 2 * t))[:, None]
+
+
+def together(new, drawn, read_, nodes=None, planned=None, still=()):
+    """A line that no photo reads goes the whole way its neighbours go, from the drawing to where they are now, and so do the corners. The finished body may have laid a small part
+    some mm beside its drawing: the read lines start from there and the unread ones from the drawing, and without this they would part by just that much. -> lines, corners"""
+    nodes, planned = dict(nodes or {}), planned or {}
+    long = {n: np.asarray(X, float) for n, X in drawn.items() if n in new and len(new[n]) > 1 and len(X) > 1}
+    even = lambda X, s: np.stack([np.interp(s * edit.measure(X)[-1], edit.measure(X), c) for c in np.asarray(X, float).T], 1)
+    dense = {n: np.linspace(0, 1, max(2, int(edit.measure(X)[-1] / 5))) for n, X in long.items()}
+    P = {n: even(X, dense[n]) for n, X in long.items()}
+    U = {n: even(new[n], dense[n]) - P[n] for n in long}
+    say = [n for n in read_ if n in long]
+    if not say:
+        return new, nodes
+    quiet = [n for n in long if n not in say and n not in still]
+
+    def calm(n, u):
+        s = dense[n] * edit.measure(long[n])[-1]
+        k = np.exp(-(((s[:, None] - s[None]) / 15.0) ** 2))
+        u = k @ u / k.sum(1, keepdims=True)
+        u[np.abs(P[n][:, 1]) < 0.5, 1] = 0
+        return u
+
+    heard, moved = np.concatenate([P[n] for n in say]), np.concatenate([U[n] for n in say])
+    for n in quiet:
+        way, t = field(heard, moved, P[n], 25.0, 70.0)
+        U[n] = calm(n, t * way + (1 - t) * U[n])
+    for _ in range(4):  # what is unread moves with the unread beside it, too: both edges of a lip, both lines of a blade
+        last = dict(U)
+        for n in quiet:
+            rest = [m for m in quiet if m != n and not m.startswith(("F_", "C_"))]
+            if not rest:
+                break
+            way, t = field(np.concatenate([P[m] for m in rest]), np.concatenate([last[m] for m in rest]), P[n], 12.0, 35.0)
+            U[n] = calm(n, last[n] + 0.5 * t * (way - last[n]))
+    out = dict(new)
+    for n in quiet:
+        s = edit.measure(long[n])
+        out[n] = long[n] + np.stack([np.interp(s / s[-1], dense[n], c) for c in U[n].T], 1)
+    lead = [n for n in long if not n.startswith(("F_", "C_"))]
+    where, go = np.concatenate([P[n] for n in lead]), np.concatenate([U[n] for n in lead])
+    for k, X in nodes.items():
+        if isinstance(X, str) or isinstance(planned.get(k, ""), str):
+            continue
+        X0 = np.asarray(planned[k], float)
+        way, t = field(where, go, X0[None], 5.0, 40.0)
+        nodes[k] = X0 + t[0] * way[0] + (1 - t[0]) * (np.asarray(X, float) - X0)
+        if abs(X0[1]) < 0.5:
+            nodes[k][1] = 0.0
+    return out, nodes
+
+
+def owed(drawn, laid, most=8.0):
+    """How far the metal carried a line away from its drawing, mm at each point of the finished line, across it. It does so in every build by the same way: a gap gets its width, a sheet pulls
+    a line to itself. Whoever draws the next line where the photo saw it will find it beside that place again, by just as much, and round after round nothing comes nearer.
+    So the next drawing is the last drawing plus what the photos ask for, not the finished line plus that. No more than `most`: a line that is held for good must not be driven off without end"""
+    drawn, laid = np.asarray(drawn, float), np.asarray(laid, float)
+    s, t = edit.measure(laid), edit.measure(drawn)
+    if len(laid) < 3 or s[-1] < 1 or t[-1] < 1:
+        return np.zeros_like(laid)
+    D = np.stack([np.interp(s / s[-1], t / t[-1], c) for c in drawn.T], 1) - laid
+    along = np.gradient(laid, axis=0)
+    along /= np.linalg.norm(along, axis=1)[:, None] + 1e-12
+    D -= (D * along).sum(1)[:, None] * along
+    k = np.exp(-(((s[:, None] - s[None]) / 40.0) ** 2))
+    D = k @ D / k.sum(1, keepdims=True)
+    far = np.linalg.norm(D, axis=1, keepdims=True)
+    D *= np.minimum(1.0, most / np.maximum(far, 1e-9))
+    D[np.abs(laid[:, 1]) < 0.5, 1] = 0
+    return D
+
+
+def bends(P, U, reach=30.0):
+    """How many degrees a line turns within 2 x reach mm, everywhere along it, before and after it moved by U. The ends have no say"""
+    s = edit.measure(P)
+    w = max(1, int(round(reach / max(s[-1] / max(1, len(P) - 1), 1e-9))))
+    if len(P) < 2 * w + 1:
+        return np.zeros(1), np.zeros(1)
+
+    def turn(X):
+        a, b = X[w:-w] - X[: -2 * w], X[2 * w :] - X[w:-w]
+        return np.degrees(np.arctan2(np.linalg.norm(np.cross(a, b), axis=1), (a * b).sum(1)))
+
+    return turn(P), turn(P + U)
+
+
+def steady(new, source, nodes, planned, panels, sure=(), step=8.0, give=1.0, sway=1.0, doubt=0.8):
+    """A line stays as calm as it was drawn. The finished metal bends every line a little where nets meet, and readings differ by a mm or two from place to place. Taken as they are, both
+    would be drawn into the line, round after round, until it wriggles. So all lines move once more together, by the calmest movement that still says what was read:
+    `sway` degrees per 30 mm are free, more only where the line itself turns, `give` mm is the doubt. What is asked for by less than about `doubt` mm is left alone. Along itself a line may slide, and lines that meet move their corner as one.
+    -> lines, corners, what was calmed"""
+    use = law.users(panels)
+    P, U, T = {}, {}, {}
+    for n, X in source.items():
+        X, Y = np.asarray(X, float), np.asarray(new.get(n, ()), float)
+        if len(X) < 2 or len(Y) < 2 or edit.measure(X)[-1] < 2 * step:
+            continue
+        m = max(5, int(round(edit.measure(X)[-1] / step)) + 1)
+        P[n], Y = (np.stack([np.interp(np.linspace(0, edit.measure(Z)[-1], m), edit.measure(Z), c) for c in Z.T], 1) for Z in (X, Y))
+        U[n] = Y - P[n]
+        T[n] = np.gradient(P[n], axis=0)
+        T[n] /= np.linalg.norm(T[n], axis=1)[:, None] + 1e-12
+        if n not in sure:  # readings are good to a mm or so, in depth hardly that. What asks for less is noise, and a line that lay right would go for a walk with it
+            across = U[n] - (U[n] * T[n]).sum(1)[:, None] * T[n]
+            s = edit.measure(P[n])
+            k = np.exp(-(((s[:, None] - s[None]) / 60.0) ** 2))
+            far = np.sqrt(k @ (across**2).sum(1) / k.sum(1))[:, None]
+            U[n] = U[n] - across / (1 + (far / doubt) ** 2)
+    old = {k: np.asarray(X, float) for k, X in planned.items() if k in nodes and not isinstance(X, str) and not isinstance(nodes[k], str)}
+    first, at = {}, 0
+    for n in P:
+        first[n], at = at, at + len(P[n])
+    corner = {k: at + i for i, k in enumerate(sorted(old))}
+    rows, cols, vals, y = [], [], [], []
+
+    def ask(terms, want):
+        """terms: (point, a weight for x, y, z) that together should be `want`"""
+        for p, w in terms:
+            for c in np.flatnonzero(w):
+                rows.append(len(y)), cols.append(3 * p + c), vals.append(w[c])
+        y.append(want)
+
+    axes_ = np.eye(3)
+    for n, X in P.items():
+        s, i0, m = edit.measure(X), first[n], len(X)
+        h = s[-1] / (m - 1)
+        heard = np.sqrt(h / 45.0) / (0.25 if n in sure else give)
+        k = np.linalg.norm(np.gradient(T[n], axis=0), axis=1) / h  # how much the line turns itself, rad per mm
+        k = np.convolve(np.pad(k, 3, mode="edge"), np.ones(7) / 7, "valid")
+        free = np.radians(sway) / 30.0 + 0.25 * k
+        for i in range(m):
+            for e in axes_:  # what was read across the line counts, what it seems to have slid along itself hardly
+                w = heard * (e - 0.9 * (e @ T[n][i]) * T[n][i])
+                ask([(i0 + i, w)], float(w @ U[n][i]))
+            if 0 < i < m - 1:
+                w = np.sqrt(h / 30.0) / (free[i] * h * h)
+                for e in axes_:
+                    ask([(i0 + i - 1, w * e), (i0 + i, -2 * w * e), (i0 + i + 1, w * e)], 0.0)
+            if abs(X[i, 1]) < 0.5:
+                ask([(i0 + i, 1e3 * axes_[1])], 0.0)
+        for i, j in ((0, 1), (m - 1, m - 2)):  # over the middle of the car a line runs on into its own mirror image
+            if abs(X[i, 1]) < 0.5 and abs(T[n][i][1]) > 0.95:
+                for e in axes_[[0, 2]]:
+                    ask([(i0 + j, e / (np.radians(0.3) * h)), (i0 + i, -e / (np.radians(0.3) * h))], 0.0)
+    for k, i in corner.items():
+        for e in axes_:
+            ask([(i, e / 3.0)], float(e @ (np.asarray(nodes[k], float) - old[k])) / 3.0)
+        if abs(old[k][1]) < 0.5:
+            ask([(i, 1e3 * axes_[1])], 0.0)
+        for n in use.get(k, ()):
+            if n not in P:
+                continue
+            _, d, j = edit.near(P[n], old[k])
+            if d > 15:
+                continue
+            a = int(min(j, len(P[n]) - 2))
+            f, t = j - a, T[n][int(round(j))]
+            ending = min(j, len(P[n]) - 1 - j) * step < 12
+            for e in axes_:
+                w = 20.0 * (e if ending else e - (e @ t) * t)
+                ask([(first[n] + a, (1 - f) * w), (first[n] + a + 1, f * w), (i, -w)], 0.0)
+    if not P:
+        return new, nodes, []
+    A = coo_matrix((vals, (rows, cols)), shape=(len(y), 3 * (at + len(corner)))).tocsc()
+    N = (A.T @ A + 1e-9 * identity(A.shape[1])).tocsc()
+    x = spsolve(N, A.T @ np.array(y)).reshape(-1, 3)
+    out, calmed = dict(new), []
+    for n, X in P.items():
+        V, Z = x[first[n] : first[n] + len(X)], np.asarray(source[n], float)
+        was, rough = bends(X, U[n])
+        _, now = bends(X, V)
+        s = edit.measure(Z)
+        out[n] = Z + np.stack([np.interp(s, edit.measure(X), c) for c in V.T], 1)
+        i = int(np.argmax(rough - was))
+        if rough[i] - was[i] > 1.5:
+            calmed.append(dict(line=n, drawn_deg=round(float(was[i]), 1), read_deg=round(float(rough[i]), 1), now_deg=round(float(now[i]), 1), gave_mm=round(float(np.linalg.norm(V - U[n] - ((V - U[n]) * T[n]).sum(1)[:, None] * T[n], axis=1).max()), 1)))
+    return out, {k: old[k] + x[corner[k]] if k in corner else X for k, X in nodes.items()}, sorted(calmed, key=lambda c: c["drawn_deg"] - c["read_deg"])
+
+
+def snug(lines, nodes, panels, most=14.0):
+    """The drawing as the next build needs it: a corner on the one line that runs through it, and every line that ends in a corner ends exactly there.
+    Moving lines, corners and cameras each on their own leaves some of them a few mm apart, and then no net closes. Returns what had to come together"""
+    use, out = law.users(panels), []
+    fixed = {k: np.asarray(X, float) for k, X in nodes.items() if not isinstance(X, str)}
+    end = lambda n, X: min((float(np.linalg.norm(lines[n][e] - X)), e) for e in (0, -1))
+    for k, names in use.items():
+        names = sorted(n for n in names if n in lines and len(lines[n]) > 1)
+        if k not in fixed or not names:
+            continue
+        X = fixed[k]
+        through = [n for n in names if end(n, X)[0] > 15]
+        if len(through) == 1:
+            foot, d, _ = edit.near(lines[through[0]], X)
+            if 0.3 < d < most:
+                out.append(dict(corner=k, onto=through[0], mm=round(d, 1)))
+                fixed[k] = X = foot
+        for n in names:
+            d, e = end(n, X)
+            if n in through or not 0.05 < d < most + 1 or any(np.linalg.norm(lines[n][e] - fixed[j]) < d - 0.05 for j in use if n in use[j] and j in fixed):
+                continue
+            s = edit.measure(lines[n])[-1]
+            lines[n] = edit.pull(lines[n], e, X, min(120.0, 0.6 * s))
+            if d > 0.3:
+                out.append(dict(corner=k, end_of=n, mm=round(d, 1)))
+    return {k: X if isinstance(X, str) else fixed[k] for k, X in nodes.items()}, out
+
+
 def off(obs, move, cam, kinds, kind="dark", photo=None):
     e = left(obs, move, cam)
     a = [np.abs(x) for x, o in zip(e, obs) if kinds[o["line"]] == kind and np.mean(o["much"]) > (0.25 if kind == "dark" else 0.12) and photo in (None, o["photo"])]
@@ -526,22 +796,30 @@ def shift(P, lines, move, name=None, fade=60.0):
     return P + out
 
 
-def ends_of(eyes, said, lines, plan, X):
+def held_by(plan, lines):
+    """The lines around every panel"""
+    return {p: sorted({t.split(":")[0].strip() for side in sides for t in cage.strings(side) if ":" in t} & set(lines)) for p, sides in plan["panels"].items()}
+
+
+def ends_of(eyes, said, lines, plan, X, q, owner, read=()):
     """What the outlines in the photos say about the sheet between the lines"""
     twins = {}
     for e in eyes:
         f = said["asked"].get("model", {}).get(e.name)
         if f and Path(f).exists():
-            twins[e.name] = witness.light(cv.imread(f))
-    holds = {p: sorted({t.split(":")[0].strip() for side in sides for t in cage.strings(side) if ":" in t} & set(lines)) for p, sides in plan["panels"].items()}
-    return brink.readings(eyes, twins, X[:, 2].min() + witness.LOW * np.ptp(X[:, 2]), lines, holds)
+            twins[e.name] = witness.twin(f)[1]
+    holds = held_by(plan, lines)
+    glass = {p for p in holds if next((m for k, m in plan.get("look", []) if fnmatchcase(p, k)), "paint") in ("glass", "privacy")}
+    panes = {p: {o for o in holds if o not in glass and set(holds[o]) & set(holds[p])} for p in glass}
+    f = np.cross(X[q[:, 2]] - X[q[:, 0]], X[q[:, 3]] - X[q[:, 1]])
+    return brink.readings(eyes, twins, X[:, 2].min() + witness.LOW * np.ptp(X[:, 2]), lines, holds, panes, (X[q].mean(1), f / (np.linalg.norm(f, axis=1)[:, None] + 1e-12), owner), read)
 
 
 def run(src, dst):
     from adjust import rebased
 
     spec = read(src)
-    check({"plan", "witness"} <= set(spec) <= {"plan", "witness", "stay", "kinds", "cameras_stay", "reach_mm", "unseen", "outline"}, "pull.json holds plan and witness, and if needed stay, kinds, cameras_stay, reach_mm, unseen, outline")
+    check({"plan", "witness"} <= set(spec) <= {"plan", "witness", "stay", "kinds", "cameras_stay", "reach_mm", "unseen", "outline", "share"}, "pull.json holds plan and witness, and if needed share, stay, kinds, cameras_stay, reach_mm, unseen, outline")
     base = src.parent
     said = read((base / spec["witness"]).resolve(strict=True) / "report.json")
     where = (base / spec["plan"]).resolve(strict=True)
@@ -565,13 +843,21 @@ def run(src, dst):
     none = np.zeros((len(eyes), 7))
     obs = gather(eyes, lines, kinds, C, N, float(spec.get("reach_mm", 16)))
     free = not spec.get("cameras_stay")
-    rims = ends_of(eyes, said, lines, plan, X) if spec.get("outline", True) else []
+    shown = {r["line"] for r in said["lines"] if kinds.get(r["line"]) == "dark" and r["photos"] >= READ and r["says"] == "joint" or kinds.get(r["line"]) == "step" and r.get("edge_mm") is not None}
+    rims = ends_of(eyes, said, lines, plan, X, q, owner, shown) if spec.get("outline", True) else []
     move, cam, held = settle(obs, lines, meet, C, N, len(eyes), kinds, cameras=free, fixed=fixed, rims=rims)
+    foreign = 0
+    for o, k in zip(rims, brink.one_sheet(rims, cam)):
+        o["w"], foreign = np.where(k, o["w"], 0.0), foreign + int((~k).sum())
+    if foreign:  # a rail in front of the roof is not the roof
+        move, cam, held = settle(obs, lines, meet, C, N, len(eyes), kinds, cameras=free, fixed=fixed, rims=rims)
     doubt = {n: agree(obs, move, cam, n) for n in kinds}
     lost = [n for n, x in doubt.items() if x is None or x > (4.0 if kinds[n] == "dark" else 2.5)]  # the photos speak of different edges there
     if lost:
         kinds = {n: k for n, k in kinds.items() if n not in lost}
-        obs = [o for o in obs if o["line"] in kinds]
+        obs, holds = [o for o in obs if o["line"] in kinds], held_by(plan, lines)
+        for o in rims:  # what no photo reads after all goes with the outline again
+            o["carry"], o["part"] = carried(o["at"], o["panel"], lines, holds, read=shown - set(lost))
         move, cam, held = settle(obs, lines, meet, C, N, len(eyes), kinds, cameras=free, fixed=fixed, rims=rims)
     # The readings are told from the lines as they lie on the finished body, so these are what moves. Edits are done with, they are in there already
     file = (where.parent / plan["lines"]).resolve(strict=True) if isinstance(plan["lines"], str) else None
@@ -579,11 +865,15 @@ def run(src, dst):
     own = set(drawn["lines"] if isinstance(drawn.get("lines"), dict) else drawn) | {e.get("line") or e.get("name") for e in plan.get("edits", [])}
     body = {n: np.asarray(P, float) for n, P in read(folder / "lines.json").items() if n in own}
     body.update({n: lines[n] for n in deep & set(body)})
-    if (folder / "used.json").exists():  # what no photo reads goes on from the drawing. Finishing rounds two lines that lie close together towards each other, and from body to body they would grow into one
-        body.update({n: np.asarray(P, float) for n, P in read(folder / "used.json").items() if n in body and n not in kinds and n not in deep})
     source = drawn["lines"] if isinstance(drawn.get("lines"), dict) else drawn
-    apart = room(plan, {n: np.asarray(P["points"] if isinstance(P, dict) else P, float) for n, P in source.items()})
+    source = {n: np.asarray(P["points"] if isinstance(P, dict) else P, float) for n, P in source.items()}
+    if not plan.get("edits"):  # what no photo reads goes on from the drawing. The metal gives such a line a calm place of its own every time, and from body to body two that lie close together would grow into one
+        body.update({n: P for n, P in source.items() if n in body and n not in kinds and n not in deep})
+        body.update({n: P + owed(source[n], P) for n, P in body.items() if n in kinds and n in source and n not in deep})
+        body.update({n: source[n] for n in fixed if n in body and n in source and n not in deep})  # what was told to stay stays as it was drawn, not as the metal laid it
+    apart = room(plan, source)
     new, there = placed(body, lines, move, meet, apart)
+    calmed = []
     squeezed, spots = [], np.array([X for X, places in meet.values() if len(places) > 1] or [[1e9] * 3])
     shared = {}
     for X, places in meet.values():
@@ -603,20 +893,45 @@ def run(src, dst):
         new, there = placed(body, lines, move, meet, apart)
     # the honest test: a photo that had no say. Its camera may find its best place both times
     count = [sum(np.sum(o["w"]) for o in obs if o["photo"] == j and kinds[o["line"]] == "dark") for j in range(len(eyes))]
-    unseen = []
+    unseen, votes = [], {}
     for j in np.argsort(count)[::-1][: int(spec.get("unseen", 3))] if len(eyes) > 3 else []:
         alone, _, _ = settle(obs, lines, meet, C, N, len(eyes), kinds, cameras=free, hold=[j], fixed=fixed, rims=rims)
         a, b = none.copy(), none.copy()
         a[j], b[j] = resect(obs, None, j), resect(obs, alone, j)
-        unseen.append(dict(photo=names[j], before=off(obs, None, a, kinds, photo=j), after=off(obs, alone, b, kinds, photo=j), outline=[outside(rims, None, a, j), outside(rims, alone, b, j)]))
+        for o, x, y in zip(obs, left(obs, None, a), left(obs, alone, b)):
+            if o["photo"] == j:
+                votes.setdefault(o["line"], []).append((np.abs(x), np.abs(y)))
+        unseen.append(dict(photo=names[j], before=off(obs, None, a, kinds, photo=j), after=off(obs, alone, b, kinds, photo=j), edges=[off(obs, None, a, kinds, "step", j), off(obs, alone, b, kinds, "step", j)], outline=[outside(rims, None, a, j), outside(rims, alone, b, j)]))
+    # each line is asked for itself: where it came nearer in photos that had no say it goes, where it went astray it stays with its neighbours. Lines that lie as well as the photos can tell do not hold up a ledge that is far off
+    middle = {n: tuple(float(np.median(np.concatenate([x[i] for x in v]))) for i in (0, 1)) for n, v in votes.items()}
+    astray = sorted(n for n, (x, y) in middle.items() if y > max(1.05 * x, 0.8))
+    if astray and len(astray) < len(middle):
+        kinds = {n: k for n, k in kinds.items() if n not in astray}
+        obs, holds = [o for o in obs if o["line"] in kinds], held_by(plan, lines)
+        for o in rims:
+            o["carry"], o["part"] = carried(o["at"], o["panel"], lines, holds, read=shown - set(lost) - set(astray))
+        move, cam, held = settle(obs, lines, meet, C, N, len(eyes), kinds, cameras=free, fixed=fixed, rims=rims)
+        body.update({n: source[n] for n in astray if n in body and n in source and n not in deep and not plan.get("edits")})
+        new, there = placed(body, lines, move, meet, apart)
+    share = float(spec.get("share", 1.0))
+    check(0 < share <= 1, "pull: share is the part of the way to go, from 0 to 1")
+    if share < 1:  # a plan that would not build is tried again nearer to the one that did
+        new = {n: body[n] + share * (P - body[n]) for n, P in new.items()}
+        there = {k: meet[k][0] + share * (X - meet[k][0]) for k, X in there.items()}
+    if not plan.get("edits"):
+        new, there = together(new, source, [n for n in kinds if n not in deep], there, plan["nodes"], fixed)
+        new, there, calmed = steady(new, source, {**nodes, **there}, plan["nodes"], plan["panels"], fixed)
+    there, joined = snug(new, {k: v if isinstance(v, str) else there[k] for k, v in nodes.items()}, plan["panels"])
     issues = []
-    good = [u for u in unseen if u["before"] and u["after"]]
-    if good and np.median([u["after"]["mm"] for u in good]) > 0.95 * np.median([u["before"]["mm"] for u in good]):
-        flag(issues, "NOT_BETTER_UNSEEN", "all lines", "Photos that had no say do not fit better than before. The cameras or the depth of the metal are wrong, not the lines. Do not build this plan.", "FAIL")
+    # Joints may be as good as they get while edges, which came later, still have some way to go. One of the two has to come nearer
+    sure = {k: [middle[n] for n in middle if n in kinds and kinds[n] == k] for k in ("dark", "step")}
+    gain = [np.mean(np.minimum([y for _, y in v], 12)) / max(np.mean(np.minimum([x for x, _ in v], 12)), 1e-6) for v in sure.values() if v]  # one door gap that was 6 mm off counts, however many lines lay right
+    if unseen and (not gain or min(gain) > 0.95):
+        flag(issues, "NOT_BETTER_UNSEEN", "all lines", "Photos that had no say do not fit better than before. The lines are as good as these photos can make them, or the cameras or the depth of the metal are wrong. Do not build this plan. With stay [\"*\"] and cameras_stay the outlines alone still go on to the sheets.", "FAIL")
     write(dst / "lines.json", {n: P.round(3).tolist() for n, P in new.items()})
     plan = rebased(plan, where.parent, dst)
     plan["lines"], plan["edits"] = "lines.json", []
-    plan["nodes"] = {k: v if isinstance(v, str) else there[k].round(3).tolist() for k, v in nodes.items()}
+    plan["nodes"] = {k: v if isinstance(v, str) else np.asarray(v).round(3).tolist() for k, v in there.items()}
     eyes_ = {**cams, **{v: unpack(np.asarray(e.e.c, float) + np.r_[cam[j], 0, 0], e.e.size) for j, (v, e) in enumerate(zip(names, eyes))}}
     whole = rebased(whole, Path(said["asked"]["cameras"]).parent, dst)
     write(dst / "cameras.json", {**whole, "cameras": eyes_} if "cameras" in whole else eyes_)
@@ -631,7 +946,7 @@ def run(src, dst):
     write(dst / "live.json", plan)
     far = sorted(((float(np.linalg.norm(m["xyz"], axis=1).max()), n) for n, m in move.items()), reverse=True)
     before, after = off(obs, None, none, kinds), off(obs, move, cam, kinds)
-    report = dict(status=result(issues), issues=issues, brief=dict(threads=len(obs), joints_before=before, joints_after=after, borders_before=off(obs, None, none, kinds, "step"), borders_after=off(obs, move, cam, kinds, "step"), outline_before=outside(rims, None, none), outline_after=outside(rims, move, cam), outline_agreed=reach, unseen=unseen, not_used={n: doubt[n] for n in lost}, fell_for_a_neighbour=squeezed, moved_most=[dict(line=n, mm=round(d, 1)) for d, n in far[:15]], next="live live.json, then witness again with cameras.json"),
+    report = dict(status=result(issues), issues=issues, brief=dict(threads=len(obs), joints_before=before, joints_after=after, borders_before=off(obs, None, none, kinds, "step"), borders_after=off(obs, move, cam, kinds, "step"), outline_before=outside(rims, None, none), outline_after=outside(rims, move, cam), outline_agreed=reach, outline_not_this_sheet=foreign, unseen=unseen, not_used={n: doubt[n] for n in lost}, fell_for_a_neighbour=squeezed, astray=[dict(line=n, before_mm=round(middle[n][0], 1), after_mm=round(middle[n][1], 1)) for n in astray], moved_most=[dict(line=n, mm=round(d, 1)) for d, n in far[:15]], came_together=sorted(joined, key=lambda r: -r["mm"])[:12], calmed=calmed[:12], next="live live.json, then witness again with cameras.json"),
                   lines={n: dict(kind=kinds.get(n), photos_disagree_mm=doubt.get(n), most_mm=round(float(np.linalg.norm(m["xyz"], axis=1).max()), 1), across_mm=m["own"][np.linspace(0, len(m["own"]) - 1, 6).astype(int), 0].round(1).tolist(), deep_mm=m["own"][np.linspace(0, len(m["own"]) - 1, 6).astype(int), 1].round(1).tolist()) for n, m in move.items()})  # fmt: skip
     write(dst / "report.json", report)
     return report

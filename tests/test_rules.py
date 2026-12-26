@@ -6,7 +6,7 @@ import numpy as np
 import cv2 as cv
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "blender-car-modeling/scripts"))
-import bite, critique, direct, edit, fairing, form, joints, law, ledger, live, sheets, stroke
+import bite, converge, critique, direct, edit, fairing, form, joints, law, ledger, live, pull, rules, sheets, stroke
 import shell_net as net
 
 bend = lambda X: float(np.abs(np.diff(X, 3, axis=0)).max())
@@ -234,6 +234,180 @@ def test_outline_that_photos_share():
     assert went[True] > 8 and went[True] > went[False] + 2, went
 
 
+def test_a_roof_is_one_bowl():
+    """Two photos took a rail for the roof and say it stands 12 mm higher a hand's breadth beside the middle, 4 mm lower in the middle itself. A sheet follows both and gets two humps. A roof does not"""
+    x, y = np.linspace(-600, 600, 25), np.linspace(-500, 500, 21)
+    X, Y = np.meshgrid(x, y)
+    P = np.stack([X.ravel(), Y.ravel(), (1600 - Y**2 / 6000 - X**2 / 20000).ravel()], 1)
+    i = np.arange(len(P)).reshape(X.shape)
+    q = np.stack([i[:-1, :-1], i[:-1, 1:], i[1:, 1:], i[1:, :-1]], -1).reshape(-1, 4)
+    on = {"Edge": i[-1].tolist(), "Edge~": i[0].tolist(), "Front": i[10:, 0].tolist(), "Rear": i[10:, -1].tolist()}
+    W = {v: np.eye(3) / 0.5**2 for seq in on.values() for v in seq}
+    middle = set(i[10].tolist())
+    rim = [dict(at=P[i[a, b]].tolist(), out=[0.0, 0.0, 1.0], mm=mm, sure=0.25, panel="RoofC", photo="P1", round=True, agreed=True) for a, mm in ((10, -4.0), (15, 12.0)) for b in range(8, 17)]
+    sag = {}
+    for crown in ([], ["RoofC"]):
+        m = sheets.Sheets(P, q, ["RoofC"] * len(q), on, W, {}, middle, (), dict(rim=rim, crown=crown)).fit()
+        while m.finer():
+            m.fit()
+        f = next(iter(m.made.values()))
+        t = np.c_[np.zeros(41), np.linspace(0, 400, 41), np.full(41, 1600.0)]
+        z = t[:, 2] - f.off(t) * (1 if f.chart.R[2][2] > 0 else -1)
+        sag[bool(crown)] = float(z.max() - z[0]) if abs(z.max() - z[0]) < 100 else 99.0
+    assert sag[False] > 3 and sag[True] < 0.5, sag
+
+
+def test_whole_sheets_take_the_turn():
+    """A line is given 14 degrees more and 30 less than its sheets have by themselves. They turn as asked as a whole, the drawn lines stay, and no trench is left beside the edge"""
+    P, _, q, owner, on, W = corner_body()
+    for v in on["Edge"]:
+        W[v] = np.eye(3) / 0.4**2
+    how = lambda t: {"Edge": dict(radius_mm=8, **({} if t is None else {"turn_deg": t}))}
+    build = lambda t: sheets.Sheets(P, q, owner, on, W, how(t), set(), (), dict(sheets={"Top": ["Top"], "Side": ["Side"]}, step_mm=[700, 350])).fit()
+    plain = build(0)
+    asked, plain.bend = plain.bend, {}
+    assert len(asked) > 10
+    plain.fit()
+    plain.bend = asked
+    own = float(np.median(list(plain.turns().values())))
+    for more in (14.0, -14.0):
+        m = build(own + more)
+        assert abs(np.median(list(m.turns().values())) - own - more) < 2.5, "the turn that was asked for"
+        assert max(np.abs(m.made[g].off(np.array([P[v] for v in on["Edge"]]))).max() for g in m.made) < 3.0, "and the edge where it was"
+
+
+def test_a_turn_with_the_wrong_sign():
+    """An edge that stands out by 60 degrees and more is asked for as a hollow. That is a slip of the pen, not a wish. A flat line may still be asked for either way"""
+    P, _, q, owner, on, W = corner_body()
+    q = np.asarray(q)[:, ::-1]  # seen from outside
+    spec = dict(sheets={"Top": ["Top"], "Side": ["Side"]}, step_mm=[700, 350])
+    folds = {"Edge": dict(radius_mm=8, turn_deg=[-30, -34, -30])}
+    m = sheets.Sheets(P, q, owner, on, W, folds, set(), (), spec)
+    asked, m.bend = m.bend, {}
+    m.fit()
+    m.bend = asked
+    assert m.right_way(folds)["Edge"] > 40 and folds["Edge"]["turn_deg"] == [30, 34, 30]
+    assert min(x[5] for x in m.bend.values()) > 25
+    folds = {"Edge": dict(radius_mm=8, turn_deg=30)}
+    m = sheets.Sheets(P, q, owner, on, W, folds, set(), (), spec)
+    m.fit()
+    assert m.right_way(folds) == {} and folds["Edge"]["turn_deg"] == 30
+    assert m.unlike == {}, "asked like that the sheets took it"
+    m.bend = {}
+    m.fit()
+    m.bend = m.asked({"Edge": on["Edge"]}, folds, np.cross(P[q[:, 2]] - P[q[:, 0]], P[q[:, 3]] - P[q[:, 1]]) / np.linalg.norm(np.cross(P[q[:, 2]] - P[q[:, 0]], P[q[:, 3]] - P[q[:, 1]]), axis=1)[:, None])
+    assert m.right_way(folds) == {} and m.unlike["Edge"][0] == 30 and m.unlike["Edge"][1] > 48, "but the lines say something else"
+
+
+def test_slow_light():
+    """The sky is lighter at one end of a car than at the other. Every sheet may drift by itself, slowly, and never in a pattern as fine as a dent"""
+    u, v = np.meshgrid(np.linspace(0, 1500, 40), np.linspace(0, 400, 14))
+    B = sheets.drift(np.c_[u.ravel(), v.ravel()])
+    left = lambda t: float(np.std(t - B @ np.linalg.lstsq(B, t, rcond=None)[0]) / np.std(t))
+    assert left((u / 1500 + 0.4 * v / 400).ravel()) < 0.02 and left(((u / 1500) ** 2).ravel()) < 0.02
+    assert left(np.sin(u.ravel() / 1500 * 6 * np.pi)) > 0.9
+
+
+def test_strips_are_not_pinched():
+    """A step in a bumper that runs from 40 to 14 mm and was drawn 4 mm wide in between. One that tapers all the way is left alone, and so are two lines that meet in a tip"""
+    x = np.linspace(0, 700, 80)
+    lead = np.c_[x, np.zeros(80), np.zeros(80)]
+    wide = np.interp(x, [0, 450, 700], [40, 14, 14.0])
+    panels = {"Step": ["Up: a > b", "b > c", "Low: c > d", "d > a"]}
+    C = dict(Up=lead.copy(), Low=np.c_[x, np.zeros(80), -(wide - 10 * np.exp(-(((x - 540) / 60) ** 2)))][::-1].copy())
+    r = rules.waists(C, panels)
+    now = C["Up"][:, 2] - C["Low"][::-1][:, 2]
+    assert len(r) == 1 and r[0]["narrow_mm"] < 5 and np.abs(now - wide)[8:-8].max() < 2.0, r
+    even = dict(Up=lead.copy(), Low=np.c_[x, np.zeros(80), -wide])
+    assert rules.waists(even, panels) == []
+    tip = dict(Up=lead.copy(), Low=np.c_[x, np.zeros(80), -np.linspace(40, 1, 80)])
+    assert rules.waists(tip, panels) == []
+
+
+def test_ends_go_along():
+    """The strip below the windows gets its one width, and the frame of a window that ends on it comes along although it was given a width of its own"""
+    x = np.linspace(0, 1000, 120)
+    old = dict(Belt=np.c_[x, np.full(120, 760.0), np.full(120, 1150.0)], Frame=np.array([[400.0 + 2 * k, 746 - 4 * k, 1174 + 10 * k] for k in range(30)]))
+    C = {n: X.copy() for n, X in old.items()}
+    old["Belt"] = old["Belt"] + [0, -14, 24]
+    C["Belt"] = old["Belt"] + [0, 5, -4]
+    live.carry(C, old, {"Belt", "Frame"})
+    assert edit.near(C["Belt"], C["Frame"][0])[1] < 0.1 and np.allclose(C["Frame"][-1], old["Frame"][-1])
+
+
+def test_a_pulled_plan_closes():
+    """After a pull a corner lies 6 mm beside the line that runs through it, and another line ends 9 mm short of the corner"""
+    x = np.linspace(0, 1000, 200)
+    C = dict(Through=np.c_[x, np.full(200, 800.0), np.full(200, 900.0)], Ends=np.array([[500.0, 800, 909 + 5 * k] for k in range(60)]))
+    nodes, out = pull.snug(C, {"a": [500.0, 800, 906], "b": "Through@0.9"}, {"P": ["Through: a > b", "Ends: a > c"]})
+    assert np.allclose(nodes["a"], [500, 800, 900]) and np.allclose(C["Ends"][0], nodes["a"]) and nodes["b"] == "Through@0.9" and len(out) == 2
+    assert np.abs(np.diff(C["Ends"][:, 2], 2)).max() < 0.6, "the last bit is spread over the line"
+
+
+def test_a_small_part_moves_as_a_whole():
+    """The lip of a spoiler: the body laid its upper edge 6 mm beside the drawing and the photos moved it by 2 more. Nobody reads the lower edge 14 mm beside it, nor their corners. All go the same way"""
+    x = np.linspace(0, 300, 61)
+    drawn = dict(Up=np.c_[x, np.full(61, 500.0), np.full(61, 1500.0)], Low=np.c_[x, np.full(61, 500.0), np.full(61, 1486.0)], Far=np.c_[x, np.full(61, 500.0), np.full(61, 1200.0)])
+    go = np.array([5.0, 0, 6.0])
+    new = dict(Up=drawn["Up"] + go, Low=drawn["Low"] + [0, 1.0, 0], Far=drawn["Far"] + [0, 1.0, 0])
+    planned = dict(a=[0.0, 500, 1500], b=[0.0, 500, 1486], c=[0.0, 500, 1200])
+    out, nodes = pull.together(new, drawn, ["Up"], {k: np.array(X) + [9.0, 0, 0] for k, X in planned.items()}, planned)
+    assert np.allclose(out["Up"], new["Up"])
+    assert np.abs(out["Low"] - drawn["Low"] - go).max() < 1.0, "the unread edge goes along"
+    assert np.allclose(out["Far"], new["Far"], atol=1e-6) and np.allclose(nodes["c"], [0, 501, 1200]), "what lies far away does not"
+    assert np.linalg.norm((nodes["a"] - nodes["b"]) - [0, 0, 14]) < 1.0
+    drawn.update(One=drawn["Far"] + [0, 200.0, 0], Two=drawn["Far"] + [0, 200.0, 12.0])
+    new.update(One=drawn["One"] + [0, 0, 5.0], Two=drawn["Two"])
+    out, _ = pull.together(new, drawn, ["Up"])
+    assert abs(np.mean(out["One"][:, 2]) - np.mean(out["Two"][:, 2]) + 12) < 0.8, "two edges that nobody reads stay together as well"
+
+
+def test_a_pull_leaves_no_wriggle():
+    """A long calm line was read 5 mm higher all along, but the finished metal had bent it 4 mm where two nets meet and at the corner. The line goes up and stays calm, a real
+    slow bow stays, a rounded corner keeps its shape, and the line that ends on it still does"""
+    x = np.linspace(0, 1200, 241)
+    a = np.radians(np.linspace(0, 80, 40))
+    turn = np.concatenate([np.c_[np.linspace(0, 400, 60), np.full(60, 0.0)], np.c_[400 + 60 * np.sin(a[1:]), 60 - 60 * np.cos(a[1:])]])
+    drawn = dict(Long=np.c_[x, np.full(241, 700.0), 900 + 20 * (x / 1200) ** 2], Stub=np.c_[np.full(41, 600.0), np.full(41, 700.0), np.linspace(905, 1105, 41)],
+                 Round=np.c_[turn[:, 0], np.full(len(turn), 700.0), 400 + turn[:, 1]])  # fmt: skip
+    bow = 3 * np.sin(np.pi * x / 1200)
+    dent = 4 * np.exp(-(((x - 300) / 15) ** 2)) + 4 * np.exp(-(x / 15) ** 2)
+    new = dict(Long=drawn["Long"] + np.c_[np.zeros(241), dent, 5 + bow], Stub=drawn["Stub"] + [0, 0, 5.0], Round=drawn["Round"] + [0, 0, 5.0])
+    planned = dict(l=[0.0, 700, 900], r=[1200.0, 700, 920], m=[600.0, 700, 905], t=[600.0, 700, 1105], p=[0.0, 700, 400], q=drawn["Round"][-1].tolist())
+    panels = dict(A=["Long: l > m", "Long: m > r", "Stub: m > t"], B=["Round: p > q"])
+    out, nodes, calmed = pull.steady(new, drawn, {k: np.array(X) + [0, 0, 5.0] for k, X in planned.items()}, planned, panels)
+    go = out["Long"] - drawn["Long"]
+    assert pull.bends(drawn["Long"], go)[1].max() < 0.8 and pull.bends(drawn["Long"], new["Long"] - drawn["Long"])[1].max() > 8, "no kink is drawn into the line"
+    assert np.abs(go[:, 2] - 5 - bow).max() < 0.7 and np.abs(go[:, 1]).max() < 2.0, "what was read stays, of a dent less than half"
+    assert np.abs(out["Round"] - new["Round"])[:, [1]].max() < 0.1 and np.linalg.norm(out["Round"] - new["Round"], axis=1).max() < 0.5
+    assert edit.near(out["Long"], out["Stub"][0])[1] < 0.2 and np.linalg.norm(out["Stub"][0] - nodes["m"]) < 0.2 and calmed[0]["line"] == "Long"
+
+
+def test_the_metal_carries_a_line_away_every_time():
+    """The photos want a line at 900. The metal lays every line 3 mm above its drawing. Drawn from the finished line it would come out 3 mm too high for ever"""
+    x = np.linspace(0, 800, 161)
+    line = lambda z: np.c_[x, np.full(161, 700.0), np.full(161, float(z))]
+    build = lambda P: P + [0, 0, 3.0]
+    drawn = line(905)
+    for _ in range(2):
+        laid = build(drawn)
+        drawn = laid + pull.owed(drawn, laid) + [0, 0, 900 - laid[:, 2].mean()]
+    assert np.abs(build(drawn)[:, 2] - 900).max() < 0.01
+    held = line(930)
+    assert np.allclose(np.linalg.norm(pull.owed(held, line(900)), axis=1), 8.0), "a line that is held 30 mm away is not driven off without end"
+    assert np.abs(pull.owed(drawn + [6.0, 0, 0], drawn)).max() < 1e-9, "along itself nothing is owed"
+
+
+def test_only_a_better_body_stays():
+    """Nearer lines are not bought with a wobbly sheet, a door that is stuck or a broken rule"""
+    old = dict(joints_mm=2.0, joints_far_mm=6.0, outline_mm=3.0, outline_far_mm=8.0, crease_deg=5.0, bad_faces=2, fails=0, opens=True)
+    assert converge.judge({**old, "joints_mm": 1.0, "outline_mm": 2.0}, old)[0]
+    assert not converge.judge({**old, "joints_mm": 1.98}, old)[0], "too little to call it a gain"
+    for bad in (dict(bad_faces=4), dict(fails=1), dict(opens=False)):
+        assert not converge.judge({**old, "joints_mm": 0.5, "outline_mm": 1.0, **bad}, old)[0], bad
+    assert not converge.judge({**old, "joints_mm": 1.5, "outline_mm": 5.0}, old)[0], "one gets better, another worse by more"
+
+
 def test_finer():
     """A sheet that the lines contradict only learns to wave when it is let loose. It is made calm again."""
     _, P1, q, owner, on, W = corner_body(wave=9.0)
@@ -376,6 +550,9 @@ def test_step():
     assert {e for e, k in count.items() if k == 1} <= rim, "every open edge is known as a border"
     down = m["points"][n * 7 :]
     assert len(down) == len(seq) and 5.5 < np.linalg.norm(down[4] - P[seq[4]] - [0, 0, 24], axis=0) < 12
+    share = {tuple(sorted(map(int, e))): float(w) for e, w in zip(*m["roll"][:2])}
+    along = [share[tuple(sorted(map(int, e)))] for e in zip(seq[:-1], seq[1:])]
+    assert along[0] < 0.6 and along[-1] < 0.6 and max(along) == 1, "its edges go with its height, or two edges without a step lie in a heap at the border"
 
 
 def test_bite():
@@ -424,3 +601,21 @@ def test_zones_of_unknown_names():
     table = critique.named(critique.ZONES, P, net.normals(P, q), q, owner)
     assert critique.zone_of("Top", table) == "roof" and critique.zone_of("Flank", table) == "side" and critique.zone_of("Hood1", table) == "bonnet"
     assert critique.mean([dict(a=None, mm=3)], lambda r: r["a"], "mm") is None
+
+
+def test_lines_that_met_meet_again():
+    """Four lines end at one corner, each on the next, and the sheets have carried every one of them somewhere else. All joints close, not only the last one"""
+    t = np.linspace(0, 1, 60)[:, None]
+    ends = dict(A=[-300, 0, 0], B=[0, 0, 300], C=[280, 40, -60], D=[-60, 200, -240])
+    C = {n: np.array(v, float) * (1 - t) for n, v in ends.items()}
+    for n, by in dict(A=[3, 2, 0], B=[-4, 0, 3], C=[0, -5, 2], D=[2, 3, -4]).items():
+        C[n] = C[n] + np.array(by, float) * t
+    ring = [("A", -1, "B", 1.0), ("B", -1, "C", 1.0), ("C", -1, "D", 1.0), ("D", -1, "A", 1.0)]
+    live.tie(C, ring)
+    assert max(edit.near(C[k], C[n][e])[1] for n, e, k, _ in ring) <= 0.71
+    assert np.linalg.norm(C["A"][-1] - [0.25, 0, 0.25]) < 1.5, "halfway for all: they do not chase each other away"
+    assert all(np.abs(np.diff(X, 2, axis=0)).max() < 0.6 for X in C.values()), "and none of them bends sharply for it"
+    through = np.c_[np.linspace(-200, 200, 80), np.full(80, 1.5), np.full(80, -2.0)]
+    C["Long"], C["A"][-1], C["B"][-1] = through, [3, 0, 1], [-2, 1, 4]
+    live.tie(C, [*ring, ("C", -1, "Long", 0.5)])
+    assert max(edit.near(through, C[n][-1])[1] for n in "ABCD") <= 0.71, "a line that runs on through the corner stays, the ends come to it"

@@ -138,6 +138,8 @@ call(
         tests / "test_finish.py",
         tests / "test_structure.py",
         tests / "test_witness.py",
+        tests / "test_converge.py",
+        tests / "test_parts.py",
         "--tb=short",
     ],
 )
@@ -670,4 +672,5 @@ call("body_route", [*python, tests / "body_route.py", dst / "body"])
 call("live_route", [*python, tests / "live_route.py", dst / "live"])
 call("critique_route", [*python, tests / "critique_route.py", dst / "critique"])
 call("structure_route", [*python, tests / "structure_route.py", dst / "structure"])
+call("converge_route", [*python, tests / "converge_route.py", dst / "converge"])
 print("ALL STEPS PASSED", len(stats), flush=True)

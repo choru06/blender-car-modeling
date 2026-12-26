@@ -29,6 +29,8 @@ These points were asked for by users again and again. They hold for every body w
 | Usable elsewhere: doors open, wheels turn, clean names, unwrapped | [asset](asset.md) | report of `asset` |
 | Even net | even_mm, strips | views and PANEL_CORNER |
 | No wobbly face, ever | [finish](finish.md) irons, and draws the sheet again where light leaves its steady bend by more than 4 degrees or closes to a ring | SHEET_WAVY and SHEET_BLOTCHED over 1.5 degrees are a FAIL: no parts but as a draft, no hand over |
+| Roof and glass are one bowl, never with two humps | crown in [sheets](sheets.md) | SHEET_HOLLOW over 2 mm is a FAIL |
+| Small corrections do not deal the polygons anew | net in [live](live.md) | nets in the report |
 | Lines that go on into each other make no hook | [finish](finish.md) lays the stretch around the joint anew | JOINT_SWERVES |
 | A character line swells and dies | [strength](finish.md): degrees along each line, read from the photos | too_weak of `strength`, creases of `critique` |
 | No sharp 90 degrees anywhere | radii from [making](making.md) | bevel radius of each line |
