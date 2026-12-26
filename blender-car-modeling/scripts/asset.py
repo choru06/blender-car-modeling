@@ -32,7 +32,7 @@ def run(src, dst, background):
     groups = spec.get("groups") or USUAL
     for n, g in groups.items():
         check(isinstance(g, dict) and (g.get("panels") or g.get("parts")), f"asset group {n}: needs panels, parts or both, as patterns")
-        check(g.get("hinge", "none") in HINGES or (isinstance(g.get("hinge"), list) and len(g["hinge"]) == 3), f"asset group {n}: hinge is one of {', '.join(HINGES)} or a point in mm")
+        check((isinstance(g.get("hinge", "none"), str) and g.get("hinge", "none") in HINGES) or (isinstance(g.get("hinge"), list) and len(g["hinge"]) == 3) or (isinstance(g.get("hinge"), dict) and {"at", "axis"} <= set(g["hinge"])), f"asset group {n}: hinge is one of {', '.join(HINGES)}, a point in mm, or the at and axis that structure found")
     levels = [int(k) for k in spec.get("levels", [2, 1, 0])]
     check(levels and all(0 <= k <= 3 for k in levels) and levels == sorted(levels, reverse=True), "asset: levels are subdivision steps from fine to coarse, 0 to 3")
     formats = spec.get("formats", ["glb"])

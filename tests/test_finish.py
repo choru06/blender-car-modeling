@@ -145,6 +145,22 @@ class Iron(unittest.TestCase):
         self.assertLess(left.std(), 0.12 * 0.25)
         self.assertLess(np.percentile(iron.waves(Y, q, cut)[inner], 90), 0.2 * np.percentile(iron.waves(X, q, cut)[inner], 90))
 
+    def test_the_end_of_a_crease_is_no_wave(self):
+        """A crease that dies out inside the sheet: around its end both sides are one sheet, but neither side is wavy"""
+        nx, ny = 61, 41
+        x, y = np.meshgrid(np.arange(nx) * 8.0, (np.arange(ny) - 20) * 8.0, indexing="ij")
+        X = np.stack([x, y, np.maximum(y, 0) * np.tan(np.radians(22 * np.clip(1 - x / 400, 0, 1)))], -1).reshape(-1, 3)
+        q = np.array([[a * ny + b, (a + 1) * ny + b, (a + 1) * ny + b + 1, a * ny + b + 1] for a in range(nx - 1) for b in range(ny - 1)])
+        cut = np.zeros(len(X), bool)
+        cut[np.arange(48) * ny + 20] = True
+        w = iron.waves(X, q, cut)
+        beside = ~cut & (np.abs(X[:, 1]) < 40) & (X[:, 0] < 360) & (X[:, 0] > 40)
+        self.assertLess(w[beside].max(), 1.0)
+        bump = X.copy()
+        near = np.hypot(X[:, 0] - 200, X[:, 1] + 40)
+        bump[:, 2] += 4.0 * np.exp(-((near / 14) ** 2))
+        self.assertGreater(iron.waves(bump, q, cut)[~cut & (near < 30)].max(), 4.0)  # a real dent right beside it is still seen
+
     def test_ball_and_cylinder_have_no_waves(self):
         for z in (lambda x, y: np.sqrt(900.0**2 - (x - 160) ** 2) - 900, lambda x, y: np.sqrt(900.0**2 - (x - 160) ** 2 - (y - 160) ** 2) - 900):
             X, q, cut = self.net(z)

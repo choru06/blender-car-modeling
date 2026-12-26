@@ -134,6 +134,9 @@ call(
         tests / "test_partline.py",
         tests / "test_seed.py",
         tests / "test_net.py",
+        tests / "test_outline.py",
+        tests / "test_finish.py",
+        tests / "test_structure.py",
         "--tb=short",
     ],
 )
@@ -665,4 +668,5 @@ run("same_cut", "same_cut")
 call("body_route", [*python, tests / "body_route.py", dst / "body"])
 call("live_route", [*python, tests / "live_route.py", dst / "live"])
 call("critique_route", [*python, tests / "critique_route.py", dst / "critique"])
+call("structure_route", [*python, tests / "structure_route.py", dst / "structure"])
 print("ALL STEPS PASSED", len(stats), flush=True)

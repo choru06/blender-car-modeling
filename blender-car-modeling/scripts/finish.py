@@ -17,7 +17,9 @@ from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
 GLASS = ("glass", "privacy")
-LIP = 1.2  # mm, radius a panel edge rolls in with
+LIP = 1.2  # mm, radius a panel edge rolls in with, where nothing says what kind of edge it is
+HEM = 1.5  # mm of wall below the roll of a hem: the skin folded around the inner panel. Behind it the metal goes back
+TUCK = 2.0  # mm it goes back there
 ROUND = 3.0  # mm, radius of a panel corner seen from outside
 WAVY = 4.0  # degrees the light may leave its steady bend. What the eye calls wobbly begins here
 RING = 0.5  # degrees. A closed ring in the reflection that is deeper than this is seen as a blotch
@@ -299,7 +301,7 @@ def lips(X, drop, N, G, quads, rim, spec, lines, told, down):
             loop.append(i)
             i = after.get(int(ids[i][-1]), -1)
         loops.append(loop)
-    goal, out, wide, deep, centre = {}, {}, {}, {}, {}
+    goal, out, wide, deep, centre, above = {}, {}, {}, {}, {}, {}
     n = ids.shape[1] - 1
     for loop in loops:
         closed = ids[loop[-1]][-1] == ids[loop[0]][0]
@@ -315,7 +317,7 @@ def lips(X, drop, N, G, quads, rim, spec, lines, told, down):
                 h = (v * N[ids[i]]).sum(1)  # how far above or below the line the sheet lies here, as beside a pressed step
                 d = np.linalg.norm(v - h[:, None] * N[ids[i]], axis=1).max()
                 runs_along = abs(s[-1] - s[0]) > 0.5 * np.linalg.norm(P[-1] - P[0])
-                if d < 5.0 and np.abs(h).max() < 14 and runs_along and (best is None or d < best[0]):
+                if d < 5.0 and np.abs(h).max() < 45 and runs_along and (best is None or d < best[0]):
                     best = (d, name, s, h)
             if best:
                 s, l_, h = best[2], lines[best[1]], best[3]
@@ -326,7 +328,7 @@ def lips(X, drop, N, G, quads, rim, spec, lines, told, down):
             # Where two parts meet at an angle the gap is as wide as asked when one looks down into it, not along either sheet
             d = np.array([down[v] for v in ids[i].tolist()])
             open_ = np.maximum(np.abs((unit(np.cross(N[ids[i]], t)) * unit(np.cross(d, t))).sum(1)), 0.62)
-            E.append(dict(q=q, t=t, D=e["mm"] / 2 / open_ + LIP, mm=e["mm"], deep=e["deep"], ids=ids[i], line=best and best[1]))
+            E.append(dict(q=q, t=t, D=e["mm"] / 2 / open_ + e.get("lip", LIP), mm=e["mm"], deep=e["deep"], ids=ids[i], line=best and best[1], high=best[3] if best else np.zeros(len(P)), low=best[3] * ease((np.abs(best[3]) - 0.8) / 1.5) if best else np.zeros(len(P))))
         turn = []
         m = len(E)
         for i in range(m if closed else m - 1):
@@ -360,7 +362,7 @@ def lips(X, drop, N, G, quads, rim, spec, lines, told, down):
             nn = N[v]
             t = unit(np.stack([evened(t[:, c], s, 3.0) for c in range(3)], 1))
             o = unit(np.cross(nn, t))  # into the panel
-            R.append(dict(q=q, t=t, D=D, ids=v, s=s, o=o, n=nn, edges=r, mm=j_mm(E, r, n), deep=j_deep(E, r, n)))
+            R.append(dict(q=q, t=t, D=D, high=j("high"), low=j("low"), ids=v, s=s, o=o, n=nn, edges=r, mm=j_mm(E, r, n), deep=j_deep(E, r, n)))
         k = len(R)
         for i, a in enumerate(R):
             a["bend"] = [None, None]
@@ -436,8 +438,9 @@ def lips(X, drop, N, G, quads, rim, spec, lines, told, down):
                 goal[v], out[v], centre[v] = a["Y"][x], -a["o2"][x], a["mid"][x]
                 wide[v] = max(wide.get(v, 0), a["mm"][x])
                 deep[v] = min(deep.get(v, 99.0), a["deep"][x])
+                above[v] = (float(a["high"][x]), float(a["low"][x]))
         told["loops"].append([dict(a, line=[E[i]["line"] for i in a["edges"]], X0=X[a["ids"]], pan=spec[rim[loop[a["edges"][0]]]]["panel"]) for a in R])
-    told["centre"] = centre
+    told["centre"], told["above"] = centre, above
     return goal, out, wide, deep, ids
 
 
@@ -581,6 +584,39 @@ def settled(X, g, quads, mine, on, drawn, lines):
     return out
 
 
+def pocketed(X, g, quads, own, pockets, part=()):
+    """A floor pushed in as it stands, like the place for the number plate or the bowl behind a door handle. The panels named as its walls lean over to it from their other edges.
+    part: edges that open. What lies beyond a gap holds nothing: there a wall slopes freely from one end of its edge to the other.
+    -> how far and which way each point goes, and the squares of the cage that take part"""
+    go, part_of = np.zeros_like(X), np.zeros(len(quads), bool)
+    name = np.array([o.rstrip("~").split(".")[0] for o in own])
+    of = lambda pats: np.array([any(fnmatchcase(n, p) for p in pats) for n in name])
+    beside = defaultdict(list)
+    for f, q in enumerate(np.asarray(quads).tolist()):
+        for k in range(4):
+            beside[tuple(sorted((q[k], q[(k + 1) % 4])))].append(f)
+    for floor, how in pockets.items():
+        a, w = of([floor]), of(how["walls"])
+        both_ = a | w
+        sunk = np.unique(g[a])
+        rest = np.zeros(len(X), bool)
+        rest[rail(g, quads, {e for e, fs in beside.items() if e not in part and any(both_[f] for f in fs) and (len(fs) == 1 or not all(both_[f] for f in fs))})] = True  # the outer edge of a wall stays, also where nothing goes on beyond it
+        rest[sunk] = False
+        F = small(g[both_])
+        used, F = np.unique(F, return_inverse=True)
+        F = F.reshape(-1, 4)
+        low = np.zeros(len(X), bool)
+        low[sunk] = True
+        ids = np.flatnonzero(low[used] | rest[used])
+        down = iron.spread_out(X[used], F, ids, np.where(low[used[ids]], float(how["deep_mm"]), 0.0))
+        way = unit(lean(X, small(g))[sunk].mean(0))
+        if (np.abs(X[sunk, 1]) < 0.1).any():
+            way = unit(way * [1, 0, 1])
+        go[used] -= down[:, None] * way
+        part_of |= a | w
+    return go, part_of
+
+
 def hinge(X, g, quads, edges):
     """How many degrees the sheet turns across each of these edges of the cage, along the edge. A free rim counts as 180"""
     two, out = defaultdict(list), {}
@@ -675,10 +711,11 @@ def beside_lines(X, g, quads, edges, turn):
     return [tuple(np.concatenate([o[i] for o in out]) for i in range(5))]
 
 
-def skin(plan, lines, look, level=3, calm=True, flush=()):
+def skin(plan, lines, look, level=3, calm=True, flush=(), pockets=None):
     """The finished half and its mirror image: points, quads, the way each point faces, material, panel and what it is (0 sheet, 1 lip, 2 flange, 3 seal).
 
-    flush: patterns of panels that lie in one form with the glass, like the black frames of side windows"""
+    flush: patterns of panels that lie in one form with the glass, like the black frames of side windows
+    pockets: floor panel -> how deep it goes in and which panels are its walls"""
     H = one_half(plan)
     small_q, twin, own = H["quads"], H["twin"], H["owner"]
     mine = np.arange(len(small_q)) < H["mine"]
@@ -717,6 +754,11 @@ def skin(plan, lines, look, level=3, calm=True, flush=()):
     for v, w in zip(plan["pin"], plan["pin_steps"]):
         if new[v] >= 0:
             sharp[(int(new[v]),)] = sharp[(int(twin[new[v]]),)] = float(w)
+    # What anatomy.py says of each side of an opening: how round its edge is, how far it stands proud, and what kind of edge it is
+    sort = {}
+    if len(plan.get("lip_edge", ())):
+        for e, i in both(plan["lip_edge"]):
+            sort.setdefault((e, str(plan["lip_panel"][i])), (float(plan["lip_mm"][i]), float(plan["lip_up"][i]), str(plan["lip_kind"][i])))
     names = [str(n) for n in plan["on_name"]]
     on = defaultdict(list)
     for e, i in both(np.asarray(plan["on_edge"], int)[:, :2]):
@@ -880,6 +922,10 @@ def skin(plan, lines, look, level=3, calm=True, flush=()):
         fixed = np.zeros(len(X), bool)
         fixed[rail(g, small_q, rails)] = True
         X, told["knots_fine"] = iron.untangle(X, small(g), fixed | mid | (X[:, 1] < 0))
+    fall, sinks = pocketed(X, g, small_q, own, pockets or {}, set(part))
+    held = np.zeros(len(X), bool)  # on a gap the other side stays where it is. There the floor goes down once the gap is open
+    held[rail(g, small_q, set(part))] = True
+    X = X + np.where(held[:, None], 0.0, fall)
     same = twins(g, H)
     X[same[:, 0]] = X[same[:, 1]] * MIRROR
     X[mid, 1] = 0
@@ -902,10 +948,44 @@ def skin(plan, lines, look, level=3, calm=True, flush=()):
         G, come, rim = opened(g, small_q, len(X), set(part))
         rim = [(f, k) for f, k in rim if mine[f]]
         X, bent, N = X[come], bent[come], N[come]
+        if sinks.any():
+            low = np.zeros(len(X), bool)
+            low[np.unique(G[sinks])] = True
+            low &= held[come] & (np.linalg.norm(fall[come], axis=1) > 0.01)
+            X, bent = X + low[:, None] * fall[come], bent + low[:, None] * fall[come]
+            F_ = small(G)
+            near_ = np.unique(F_[low[F_].any(1)])
+            N[near_] = lean(bent, F_)[near_]
         spec = {}
         for f, k in rim:
             e = tuple(sorted((int(small_q[f, k]), int(small_q[f, (k + 1) % 4]))))
-            spec[f, k] = dict(lines=[n for n in on.get(e, ()) if n in drawn], mm=part[e][0], deep=part[e][1], panel=own[f])
+            lip, up, way_ = sort.get((e, own[f].rstrip("~").split(".")[0]), (LIP, 0.0, ""))
+            spec[f, k] = dict(lines=[n for n in on.get(e, ()) if n in drawn], mm=part[e][0], deep=part[e][1], panel=own[f], lip=lip, up=up, kind=way_)
+        of_rim = lambda f_: [(ids_, f_(spec[r])) for ids_, r in zip(row(G, [r[0] for r in rim], [r[1] for r in rim], 0), rim)]
+
+        def along(rows, rounds):
+            """One number per point of the rim out of one per edge, calm from edge to edge"""
+            if not rows:
+                return np.zeros(0, int), np.zeros(0)
+            v = np.array(sorted({i for ids_, _ in rows for i in ids_.tolist()}), int)
+            at = {i: k for k, i in enumerate(v.tolist())}
+            I = np.array([[at[i] for i in ids_.tolist()] for ids_, _ in rows]).reshape(len(rows), -1)
+            x = np.repeat(np.array([float(y) for _, y in rows]), I.shape[1])
+            x = np.bincount(I.ravel(), x, len(v)) / np.maximum(np.bincount(I.ravel(), minlength=len(v)), 1)
+            a, b = I[:, :-1].ravel(), I[:, 1:].ravel()
+            for _ in range(rounds):
+                x = 0.5 * x + 0.5 * np.bincount(np.r_[a, b], np.r_[x[b], x[a]], len(v)) / np.maximum(np.bincount(np.r_[a, b], minlength=len(v)), 1)
+            return v, x
+
+        if any(np.nan_to_num(s["up"]) for s in spec.values()):  # who stands proud and who lies lower: each part goes as a whole, calmly from one edge to the other
+            v, x = along([r for r in of_rim(lambda s: s["up"]) if np.isfinite(r[1])], 30)
+            beyond = twins(G, H)
+            to = np.arange(len(X))
+            to[beyond[:, 0]] = beyond[:, 1]
+            rise = iron.spread_out(bent, small(G), v, x, to)
+            X, bent = X + rise[:, None] * N, bent + rise[:, None] * N
+            X[mid[come], 1] = bent[mid[come], 1] = 0
+            told["rise_mm"] = [round(float(rise.min()), 1), round(float(rise.max()), 1)]
         sure = iron.healthy(bent, small(G))
         upside = (N * sure).sum(1) < 0.5
         N[upside] = sure[upside]
@@ -946,22 +1026,36 @@ def skin(plan, lines, look, level=3, calm=True, flush=()):
         way, dn = np.array([out[i] for i in v.tolist()], float).reshape(-1, 3), unit(np.array([down[i] for i in v.tolist()], float).reshape(-1, 3))
         mm, dp = np.array([wide[i] for i in v.tolist()]), np.array([deep[i] for i in v.tolist()])
         half = mm / 2
+        known = lambda f_: (lambda t: np.array([t[i] for i in v.tolist()]))(dict(zip(*(a.tolist() for a in along(of_rim(f_), 6)))))
+        lip = known(lambda s: s["lip"])
+        is_ = {k: known(lambda s, k=k: s["kind"] == k) for k in ("under", "over", "hem", "free", "")}
         by_width = np.maximum(9 * half, 23 * half - 14)
         go = np.minimum(28.0, np.where(dp < 98, dp, by_width))
         a_, b_ = where[ids[:, :-1].ravel()], where[ids[:, 1:].ravel()]
         for _ in range(30):  # the bottom of a gap rises and falls calmly
             near = np.bincount(np.r_[a_, b_], np.r_[go[b_], go[a_]], len(go)) / np.maximum(np.bincount(np.r_[a_, b_], minlength=len(go)), 1)
             go = np.minimum(go, 0.5 * go + 0.5 * near)
+        # How far each side goes down is told from the drawn line, so that both reach the same bottom though one of them stands proud
+        high, lift = (np.array([told["above"][i][x] for i in v.tolist()]) * (N[v] * dn).sum(1) for x in (0, 1))
+        go = np.maximum(go + LIP + high - lip, 0.6)
+        go = go + is_["over"] * (np.maximum(high - lip + 0.4, 0.6) - go)  # a part that lies on the panel ends where the panel is
+        hem = is_["hem"] * (go > HEM + 1.5)
+        wall = lambda down_, back: X[v] + lip[:, None] * way - (lip + down_)[:, None] * dn - back[:, None] * way
         rings, faces = [X[v]], [N[v]]
-        for a in WAY:
-            rings.append(X[v] + LIP * (np.sin(a) * way - (1 - np.cos(a)) * dn)), faces.append(unit(np.cos(a) * N[v] + np.sin(a) * way))
-        rings.append(rings[-1] - dn * go[:, None]), faces.append(way)
-        dark = half > 1.0
+        for k_, a in enumerate(WAY):
+            roll_ = X[v] + lip[:, None] * (np.sin(a) * way - (1 - np.cos(a)) * dn)
+            below = X[v] + (k_ + 1) * way - (0.05, 0.4, 1.0, 1.8)[k_] * dn  # the panel goes on under what lies on it
+            u_ = is_["under"][:, None]
+            rings.append(roll_ * (1 - u_) + below * u_), faces.append(unit(np.cos(a) * N[v] + np.sin(a) * way) * (1 - u_) + N[v] * u_)
+        for down_, back in ((hem * HEM + (1 - hem) * go / 3, 0 * go), (hem * (HEM + 0.3) + (1 - hem) * go * 2 / 3, hem * TUCK), (go, hem * TUCK)):
+            u_ = is_["under"][:, None]
+            rings.append(wall(down_, back) * (1 - u_) + (rings[4] - (0.6 * (len(rings) - 4)) * dn) * u_), faces.append(way)
+        dark = np.where(is_[""] > 0.5, half > 1.0, (half > 0.35) & (is_["free"] + is_["over"] + is_["under"] < 0.5))
         # The seal closes the gap in its middle, where the one of the other side meets it
-        closed = np.array([told["centre"][i] for i in v.tolist()], float).reshape(-1, 3) - dn * (go + LIP)[:, None]
+        closed = np.array([told["centre"][i] for i in v.tolist()], float).reshape(-1, 3) - lift[:, None] * N[v] - dn * (go - high + lip)[:, None]
         closed[middle[v], 1] = 0
         rings.append(np.where(dark[:, None], closed, rings[-1] - way * 6.0)), faces.append(np.where(dark[:, None], N[v], -dn))
-        kinds = [1, 1, 1, 1, 2, 3]
+        kinds = [1, 1, 1, 1, 1, 2, 2, 3]
         start = [None] + [len(X) + i * len(v) for i in range(len(rings) - 1)]
         A = where[ids]
         at = lambda i, j: ids[:, j] if i == 0 else start[i] + A[:, j]
@@ -975,8 +1069,8 @@ def skin(plan, lines, look, level=3, calm=True, flush=()):
         for i in range(len(rings) - 1):
             for j in range(k):
                 F_.append(np.stack([at(i, j + 1), at(i, j), at(i + 1, j), at(i + 1, j + 1)], 1)), of_.append(who)
-                field.append(len(small_q) + np.arange(len(who))), cell.append(np.tile([(0, 1, 2, 3, 8, 16)[i], k - 1 - j], (len(who), 1)))
-                kind.append(np.where(dark[A[:, j]] | (i < 5), kinds[i], 2))
+                field.append(len(small_q) + np.arange(len(who))), cell.append(np.tile([(0, 1, 2, 3, 8, 16, 24, 32)[i], k - 1 - j], (len(who), 1)))
+                kind.append(np.where(dark[A[:, j]] | (i < len(kinds) - 1), kinds[i], 2))
         F, of, kind, field, cell = (np.concatenate(x) for x in (F_, of_, kind, field, cell))
         ok = mine[of]
         F, of, kind, field, cell = F[ok], of[ok], kind[ok], field[ok], cell[ok]

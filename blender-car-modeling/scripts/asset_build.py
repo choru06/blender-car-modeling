@@ -97,6 +97,9 @@ def coarser(me, step):
     me.loops.foreach_get("vertex_index", Q)
     for name, x in (("field", field), ("cell", cell), ("panel", own)):
         me.attributes[name].data.foreach_get("value", x)
+    kind = np.zeros(n, "i")
+    if "kind" in me.attributes:
+        me.attributes["kind"].data.foreach_get("value", kind)
     me.polygons.foreach_get("material_index", mat)
     P, N = np.empty(3 * len(me.vertices), "f"), np.empty(3 * len(me.vertices), "f")
     me.vertices.foreach_get("co", P), me.attributes["custom_normal"].data.foreach_get("vector", N)
@@ -125,6 +128,7 @@ def coarser(me, step):
     out.polygons.foreach_set("material_index", mat[src_])
     out.polygons.foreach_set("use_smooth", np.ones(len(src_), bool))
     out.attributes.new("panel", "INT", "FACE").data.foreach_set("value", own[src_])
+    out.attributes.new("kind", "INT", "FACE").data.foreach_set("value", kind[src_])
     out.attributes.new("custom_normal", "FLOAT_VECTOR", "POINT").data.foreach_set("vector", N[used].ravel())
     return out
 
@@ -153,12 +157,17 @@ def build(level):
             if any(fnmatchcase(n, p) for p in str(spec.get("panels", "")).split()):
                 kind[i] = (g, ("left" if y[i] > 0 else "right") if spec.get("sides") else "")
                 break
+    sort = np.zeros(len(me.polygons), "i")
+    if "kind" in me.attributes:
+        me.attributes["kind"].data.foreach_get("value", sort)
+    whole = {g for g, spec in groups.items() if any(home(ob.name, 0)[0] == g and "shut face" in ob.name for ob in parts)}
+    blind = np.array([k[0] in whole for k in kind]) & (sort > 1)  # a door with an inner side of its own needs no blind walls in its gap
     glass = {i for i, m in enumerate(me.materials) if m and re.search("glass|privacy|lamp|red", m.name)}
     mat = np.empty(len(me.polygons), "i")
     me.polygons.foreach_get("material_index", mat)
     for k in sorted(set(kind)):
         for clear in (False, True):  # panes are parts of their own, so they can go down or break
-            keep = np.array([q == k for q in kind]) & (np.isin(mat, list(glass)) == clear)
+            keep = np.array([q == k for q in kind]) & (np.isin(mat, list(glass)) == clear) & ~blind
             if keep.any():
                 m = me.copy()
                 only(m, keep)
@@ -185,7 +194,20 @@ def box(meshes):
     return np.vstack([np.array([v.co for v in m.vertices]) for m, _ in meshes if len(m.vertices)])
 
 
+def turned_to(how, side):
+    """Local Z of the empty runs along the hinge, so that turning it about its own Z opens the part"""
+    if not isinstance(how, dict):
+        return np.eye(3)
+    z = np.array(how["axis"], float) * ([-1, 1, -1] if side == "right" else [1, 1, 1])
+    z /= np.linalg.norm(z)
+    x = np.array([1.0, 0, 0]) - z[0] * z
+    x /= np.linalg.norm(x)
+    return np.stack([x, np.cross(z, x), z], 1)
+
+
 def pivot(P, how, side):
+    if isinstance(how, dict):
+        how = list(how["at"])
     if isinstance(how, list):
         return np.array(how, float) / 1000 * [1, -1 if side == "right" else 1, 1]
     lo, hi = P.min(0), P.max(0)
@@ -252,11 +274,16 @@ for n, level in enumerate(ask["levels"]):
             if how != "none":
                 pivots[tidy_name(*k)] = [round(float(x) * 1000, 1) for x in spots[k]]
         at = spots[k]
-        node = root
+        node, face = root, np.eye(3)
         if k[0] != "Body":
             node = bpy.data.objects.new(tidy_name(*k) + (f"_LOD{n}" if n else ""), None)
             node.empty_display_size = 0.1
-            node.location, node.parent = at, root
+            how = groups.get(k[0], {}).get("hinge")
+            face = turned_to(how, k[1])
+            node.matrix_local = Matrix.Translation(Vector(at)) @ Matrix(face.tolist()).to_4x4()
+            node.parent = root
+            if isinstance(how, dict):
+                node["opens_deg"] = float(how.get("opens_deg", 60))
             col.objects.link(node)
         by = {}
         for m, name in meshes:  # one object for each material, so nothing of another colour hangs on to it
@@ -284,7 +311,13 @@ for n, level in enumerate(ask["levels"]):
             over = sum(len(e.link_faces) > 2 for e in b.edges)
             bad = sum(f.calc_area() < 1e-10 for f in b.faces)
             b.free()
-            me.transform(Matrix.Translation(-Vector(at)))
+            own_way = me.attributes.get("custom_normal")
+            ways = np.empty(3 * len(own_way.data), "f") if own_way else None
+            if own_way:
+                own_way.data.foreach_get("vector", ways)
+            me.transform(Matrix(face.T.tolist()).to_4x4() @ Matrix.Translation(-Vector(at)))
+            if own_way:  # the way each point faces turns along
+                me.attributes["custom_normal"].data.foreach_set("vector", (ways.reshape(-1, 3) @ face).astype("f").ravel())
             me.materials.append(bpy.data.materials.get(mat))
             ob = bpy.data.objects.new(me.name, me)
             ob.parent = node

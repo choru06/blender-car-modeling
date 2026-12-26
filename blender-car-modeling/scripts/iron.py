@@ -10,7 +10,7 @@ import numpy as np
 from scipy.optimize import minimize
 from scipy.sparse import coo_matrix, csr_matrix, diags, identity
 from scipy.sparse.csgraph import connected_components
-from scipy.sparse.linalg import splu
+from scipy.sparse.linalg import splu, spsolve
 from scipy.spatial import cKDTree
 
 REACH = 34.0  # mm. A ripple shorter than about six times this goes, a crown longer than that stays
@@ -248,6 +248,26 @@ def stiffness(X, q):
     for k in range(3):
         mass += np.bincount(T[:, k], area / 6, n)
     return diags(np.asarray(K.sum(1)).ravel()) - K, K, np.maximum(mass, 1e-3)
+
+
+def spread_out(X, q, ids, value, same=None):
+    """Numbers that are known at some points, as calm as can be everywhere between. Parts that know none get 0"""
+    n = len(X)
+    if not len(ids):
+        return np.zeros(n)
+    to = np.arange(n) if same is None else same
+    e, _ = graph(q, n)
+    lump = connected_components(coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), (n, n)), False)[1]
+    known = np.zeros(lump.max() + 1, bool)
+    known[lump[ids]] = True
+    L = stiffness(X, q)[0]
+    M = coo_matrix((np.ones(n), (np.arange(n), to)), (n, n)).tocsr()
+    w = np.bincount(to[ids], minlength=n).astype(float) * 1e4
+    b = np.bincount(to[ids], np.asarray(value, float) * 1e4, n)
+    loose = ~known[lump] | (np.bincount(to, minlength=n) == 0)
+    d = spsolve((M.T @ L @ M + diags(w + np.where(loose, 1.0, 1e-9))).tocsc(), b)
+    d[loose] = 0
+    return d[to]
 
 
 def bends(X, q, N, ids):
@@ -497,11 +517,33 @@ def press(X, q, cut, same=None, reach=REACH, most=6.0, firm=None, hold=None, tur
     return X + move[:, None] * N, move, told
 
 
+def beyond(X, N, i, J, seg, reach):
+    """Which of the points J[k] cannot be seen from point i[k] along the sheet, because an edge crosses the straight way to them. seg: pairs of points along the edges"""
+    if not len(seg):
+        return np.zeros(J.shape, bool)
+    m, x = N[i], X[i]
+    t = unit(np.cross(m, np.where(np.abs(m[:, :1]) < 0.8, [[1.0, 0, 0]], [[0, 1.0, 0]])))
+    s = np.cross(m, t)
+    flat = lambda Y: np.stack([((Y - x[:, None]) * t[:, None]).sum(2), ((Y - x[:, None]) * s[:, None]).sum(2)], 2)
+    k = min(48, len(seg))
+    near = cKDTree(X[seg].mean(1)).query(x, k, distance_upper_bound=reach)[1].reshape(len(i), k)
+    there = near < len(seg)
+    near = np.where(there, near, 0)
+    A, B, C = flat(X[seg[near, 0]]), flat(X[seg[near, 1]]), flat(X[J])
+    turn = lambda a, b: a[..., 0] * b[..., 1] - a[..., 1] * b[..., 0]
+    far = turn(B - A, -A)[:, None]  # on which side of the edge the point itself lies
+    other = turn((B - A)[:, None], C[:, :, None] - A[:, None])
+    a, b = turn(C[:, :, None], A[:, None]), turn(C[:, :, None], B[:, None])
+    return ((far * other < 0) & (a * b <= 0) & there[:, None]).any(2)
+
+
 def waves(X, q, cut, span=30.0, most=36):
     """Degrees by which the light leaves a steady bend around each point: how far the ways the metal faces within so many mm are from changing evenly.
     0 for a sheet, a cylinder or a ball, however strongly they bend. Another sheet beyond an edge has no say"""
     n, N = len(X), lean(X, q)
     e, _ = graph(q, n)
+    seg = e[cut[e].all(1)]
+    reach = float(np.percentile(np.linalg.norm(X[seg[:, 0]] - X[seg[:, 1]], axis=1), 95)) if len(seg) else 0.0
     e = e[~cut[e].any(1)]
     lump = connected_components(coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), (n, n)), False)[1]
     ids = np.flatnonzero(~cut)
@@ -516,15 +558,27 @@ def waves(X, q, cut, span=30.0, most=36):
             if len(found) > most:
                 found = pick.choice(found, most, False)
             J[i, : len(found)], ok[i, : len(found)] = found, True
-        d = X[J] - X[part][:, None]
-        m = N[part]
-        t = unit(np.cross(m, np.where(np.abs(m[:, :1]) < 0.8, [[1.0, 0, 0]], [[0, 1.0, 0]])))
-        A = np.stack([np.ones(J.shape), (d * t[:, None]).sum(2) / span, (d * np.cross(m, t)[:, None]).sum(2) / span], 2) * ok[..., None]
-        Y = N[J] * ok[..., None]
-        C = np.linalg.solve(np.einsum("nki,nkj->nij", A, A) + np.eye(3) * 1e-6, np.einsum("nki,nkj->nij", A, Y))
-        rest = np.linalg.norm(Y - A @ C, axis=2)
-        out[part] = np.degrees(np.sqrt((rest**2).sum(1) / np.maximum(ok.sum(1), 1)))
+        out[part] = _unsteady(X, N, part, J, ok, span)
+        k = np.flatnonzero(out[part] > 1.0)  # around the end of an edge the sheets on its two sides are one. Yet what lies beyond the edge has no say
+        if len(k):
+            hidden = beyond(X, N, part[k], J[k], seg, span + reach) & ok[k]
+            k, hidden = k[hidden.any(1)], hidden[hidden.any(1)]
+            seen = ok[k] & ~hidden
+            k, seen = k[seen.sum(1) >= 9], seen[seen.sum(1) >= 9]
+            if len(k):
+                out[part[k]] = np.minimum(out[part[k]], _unsteady(X, N, part[k], J[k], seen, span))
     return out
+
+
+def _unsteady(X, N, at, J, ok, span):
+    d = X[J] - X[at][:, None]
+    m = N[at]
+    t = unit(np.cross(m, np.where(np.abs(m[:, :1]) < 0.8, [[1.0, 0, 0]], [[0, 1.0, 0]])))
+    A = np.stack([np.ones(J.shape), (d * t[:, None]).sum(2) / span, (d * np.cross(m, t)[:, None]).sum(2) / span], 2) * ok[..., None]
+    Y = N[J] * ok[..., None]
+    C = np.linalg.solve(np.einsum("nki,nkj->nij", A, A) + np.eye(3) * 1e-6, np.einsum("nki,nkj->nij", A, Y))
+    rest = np.linalg.norm(Y - A @ C, axis=2)
+    return np.degrees(np.sqrt((rest**2).sum(1) / np.maximum(ok.sum(1), 1)))
 
 
 def rings(X, q, cut, least=0.4, sizes=(20.0, 220.0), ways=4):

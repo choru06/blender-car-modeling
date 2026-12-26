@@ -78,7 +78,7 @@ def resample(X):
 def one_form(C, o, nodes):
     """Side windows, their frames and the edge of the roof lie in one calm form, and photos from the side cannot see it when one of the lines lies some cm too deep.
     A gentle form is laid through all of them together and each line goes on to it, straight in or out, as it was seen.
-    trust: lines the form follows most and that stay. A line that runs on beyond the others keeps its place there.
+    trust: lines the form follows most and that stay. A line that runs on beyond the others keeps the way it was drawn there.
     seen_along: the way the photo looks that shows these lines best, in the drawn half. Points move along it, so they stay where that photo has them. Without it straight in or out"""
     stay = [n for n in C if any(fnmatchcase(n, p) for p in o.get("trust", ()))]
     names = [*[n for n in C if n not in stay and any(fnmatchcase(n, p) for p in o["lines"])], *stay]
@@ -115,9 +115,12 @@ def one_form(C, o, nodes):
             Q = X[n] + d[:, None] * ray
             d += terms(Q) @ c - Q[:, axis]
         far = cKDTree(np.concatenate([Q for m, Q in before.items() if m != n])).query(before[n])[0]
+        s = measure(before[n])
+        held = far < max(60.0, 1.5 * float(np.median(far)))  # a form knows nothing where none of its lines run. There a line keeps the way it was drawn, moved as far as at the last place that is known
+        if held.any() and not held.all():
+            d = np.where(held, d, np.interp(s, s[held], d[held]))
         t = np.clip((300 - far) / 180, 0, 1)
         d = most * np.tanh(d / most) * t * t * (3 - 2 * t)
-        s = measure(before[n])
         for e, run in ((0, s), (-1, s[-1] - s)):  # an end on a line that stays, stays
             if any(near(C[m], before[n][e])[1] < 6 for m in stay):
                 t = np.clip(run / 90, 0, 1)

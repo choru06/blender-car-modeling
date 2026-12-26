@@ -812,6 +812,17 @@ def mirror(car, p):
     return out
 
 
+@kind
+def structure(car, p):
+    """The inner side of doors, hood and tailgate and the frames they close on. from: the folder that structure wrote"""
+    out = []
+    for r in read((car.home / p["from"]).resolve(strict=True) / "inner.json"):
+        m = Mesh(r["name"], r["material"], 0, 0, 40).add(np.array(r["points"]), r["faces"])
+        m.mirror = r["mirror"]
+        out.append(m)
+    return out
+
+
 def run(src, dst, background):
     spec = read(src)
     check(set(spec) <= {"body", "parts", "materials", "drop", "cover", "cameras", "draft"}, "parts.json holds body, parts, and if needed materials, drop, cover, cameras, draft")
@@ -820,18 +831,20 @@ def run(src, dst, background):
     check(not wobbly or spec.get("draft"), "This body has wobbly faces: " + ", ".join(wobbly[:6]) + ". Cure them first (references/finish.md). To look at parts on it meanwhile say draft: true. A draft is never handed over")
     cams = read((src.parent / spec["cameras"]).resolve(strict=True)) if spec.get("cameras") else {}
     car, made, names = Car(folder, cams.get("cameras", cams)), [], set()
+    car.home = src.parent
     for p in spec["parts"]:
         k = p.get("type")
         check(k in KINDS, "parts: type is one of " + ", ".join(sorted(KINDS)))
         check(p.get("name") and p["name"] not in names, f"parts: every part needs a name of its own ({p.get('name')})")
         names.add(p["name"])
         try:
-            got = [m.out() for m in KINDS[k](car, p)]
+            meshes = KINDS[k](car, p)
+            got = [m.out() for m in meshes]
         except KeyError as e:
             check(False, f"{p['name']}: {k} needs {e}. {KINDS[k].__doc__}")
-        for m in got:
+        for m, one in zip(got, meshes):
             y = np.array(m["points"])[:, 1]
-            m["mirror"] = bool(p.get("mirror", y.min() > -20 and y.max() > 40))
+            m["mirror"] = bool(p.get("mirror", getattr(one, "mirror", y.min() > -20 and y.max() > 40)))
             m["part"] = p["name"]
         made += got
     data = dst / "parts_built.json"

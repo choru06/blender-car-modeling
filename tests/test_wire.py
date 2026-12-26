@@ -95,3 +95,21 @@ def test_a_one_sided_line_reaches_the_mirrored_neighbour():
     C = dict(Edge=arc([1900, 200, 400], [1900, 500, 420]), Cover=arc([1900, -350, 520], [1900, -350, 430]))
     edit.apply(C, [dict(op="connect", line="Cover@end", to="Edge")])
     assert C["Cover"][-1, 1] < -340 and abs(C["Cover"][-1, 2] - 410) < 3
+
+
+def test_a_form_does_not_reach_beyond_its_lines():
+    """The windows end, the edge of the roof goes on. What holds for the glass says nothing about the pillar behind it"""
+    x = np.linspace(0, 1000, 60)
+    lean = lambda z: 0.35 * (1500 - z)
+    glass = lambda x: 600 + 8 * (x / 1000) ** 3
+    line = lambda x, y, z: np.stack([x, y, np.full_like(x, z)], 1)
+    long = np.linspace(0, 1400, 120)
+    drawn = 610 - 45 * np.clip((long - 900) / 500, 0, 1) ** 2
+    C = dict(Top=line(x, glass(x), 1500.0), Mid=line(x, glass(x) + lean(1350), 1350.0), Low=line(x, glass(x) + lean(1200), 1200.0), Roof=line(long, drawn, 1540.0))
+    edit.apply(C, [dict(op="form", lines=["Top", "Mid", "Low", "Roof"], trust=["Top", "Mid"])])
+    y = lambda x: np.interp(x, C["Roof"][:, 0], C["Roof"][:, 1])
+    assert abs(y(500) - (glass(500) + lean(1540))) < 2.5, "above the glass it lies in the form"
+    behind = y(np.linspace(1060, 1400, 30))
+    assert (np.diff(behind) < 0.3).all(), "behind the glass it runs in as it was drawn"
+    assert abs(behind[-1] - 565) < 6
+

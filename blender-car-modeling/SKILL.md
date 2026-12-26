@@ -5,7 +5,7 @@ description: Reconstruct vehicles from photos, patent sheets or orthographic dra
 
 # Cars from photos
 
-Version 2.25. Tested with Blender 5.3.1. Entry point: `python -B <skill>/scripts/car.py <tool>`. Run `doctor` once. All commands are in the [command guide](references/tools.md).
+Version 2.26. Tested with Blender 5.3.1. Entry point: `python -B <skill>/scripts/car.py <tool>`. Run `doctor` once. All commands are in the [command guide](references/tools.md).
 
 The goal is a car that other people can use for film, games and product pictures: right proportions, crisp lines, calm sheets, real gaps, parts of their own, an interior behind the glass. Not a draft that looks like one.
 
@@ -25,7 +25,7 @@ The goal is a car that other people can use for film, games and product pictures
 | 3 Big masses | [`outline`](references/settle.md), look at every picture, then [`settle`](references/settle.md): lines, cameras and metal correct each other. Read again what it doubts, also on the far side of the car. Then `critique`, stage outline, then sheets | under 1 mm at the lines, under 3 px at the outline |
 | 4 Lines | Draw every edge: faceted places corner by corner with [`joints`](references/strokes.md), long ones with `stroke` from ruled enlargements, small ones with [`wire`](references/wire.md). Then the ledger: missing.jpg shows every edge in the photos that nobody drew | nothing unexplained left |
 | 5 Parts | [`parts`](references/parts.md): lamps with depth, wheels, mirrors, grille, handles, wiper, aerial, plates, interior. `critique` with car | parts hold |
-| 6 Hand over | [`asset`](references/asset.md): doors, bonnet and gate open on their hinges, wheels turn, unwrapped, several densities, glb, fbx, usd | checked files |
+| 6 Hand over | [`structure`](references/structure.md): does it open, are the insides there. [`asset`](references/asset.md): doors, bonnet and gate open on their hinges, wheels turn, unwrapped, several densities, glb, fbx, usd | checked files |
 
 Keep going from stage to stage without asking. A friendly answer is a yes. Ask only when a photo or a size is missing that you cannot find yourself. Show pictures early: photo and model side by side from the same viewpoint, with a plain list of what is still wrong.
 
@@ -40,6 +40,7 @@ Keep going from stage to stage without asking. A friendly answer is a yes. Ask o
 - **No wobbly face, no nibbled edge.** `live` irons the body, lays both lips of each gap from one line and refuses to pass a face whose light wobbles by more than 4 degrees or closes to a ring. SHEET_WAVY, SHEET_BLOTCHED, JOINT_SWERVES, NEEDLE_CORNER, LIP_NIBBLED and GAP_UNEVEN name the place and the cause. Cure them before anything else, see [finish](references/finish.md).
 - **Sheets are few and large.** One sheet runs from the front wing over both doors to the tail. Edges are where two sheets cross. Never chase a dent by moving points. Ask which line has the wrong depth or which sheets were put together. See [sheets](references/sheets.md).
 - **Real geometry.** Shut lines are cut gaps with rolled lips and a flange, character lines are bevelled faces of their own radius. Never a texture, a normal map or a dark stripe.
+- **A car is parts, not a skin with lines.** Fixed frame, hung panels, bolted fenders and bumpers, set in lamps, laid on cladding, glued glass. Give every panel its role with anatomy: then each joint gets the width, step, edge and depth it has on a real car, and what cannot be is told. `structure` cuts through every joint, opens doors, hood and tailgate and looks for what they hit. Read [structure](references/structure.md) before you write gaps.
 - **Another material is another mesh.** Glass, lamps, plastic and paint share a drawn line, not a point.
 - **Polygons and subdivision, never sculpting.** Even squares that run along the car.
 - **Both halves come from one curve.** Only what is truly one-sided is not mirrored.

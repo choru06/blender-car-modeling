@@ -1,4 +1,4 @@
-# Blender 자동차 모델링 스킬 2.25
+# Blender 자동차 모델링 스킬 2.26
 
 ## 사용법
 
@@ -36,6 +36,9 @@
 | flow | 섭디비전 전 격자를 파트가 분리되고 파팅라인이 실제 폭으로 벌어진 상태로 보여 준다. 찌그러진 사각형, 폴, 맞은편에 짝이 없는 점을 표시한다. [격자 규칙](blender-car-modeling/references/topology.md) |
 | peek | 단면과 격자 흐름을 2초 만에 그려 왜 지저분하거나 밋밋한지 보여 준다. [반복 작업](blender-car-modeling/references/loop.md) |
 | live의 surface | 차체를 크고 차분한 면 몇 장으로 만든다. 면과 선을 함께 풀되 사진에 보이는 선 위치는 지키고 깊이만 움직인다. [면 만들기](blender-car-modeling/references/sheets.md) |
+| live의 anatomy | 패널마다 자동차의 어느 부품인지 정한다. 이름만으로 대부분 알아맞힌다. 두 부품이 만나는 곳마다 실차에 맞는 틈 폭, 단차, 모서리, 깊이를 표에서 가져오고, 선이 빠진 경계에는 선을 그려 넣는다. 통짜 철판을 가로지르는 틈이나 붙어 버린 부품처럼 실차에 없는 구조도 알려 준다. [구조](blender-car-modeling/references/structure.md) |
+| live의 pockets | 번호판 자리나 손잡이 안쪽처럼 움푹 들어간 바닥을 모양 그대로 밀어 넣는다. 벽은 자연스럽게 기울어 이어진다 |
+| structure | 이음 종류마다 단면을 잘라 틈과 단차를 잰다. 문, 보닛, 테일게이트가 돌 수 있는 경첩 자리를 찾아 끝까지 열어 보고 어디에 부딪히는지 알려 준다. 문 안쪽 패널, 필러, 문턱, 고무 몰딩도 만든다. [구조](blender-car-modeling/references/structure.md) |
 | parts | 휠, 램프 속, 그릴, 미러, 손잡이, 와이퍼, 실내를 실제 형상으로 붙인다. [부품](blender-car-modeling/references/parts.md) |
 | asset | 문, 보닛, 트렁크를 경첩이 있는 별도 물체로 나누고 UV와 단계별 밀도를 만들어 glb, fbx, usd로 내보낸다. [납품](blender-car-modeling/references/asset.md) |
 | start | 중복 촬영본과 카탈로그 여백을 찾고, 휠 중심 후보와 확대 이미지를 모아 보여준다. |

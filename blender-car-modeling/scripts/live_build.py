@@ -665,8 +665,8 @@ def finished(file, cage, mm=1000.0):
     me.attributes.new("panel", "INT", "FACE").data.foreach_set("value", [index[o] for o in own])
     me["panels"] = json.dumps(panels)
     me.polygons.foreach_set("use_smooth", np.ones(len(Q), bool))
-    for n in ("field", "cell"):
-        me.attributes.new(n, "INT", "FACE").data.foreach_set("value", z[n])
+    for n in ("field", "cell", "kind"):
+        me.attributes.new(n, "INT", "FACE").data.foreach_set("value", z[n].astype("i"))
     me.attributes.new("custom_normal", "FLOAT_VECTOR", "POINT").data.foreach_set("vector", z["point_normal"].astype("f").ravel())  # ways of their own that stay true when faces beside them go
     cage.name = cage.data.name = "Cage"
     cage.hide_render = True
@@ -691,7 +691,7 @@ def measure(ob, lines, mm=1000.0):
                 off_line=[dict(line=n, mm=round(a, 1)) for a, _, n in sorted(rows, reverse=True) if a > 6])  # fmt: skip
 
 
-def widths(ob, lines, names, mm=1000.0, metal=None, skin=None):
+def widths(ob, lines, names, mm=1000.0, metal=None, skin=None, probe=None):
     """metal: the finished body, where ob is only the cage, and skin the same body before it was opened. How wide each gap really is along its line, measured below the rolled lips from wall to wall, and how calm each of its two lips runs"""
     from mathutils import Vector
     from mathutils.bvhtree import BVHTree
@@ -709,7 +709,7 @@ def widths(ob, lines, names, mm=1000.0, metal=None, skin=None):
     ob.modifiers["Parting lines"].show_viewport = metal is None
     ends = {n: [np.asarray(lines[n][e], float) for e in (0, -1)] for n in lines}
     for n in names:
-        if n not in lines:
+        if n not in lines or not np.isfinite((probe or {}).get(n, 0.0)):  # what lies on a panel has no gap to measure
             continue
         P = np.asarray(lines[n], float)
         s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))]
@@ -730,8 +730,14 @@ def widths(ob, lines, names, mm=1000.0, metal=None, skin=None):
                 k /= np.linalg.norm(k) + 1e-9
             b = np.cross(k, t / (np.linalg.norm(t) + 1e-9))
             b /= np.linalg.norm(b) + 1e-9
-            both = []
-            for low in (5.0, 3.5):  # a tooth goes down the whole wall. What shows at one depth only is a wall seen askew
+            both, depths = [], (5.0, 3.5)
+            if probe:  # one side may lie lower than the other. Both walls are met just below the roll of the lower one
+                falls = [tree.ray_cast(Vector((np.array(hit[0]) * mm + b * e + k * 8) / mm), Vector(-k), 0.03) for e in (4.5, -4.5)]
+                if any(f[0] is None for f in falls):
+                    continue
+                lowest = max(f[3] * mm - 8 for f in falls)
+                depths = (lowest + 2.0, lowest + 1.85)
+            for low in depths:  # a tooth goes down the whole wall. What shows at one depth only is a wall seen askew
                 o = Vector((np.array(hit[0]) * mm - k * low) / mm)
                 a, c = (tree.ray_cast(o, Vector(b * e), 0.02) for e in (1, -1))
                 if a[0] is not None and c[0] is not None:
@@ -769,6 +775,7 @@ def main():
     plan = {k: z[k] for k in ("points", "control", "quads", "sharp", "strength", "side", "owner", "part", "part_mm", "part_deep", "pin", "pin_steps", "bevel")}
     plan["joint_way"] = z["joint_way"] if "joint_way" in z.files else []
     plan["part_lines"] = [str(n) for n in z["part_lines"]] if "part_lines" in z.files else []
+    plan["probe"] = {k: float(x) for k, x in (str(p).rsplit("|", 1) for p in z["part_probe"] if "|" in str(p))} if "part_probe" in z.files and len(z["lip_edge"]) else {}
     plan["pairs"] = [(int(v), str(n), float(t)) for v, n, t in zip(z["pair_v"], z["pair_line"], z["pair_t"])]
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.context.scene.unit_settings.system = "METRIC"
@@ -795,7 +802,7 @@ def main():
         me = (metal or ob).evaluated_get(dg).to_mesh()
         print("PARTED", len(me.vertices), len(me.polygons))
         if a.report:
-            Path(a.report).with_name("gaps.json").write_text(json.dumps(widths(ob, json.loads(Path(a.laid if metal else a.lines).read_text(encoding="utf-8")), plan["part_lines"], metal=metal, skin=a.skin)), encoding="utf-8")
+            Path(a.report).with_name("gaps.json").write_text(json.dumps(widths(ob, json.loads(Path(a.laid if metal else a.lines).read_text(encoding="utf-8")), plan["part_lines"], metal=metal, skin=a.skin, probe=plan["probe"])), encoding="utf-8")
         opened.show_viewport = False
     if a.skin and not metal:  # the rounded skin as triangles, for wire
         dg = bpy.context.evaluated_depsgraph_get()

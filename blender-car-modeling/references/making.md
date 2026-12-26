@@ -29,6 +29,8 @@ seams chooses gap_mm from the family of each line. Override with one number or {
 | Bumper to body | 2.0 | Assumed. Fixed parts sit closer than moving ones |
 | Lamp | 2.0 to 2.5 | Assumed. A hood over a lamp needs about 4, Mercedes 219: 4.0 +/- 0.5 |
 
+With [anatomy](structure.md) in the plan every joint of the body gets its width, step and edge from a table of the parts that meet there.
+
 Left and right must match before the absolute value matters. Front and rear door gaps stay within 1 mm of each other (BMW X3 manual).
 
 ## Can it be pressed

@@ -77,6 +77,7 @@ Glass, lamps, plastic, silver trim, grille mesh and paint are separate parts on 
 - Where another part lies beside a rim, the border is a parting line of its own: joint_mm wide (3, 0 to 6), rolled lips, a flange and a dark bottom. A rim with nothing beside it, like a wheel arch, rolls in, goes 12 mm deep and is folded back, so it has a thickness from below. Use gaps for real shut lines and wherever a joint needs another width or depth: [mm, depth_mm].
 - Both lips keep the same distance to the drawn line, so a gap has one width from end to end. gap_widths lists every line. GAP_UNEVEN and LIP_NIBBLED say where that failed and at which place. A flange never goes deeper than half the way to the next skin behind it.
 - A gap divides the net as well: each part has its own squares, see [topology](topology.md).
+- Better than joint_mm: [anatomy](structure.md). Every panel has a role, and each joint gets the width, step, depth and edges it has on a real car. Then write null in gaps instead of a number.
 - Only paint has to be one calm sheet. parts in the report lists material, panels and quads of every part.
 - rows may name lines: `"rows": {"Recess": {"GateLow": 1, "ShelfUp": 1}}` gives one square along each of the two short ends. The message says which wish cannot be met.
 - Leave out slivers. A panel narrower than 15 mm between two materials folds over sooner or later. Let the part end at the line.

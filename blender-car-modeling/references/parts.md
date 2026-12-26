@@ -31,6 +31,7 @@ A line is the name of a drawn line (name! runs backwards), points in mm, points 
 | mirror | outline seen from behind, glass_x_mm, split_z_mm, foot_mm |
 | wiper, mast | pivot and tip on the glass, foot on the roof |
 | box, loft | plates and blocks, a body through several sections |
+| structure | from: folder made by [`structure`](structure.md). Shut faces, inner panels, door frames, pillars, sill, seals |
 | seat, steering | for the interior behind the glass |
 
 - Order: wheels first, because everybody sees them. Then lamps, glass, grille and openings, mirrors. Then handles, plates, wiper. Then what is seen through the glass: seats, dashboard, wheel, door cards, roof lining.
