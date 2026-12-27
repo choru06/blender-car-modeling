@@ -371,6 +371,7 @@ def correct(data, cases, start, moves, options, issues, dimensions, envelope=Non
                 a["view"] + "/" + a["feature"],
                 "The proposal worsened a held observation. Preserve the input and inspect both views.",
                 "REVIEW",
+                view=a["view"],
                 previous=a.get("p95"),
                 proposed=b.get("p95"),
                 **local,

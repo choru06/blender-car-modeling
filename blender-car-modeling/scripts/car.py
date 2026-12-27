@@ -563,7 +563,7 @@ def compact(gate):
     for k in ("finished", "stage", "cage_only", "reused", "topology", "photos", "without_camera",
               "held", "held_worst_px_per_1000", "weak_depth", "verified_files", "proposals", "measured", "p95_mm", "max_mm", "size_mm",
               "meshes", "instances", "triangles", "relief", "basis", "center_mm", "why", "paint_crossings", "proposed", "layout_checked", "held_views",
-              "active", "maps", "missing_views", "profile", "reused_mib", "ambiguous"):
+              "active", "maps", "missing_views", "profile", "sheet_scope", "reused_mib", "ambiguous"):
         if k in b:
             short[k] = b[k]
     if b.get("verdict"):

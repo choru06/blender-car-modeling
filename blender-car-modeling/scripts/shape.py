@@ -173,6 +173,7 @@ def difference(previous, current, digest, issues):
                 location(row),
                 "A previous sample lost coverage, exceeded its budget or moved farther from the reference. Inspect the named mark.",
                 "REVIEW",
+                view=row["view"],
                 **warning(entry),
             )
         comparison.append(entry)
@@ -453,8 +454,13 @@ def run(src, dst, background, blend=None, previous=None, *, sheet_mode=False):
                 file = Path(stage) / "surface.npz"
                 np.savez(file, **data)
                 background("shape_scene.py", ["build", file, dst / "Shape.blend"], None)
+    # Keep the full audit and its status intact. Do not send the modeller
+    # to a held (or merely unshown) view when the next step is a guide sheet.
+    shown = inspection["views"] if inspection else views
+    displayed = [r for r in rows if r["info"]["view"] in shown]
+    brief_stats = scores(displayed) if inspection else stats
     rank = sorted(
-        details,
+        (r["info"] for r in displayed),
         key=lambda r: (r["missed"] / r["samples"], r.get("peak", 0) / max(0.1, r.get("budget", 1))),
         reverse=True,
     )
@@ -471,6 +477,7 @@ def run(src, dst, background, blend=None, previous=None, *, sheet_mode=False):
         + (f" +{i['increase']:.2f} /1000 {i['sense']}" if "increase" in i else "")
         + (" @ " + i["support_part"] if i.get("support_part") else "")
         for i in issues
+        if "view" not in i or i["view"] in shown
         if i["code"].startswith("FORM_JOINT")
         or i["code"] in ("FORM_FOLDED", "FORM_NATIVE", "FORM_CHECK_WORSE", "FORM_REGRESSION", "FORM_ENVELOPE")
     ]
@@ -510,15 +517,17 @@ def run(src, dst, background, blend=None, previous=None, *, sheet_mode=False):
         brief=dict(
             stage="shape",
             finished=False,
-            measured=sum(s.get("n", 0) for s in stats.values()),
+            measured=sum(s.get("n", 0) for s in brief_stats.values()),
             topology=topo,
-            profile=stats,
+            profile=brief_stats,
             first=first,
             look_at=["sheet.jpg"] if inspection else (["board.jpg"] if images else ["report.json"]),
             next="Resolve the major volume and opening errors, then recheck at the same angles.",
         ),
     )
     if inspection:
+        review["brief"]["sheet_scope"] = dict(use=inspection["use"], shown=len(shown),
+                                              unshown=len(cases) - len(shown))
         review["sheet"] = dict(file="sheet.jpg", details="sheet.json", paired=inspection["paired"],
                                use=inspection["use"], views=list(inspection["views"]), focus=inspection["focus"])
     write(dst / "report.json", review)

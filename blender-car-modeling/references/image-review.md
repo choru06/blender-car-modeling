@@ -47,4 +47,6 @@ Use `"sheet":true` instead of the CLI flag or set options in the job. This examp
 4. Select up to four views in order. The default uses the first four guides. Unshown views are listed in `omitted`. In a separate final CLI job choose `"use":"check"` for withheld cameras. Exposing a check for revisions makes it a working view. The sheet never changes fit controls. Refuse to call a change verified if the only support is a single reflection or automatic mask.
 5. Keep `sheet.json`, `projections.npz` and the original report for comparisons. No original photographs go into the cache. The sheet itself can contain private images. Set `cache:false` for the last iteration. Use `width` from 240 to 1280 and positive `limit_mm` up to 1000 for display saturation. A different evidence set requires a new baseline.
 
+For a sheet, the short profile, number of measured marks and suggested contour locations cover only the displayed views. `sheet_scope.unshown` counts other views. Exit status, issue codes and the full `report.json` still cover every input. Keep genuinely unseen checks in a separate input until verification.
+
 The inspection sequence adapts [Che0dan's OpenCV review notes](https://x.com/che0dan/status/2137065298943766818) and [the multi-panel example by 凡ジニア](https://x.com/gznnk_/status/2136648780338618635) to vehicle surfaces and fixed camera measurements.

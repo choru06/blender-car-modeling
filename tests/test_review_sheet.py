@@ -234,6 +234,34 @@ def test_recheck_annotation_names_the_new_error_after_a_miss(tmp_path, monkeypat
     assert any("missing -> 0.00" in msg for msg in saved if "PRIOR CROP" in msg)
 
 
+def test_sheet_priorities_and_short_scores_stay_with_displayed_views(tmp_path):
+    # A real combined case used P1 and P3 on the sheet but recommended a P4 fix.
+    # Include slashes to catch code that guesses which view a formatted location names.
+    import car
+    front = dict(SIDE, features={"tip": dict(edge="right", mark=[[235, 88]], mm=1)})
+    other = dict(SIDE, features={"bad": dict(edge="right", mark=[[2, 88]])})
+    hidden = dict(other, use="check", ortho="right", features={"tail": dict(edge="left", mark=[[85, 88]], mm=1)})
+    views = {"guide": front, "guide/bad": other, "secret/held": hidden}
+    model = parts(tmp_path)
+    first = job(tmp_path, "mixed", model, views=views, config=dict(views=["guide"]))
+    assert first["brief"]["first"][0].startswith("guide/tip ")
+    assert first["brief"]["measured"] == 1
+    assert list(first["brief"]["profile"]) == ["guide"]
+    assert first["scores"]["guide"]["n"] == 2 and first["scores"]["check"]["n"] == 1
+    second = job(tmp_path, "changed", parts(tmp_path, new=True), views=views,
+                 config=dict(views=["guide"]), previous=tmp_path / "mixed")
+    assert any(i["where"].startswith("secret/held/") and i["code"] == "FORM_REGRESSION" for i in second["issues"])
+    short = car.compact(dict(tool="shape", brief=second["brief"], status=second["status"]))
+    assert short["measured"] == 1 and short["profile"]["guide"]["n"] == 1
+    assert short["sheet_scope"] == {"use": "guide", "shown": 1, "unshown": 2}
+    assert "secret" not in json.dumps(short) and "guide/bad" not in json.dumps(short)
+    assert all(item.startswith("guide/tip ") for item in short["first"])
+    assert short["status"] == second["status"] == "FAIL"
+    verify = job(tmp_path, "heldcheck", model, views=views, config=dict(use="check"))
+    assert list(verify["brief"]["profile"]) == ["check"]
+    assert verify["brief"]["first"][0].startswith("secret/held/tail ")
+
+
 @pytest.mark.parametrize("config", [dict(width=2), dict(limit_mm=float("nan")), dict(cache="yes"),
                                     dict(views=["Guide", "Guide"]), dict(use="mixed"), dict(surprise=True)])
 def test_invalid_options_do_not_create_a_board(tmp_path, config):
