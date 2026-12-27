@@ -186,6 +186,54 @@ def test_previous_without_a_sheet_explains_which_input_is_needed(tmp_path):
         parts(tmp_path).review_sheet(tmp_path / "dst", tmp_path / "ordinary")
 
 
+def test_a_renamed_held_photo_cannot_be_a_guide_mask(tmp_path):
+    photo = np.zeros((200, 320), np.uint8)
+    photo[78:96, 214:236] = 255
+    assert cv.imwrite(str(tmp_path / "check.png"), photo)
+    (tmp_path / "renamed.png").write_bytes((tmp_path / "check.png").read_bytes())
+    views = dict(Guide=SIDE, Hidden=dict(SIDE, use="check", ortho="right", image="check.png"))
+    s = parts(tmp_path, views=views)
+    masks = {"Guide": "renamed.png"}
+    with pytest.raises(ValueError, match="mask.*opposite"):
+        s.review_sheet(tmp_path / "study-mask", masks=masks)
+    with pytest.raises(ValueError, match="mask.*opposite"):
+        job(tmp_path, "cli-mask", s, views=views, config=dict(masks=masks))
+    assert not list(tmp_path.rglob("sheet.jpg"))
+
+
+def test_mask_and_raster_share_the_rounded_vertical_pixel_scale(tmp_path):
+    plan = dict(ortho="top", origin=[0, 0], size=[1280, 720], px_per_m=1000, features={})
+    write(tmp_path / "ref.json", dict(views={"P": plan}, dimensions=D))
+    mask = np.zeros((720, 1280), np.uint8)
+    mask[128:543, 128:1152] = 255
+    assert cv.imwrite(str(tmp_path / "ref.png"), mask)
+    s = Study(tmp_path / "ref.json")
+    # The intended rectangle spans these pixel centres, with boundaries half a pixel outside.
+    panel = np.array([[[127.5, -127.5, 0], [1151.5, -127.5, 0]],
+                      [[127.5, -542.5, 0], [1151.5, -542.5, 0]]])
+    s.grid(panel, [0, 0, 1], name="Skin")
+    output = s.review_sheet(tmp_path / "compare", width=360, masks={"P": "ref.png"})
+    assert output["views"]["P"]["size"] == [360, 202]
+    assert output["views"]["P"]["mask"]["iou"] == 1
+
+
+def test_recheck_annotation_names_the_new_error_after_a_miss(tmp_path, monkeypatch):
+    import review_sheet
+    saved = []
+    original = review_sheet._text
+    def record(image, message, *args, **kwargs):
+        saved.append(message)
+        return original(image, message, *args, **kwargs)
+    monkeypatch.setattr(review_sheet, "_text", record)
+    view = dict(SIDE, features={"extra": dict(edge="right", mark=[[238, 102]], parts="Valance")})
+    base = parts(tmp_path, views={"Guide": view})
+    base.review_sheet(tmp_path / "first", width=320)
+    second = parts(tmp_path, new=True)
+    report = second.review_sheet(tmp_path / "second", tmp_path / "first", width=320)
+    assert report["recheck"]["recheck"] == pytest.approx(0)
+    assert any("missing -> 0.00" in msg for msg in saved if "PRIOR CROP" in msg)
+
+
 @pytest.mark.parametrize("config", [dict(width=2), dict(limit_mm=float("nan")), dict(cache="yes"),
                                     dict(views=["Guide", "Guide"]), dict(use="mixed"), dict(surprise=True)])
 def test_invalid_options_do_not_create_a_board(tmp_path, config):

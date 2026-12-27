@@ -7,6 +7,7 @@ import numpy as np
 from PIL import Image
 
 from quality import check
+from shape_view import pixel_grid
 
 
 _MAX_VIEW_PIXELS = 16_000_000
@@ -118,7 +119,7 @@ def reference(spec, photo, size, width, base):
           and all(type(n) is int and 0 < n <= 30000 for n in (*size, width)),
           "Supply positive integer native dimensions and preview width up to 30000")
     w, h = size
-    height = round(h * (width / w))
+    height, _ = pixel_grid(size, width)
     check(w * h <= 70_000_000 and 0 < height <= 3000 and height * width <= _MAX_VIEW_PIXELS,
           "Native or preview image size out of range")
     check(photo is None or (isinstance(photo, np.ndarray) and photo.dtype == np.uint8
@@ -165,13 +166,21 @@ def _distances(car, model, valid, extra, missing):
 
     # If a hidden edge could be closer, the nearest visible edge is not a
     # defensible match. Retain the pixel counts and identify censored samples.
-    margin = None if valid.all() else cv.distanceTransform(valid.astype(np.uint8), cv.DIST_L2, cv.DIST_MASK_PRECISE)
+    # A silhouette cut by the frame may continue outside it. Only censor
+    # along a clipped target, not a narrow but fully visible island.
+    def margin(silhouette):
+        known = valid.astype(np.uint8)
+        known[[0, -1]] &= ~silhouette[[0, -1]]
+        known[:, [0, -1]] &= ~silhouette[:, [0, -1]]
+        return None if known.all() else cv.distanceTransform(known, cv.DIST_L2, cv.DIST_MASK_PRECISE)
+
     samples = []
     peak, xy = 0, None
-    for target, source, region in ((a, b, extra), (b, a, missing)):
+    for target, source, region, silhouette in ((a, b, extra, car), (b, a, missing, model)):
         distance = cv.distanceTransform((~target).astype(np.uint8), cv.DIST_L2, cv.DIST_MASK_PRECISE)
-        if margin is not None:
-            supported = distance < margin
+        available = margin(silhouette)
+        if available is not None:
+            supported = (distance == 0) | (distance < available)
             source = source & supported
         samples.append(distance[source])
         # A measured crop must be a supported boundary, not an interior

@@ -4,7 +4,7 @@ import numpy as np
 
 from preview_raster import visible
 from quality import check
-from shape_view import palette
+from shape_view import palette, pixel_grid
 
 
 def _bands(shape):
@@ -16,8 +16,7 @@ def _bands(shape):
 
 def raster(model, cam, width):
     """Return mask, axial depth (mm, nearer is larger), clay, face normals and part IDs."""
-    scale = width / cam.size[0]
-    h = int(round(cam.size[1] * scale))
+    h, scale = pixel_grid(cam.size, width)
     check(0 < width <= 4096 and 0 < h <= 3000, "Use a positive preview size up to 4096 x 3000")
     points, tri = model["points"], model["tri"]
     uv, z = cam.project(points)

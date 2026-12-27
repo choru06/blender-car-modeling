@@ -446,11 +446,17 @@ def palette(model):
     return np.asarray([COLOURS.get(k, (150, 157, 157)) for k in model["materials"]], float)[:, ::-1]
 
 
+def pixel_grid(size, width):
+    """Use the two actual resize factors after rounding a rectangular image to whole pixels."""
+    w, h = size
+    height = round(h * width / w)
+    return height, np.array([width / w, height / h])
+
+
 def preview(model, cam, width, mask_only=False):
     from preview_raster import visible
 
-    scale = width / cam.size[0]
-    h = int(round(cam.size[1] * scale))
+    h, scale = pixel_grid(cam.size, width)
     check(16 <= h <= 3000, "Use a landscape or portrait view")
     P, T = model["points"], model["tri"]
     uv, z = cam.project(P)
@@ -474,7 +480,7 @@ def sheet(model, cases, rows, dst, width):
     board = []
     for ind, (name, cam, photo, use, features) in enumerate(cases):
         m, ids = preview(model, cam, width)
-        scale = width / cam.size[0]
+        _, scale = pixel_grid(cam.size, width)
         has_photo = photo is not None
         if has_photo:
             src = cv.imread(str(photo))

@@ -11,9 +11,9 @@ import cv2 as cv
 import numpy as np
 
 from quality import check, file_id, read, write
-from shape_view import evaluate
+from shape_view import evaluate, pixel_grid
 
-SCHEMA = "car-sheet/1"
+SCHEMA = "car-sheet/2"
 PAPER = (24, 28, 31)
 INK = (241, 242, 244)
 MUTED = (178, 187, 193)
@@ -270,8 +270,9 @@ def _caption(focus, width):
     note = focus["view"] + "   /   " + focus["reason"].upper()
     if "feature" in focus:
         note += "   /   " + focus["feature"] + f'   #{focus["index"]}'
-    if focus.get("error_per_1000") is not None:
-        note += f'    {focus["error_per_1000"]:.2f}'
+    if focus.get("error_per_1000") is not None or "recheck" in focus:
+        error = focus.get("error_per_1000")
+        note += "    missing" if error is None else f"    {error:.2f}"
         if "recheck" in focus:
             value = focus["recheck"]
             note += " -> " + ("missing" if value is None else f"{value:.2f}")
@@ -300,7 +301,8 @@ def _display(strips, zoom, focus, mode, limit, previous, recheck, detail):
     closeups = []
     if detail is not None:
         closeups.extend([_caption(recheck, width), detail])
-    same = recheck and all(focus.get(k) == recheck.get(k) for k in ("view", "feature", "index"))
+    same = recheck and all(focus.get(k) == recheck.get(k)
+                           for k in ("view", "feature", "index", "reason", "crop_xywh"))
     if not (same and "feature" in focus):
         closeups.extend([_caption(focus, width), zoom])
     return np.vstack([top, *strips, *closeups, bottom])
@@ -337,7 +339,7 @@ def _disagreement(data, rows, limit=3):
     return suspects
 
 
-def render(dst, model, cases, rows, evidence, config, base, previous=None):
+def render(dst, model, cases, rows, evidence, config, base, previous=None, *, reserved=()):
     """Save just one comparison board and optional minimal projections for another round."""
     import review_maps
     import review_masks
@@ -345,6 +347,12 @@ def render(dst, model, cases, rows, evidence, config, base, previous=None):
     selected, width, save, span, masks = options(config, cases)
     names = [c[0] for c in selected]
     use = selected[0][3]
+    # An exported copy of a held photograph is still held, even if renamed as a mask.
+    files = [base / spec for spec in masks.values() if isinstance(spec, str) and spec.strip()]
+    if files:
+        opposite = {photo for _, _, photo, role, _ in cases if role != use and photo}
+        held = {file_id(p) for p in opposite.union(reserved)}
+        check(not any(file_id(path) in held for path in files), "A mask reuses an opposite-group photo")
     key = [evidence, names, width, use]
     archive, prior, last_focus = _read_cache(previous, key)
     readings = [r for r in rows if r["info"]["view"] in names]
@@ -353,8 +361,7 @@ def render(dst, model, cases, rows, evidence, config, base, previous=None):
     focus = zoom = recheck = detail = None
     worse, automatic = [], []
     for i, (name, cam, photo, _, _) in enumerate(selected):
-        scale = width / cam.size[0]
-        height = round(cam.size[1] * scale)
+        height, scale = pixel_grid(cam.size, width)
         check(32 <= height <= 1800, "Use a less extreme sheet aspect ratio or smaller width")
         current = review_maps.raster(model, cam, width)
         old = _load(archive, i, current["mask"].shape) if archive else None
@@ -456,4 +463,5 @@ def study(study, folder, previous, **options_):
     data = study._packed()
     rows = evaluate(data["points"], cases)
     dst.mkdir(parents=True, exist_ok=False)
-    return render(dst, data, cases, rows, evidence, options_, study._base, previous)
+    reserved = {study._base / v["image"] for v in study._views.values() if v.get("use") == "check" and v.get("image")}
+    return render(dst, data, cases, rows, evidence, options_, study._base, previous, reserved=reserved)

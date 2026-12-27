@@ -293,3 +293,17 @@ def test_unknown_farther_than_correspondence_preserves_measurable_error():
     assert out["boundary_unknown"] == 0
     assert out["p95_per_1000"] == pytest.approx(30)
     assert out["peak_per_1000"] == pytest.approx(30)
+
+
+def test_unseen_edges_at_the_frame_do_not_turn_one_pixel_into_a_distant_match():
+    car = np.zeros((200, 320), bool)
+    car[25:175, :200] = True
+    trimmed = car.copy()
+    trimmed[:, 0] = False
+    for a, b in ((car, trimmed), (trimmed, car)):
+        for k in range(4):
+            result = compare(np.rot90(a, k), np.ones_like(np.rot90(b, k)), np.rot90(b, k))
+            assert result["p95_per_1000"] == 0.0
+            assert result["boundary_unknown"] >= 146
+            assert result["extra"] + result["missing"] == 150
+            assert result["iou"] == pytest.approx(.995)

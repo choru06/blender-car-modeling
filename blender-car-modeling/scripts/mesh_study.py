@@ -190,8 +190,7 @@ class Study:
         if photo is not None:
             src = cv.imdecode(np.fromfile(photo, np.uint8), cv.IMREAD_COLOR)
             check(src is not None and src.shape[1::-1] == cam.size, "Guide image size changed")
-            scale = width / cam.size[0]
-            base = cv.resize(src, None, fx=scale, fy=scale, interpolation=cv.INTER_AREA)
+            base = cv.resize(src, (width, len(hit)), interpolation=cv.INTER_AREA)
             if alpha:
                 mixed = cv.addWeighted(base, 1 - alpha, image, alpha, 0)
                 cv.copyTo(mixed, hit.astype(np.uint8), base)
