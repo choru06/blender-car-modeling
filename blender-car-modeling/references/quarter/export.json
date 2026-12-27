@@ -1,0 +1,21 @@
+{
+  "car": "retain/Live.blend",
+  "name": "Flank",
+  "levels": [
+    1,
+    0
+  ],
+  "verify": true,
+  "formats": [
+    "glb",
+    "fbx",
+    "usd"
+  ],
+  "groups": {
+    "Door": {
+      "panels": "Door",
+      "sides": true,
+      "hinge": "front"
+    }
+  }
+}

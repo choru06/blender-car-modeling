@@ -1,4 +1,7 @@
 # Local reference material, model revisions and review exports
+/blender-car-modeling/assets/cue_runtime/
+*.safetensors
+*.onnx
 /work/
 /private/
 /local/
@@ -44,6 +47,10 @@
 !/blender-car-modeling/assets/validation/Reference.glb
 !/blender-car-modeling/references/*.json
 !/blender-car-modeling/references/layouts/*.json
+!/blender-car-modeling/references/quarter/*.json
+!/blender-car-modeling/references/atlas/index.json
+!/blender-car-modeling/references/atlas/*.obj
+!/blender-car-modeling/references/atlas/*.png
 
 # Temporary files
 __pycache__/

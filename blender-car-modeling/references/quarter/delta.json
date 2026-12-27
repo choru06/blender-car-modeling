@@ -1,0 +1,17 @@
+{
+  "master": "master",
+  "body": "retain",
+  "before": "before",
+  "view": "right",
+  "box_mm": [
+    -1000,
+    360,
+    1000,
+    950
+  ],
+  "samples": [
+    81,
+    60
+  ],
+  "limit_mm": 0.5
+}

@@ -10,7 +10,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 import re
 import numpy as np
-from quality import check, flag, read, result, write
+from quality import check, flag, read, write
 import shell_net as net
 import weave
 from shell_plan import _half

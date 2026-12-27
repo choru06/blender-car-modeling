@@ -12,7 +12,8 @@ import cv2 as cv
 import numpy as np
 import shell_net as net
 import weave
-from quality import check, flag, read, write
+from quality import check, flag, read, result, write
+import mesh_quality
 
 TINT = {"paint": (226, 214, 200), "glass": (214, 190, 150), "privacy": (190, 160, 125), "gloss black": (120, 116, 112), "plastic": (150, 146, 142), "silver": (205, 208, 210), "satin": (175, 178, 182), "chrome": (235, 235, 235), "mesh": (135, 130, 126), "lamp": (190, 225, 235), "red": (120, 120, 225), "reflector": (120, 130, 220)}  # fmt: skip
 
@@ -122,11 +123,13 @@ def opened(P, Q, owner, part, wide, deep, way=None, hold=2.4, floor=True):
     return dict(points=np.array(pts), quads=np.array(quads), kind=np.array(kind), owner=np.array(own, object), rim=rim, old=old, skin=X, net=q, into={v: into[v] / (np.linalg.norm(into[v]) + 1e-9) for v in into})
 
 
-def across(cage, reach=14.0, near=0.14):
+def across(cage, reach=14.0, near=0.14, *, counts=None):
     """Which points on the edge of a gap have one across from them. Returns those that have none, and the share that has"""
     X, rim = cage["skin"], cage["rim"]
     nxt = {a: b for a, b in rim}
     ids = np.array(sorted({v for e in rim for v in e}))
+    if counts is not None:
+        counts.update(rim_vertices=len(ids), compared=0, unmatched=0)
     if not len(ids):
         return np.zeros((0, 3)), 1.0, ids
     A, B = np.array([X[a] for a, _ in rim]), np.array([X[b] for _, b in rim])
@@ -159,6 +162,8 @@ def across(cage, reach=14.0, near=0.14):
         step = max(2.0, near * long[j])
         if min(np.linalg.norm(X[ia[k]] - X[v], axis=1).min(), np.linalg.norm(X[ib[k]] - X[v], axis=1).min()) > step + 1:
             lonely.append(v)
+    if counts is not None:
+        counts.update(compared=seen, unmatched=len(lonely))
     return X[lonely].reshape(-1, 3), 1 - len(lonely) / max(seen, 1), np.array(lonely, int)
 
 
@@ -234,9 +239,11 @@ def draw(cage, look, view, shape=(1100, 1600), sharp=(), marks=True):
         p = a * (1 - t) + b * t
         i = np.clip(p[:, :2].astype(int), 0, [W - 1, H - 1])
         see = (p[:, 2] + slack > depth[i[:, 1], i[:, 0]]) & (p[:, 0] >= 0) & (p[:, 0] < W) & (p[:, 1] >= 0) & (p[:, 1] < H)
-        for j in range(n - 1):
-            if see[j] and see[j + 1]:
-                cv.line(im, *(tuple(int(v) for v in np.round(p[m, :2] * 16)) for m in (j, j + 1)), colour, thick, cv.LINE_AA, 4)
+        # Draw each visible run once. Preserve breaks at occlusions.
+        for start, end in np.flatnonzero(np.diff(np.r_[False, see, False])).reshape(-1, 2):
+            if end - start > 1:
+                a, b = np.rint(p[[start, end - 1], :2] * 16).astype(np.int32)
+                cv.line(im, tuple(a), tuple(b), colour, thick, cv.LINE_AA, 4)
 
     seen = {}
     for i in np.flatnonzero(ok):
@@ -287,7 +294,8 @@ def ready(plan, hold=2.4):
             count[tuple(sorted((int(f[k]), int(f[(k + 1) % 4]))))] += 1
     border = {v for e, c in count.items() if c == 1 for v in e}
     cage["poles"] = np.array([cage["points"][v] for v, c in touch.items() if v not in border and c != 4]).reshape(-1, 3)
-    cage["lonely"], cage["facing"], _ = across(cage)
+    cage["pair_counts"] = {}
+    cage["lonely"], cage["facing"], _ = across(cage, counts=cage["pair_counts"])
     cage["edge"] = edge
     return cage
 
@@ -300,23 +308,29 @@ def usual(P):
 
 def run(src, dst):
     spec = read(src)
-    check(not set(spec) - {"body", "views", "hold_mm", "marks"} and spec.get("body"), "flow.json holds body, and optionally views, hold_mm and marks")
+    check(not set(spec) - {"body", "views", "hold_mm", "marks", "metrics_only"} and spec.get("body"), "flow.json holds body, and optionally views, hold_mm, metrics_only and marks")
     body = (src.parent / spec["body"]).resolve(strict=True)
     with np.load(body / "plan.npz") as z:
         plan = {k: z[k] for k in z.files}
     look = read(body / "look.json") if (body / "look.json").exists() else []
     cage = ready(plan, float(spec.get("hold_mm", 2.4)))
-    views, files = spec.get("views") or usual(cage["points"]), []
+    views, files = ([] if spec.get("metrics_only") else spec.get("views") or usual(cage["points"])), []
     for i, v in enumerate(views):
         check(len(v.get("from", ())) == 2 and len(v.get("at", ())) == 3 and v.get("half_mm", 0) > 10, "a view holds from [turn, height] in degrees, at [x, y, z] and half_mm")
         files.append(f"flow-{i + 1}.png")
         cv.imwrite(str(dst / files[-1]), draw(cage, look, v, sharp=plan["sharp"], marks=spec.get("marks", True)))
     s = weave.squareness(cage["skin"], cage["net"])
     half = cage["skin"][cage["net"]].mean(1)[:, 1] > 0
-    issues = []
+    topology = mesh_quality.from_plan(plan)
+    issues = list(topology["issues"])
     if cage["facing"] < 0.75:
         flag(issues, "GAP_POINTS_APART", "net", f"Only {cage['facing']:.0%} of the points along the gaps have one across from them. Give both panels the same rows there where it costs their own net nothing.", "REVIEW")
     np.savez(dst / "cage.npz", **{k: np.asarray(cage[k]) for k in ("points", "quads", "kind", "part_of")}, owner=np.array([str(o) for o in cage["owner"]]))
     report = dict(status="REVIEW" if issues else "PASS", scope="The cage before subdivision, with its gaps open", parts=int(len(np.unique(cage["part_of"]))), squares_per_half=int(half.sum()), squareness=dict(mean=round(float(s.mean()), 3), low5=round(float(np.percentile(s, 5)), 3)), poles_per_half=int((cage["poles"][:, 1] > 0).sum()), facing=round(cage["facing"], 3), pictures=[dict(file=f, view=v.get("name")) for f, v in zip(files, views)], issues=issues, brief=dict(look_at=files))
+    report.update(topology=topology, status=result(issues), pair_counts=cage["pair_counts"])
+    if not cage["pair_counts"]["compared"]:
+        report["facing"] = None
+    report["brief"].update(topology=mesh_quality.compact(topology),
+                           first=[f"{r['where']}: {r['action']}" for r in issues[:3]])
     write(dst / "report.json", report)
     return report

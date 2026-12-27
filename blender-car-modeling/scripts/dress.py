@@ -11,6 +11,7 @@ import bpy
 import numpy as np
 from mathutils import Vector
 from mathutils.kdtree import KDTree
+from cut_identity import indexed_distance, oriented
 from cut_nodes import arrange, blank, feed, graph, info, knob, link, node, output
 from late_cut import components
 from panel_audit import Panel
@@ -498,25 +499,29 @@ def moved(before, after):
     """What is different between two evaluations of the cut, whatever the order of points and faces. Blender on Windows numbers the same cut anew each time.
 
     Every point of one must lie on a point of the other, and every face must join the same points"""
-    if len(before.p) == len(after.p) and len(before.faces) == len(after.faces) and all(tuple(f) == tuple(g) for f, g in zip(before.faces, after.faces)):
-        far = float(np.abs(after.p - before.p).max())
-        if far < 1e-3:
-            return dict(points=0, faces=0, far_mm=far)
+    far = indexed_distance(before, after)
+    if far is not None:
+        return dict(points=0, faces=0, edges=0, far_mm=far)
+    if not len(before.p) or not len(after.p):
+        return dict(points=abs(len(before.p)-len(after.p)), faces=0, edges=0, far_mm=0.0)
     tree = KDTree(len(before.p))
     for i, x in enumerate(before.p):
         tree.insert(x, i)
     tree.balance()
     a, b = [tree.find(x) for x in before.p], [tree.find(x) for x in after.p]
-    faces = lambda body, hit: Counter(tuple(sorted(hit[v][1] for v in f)) for f in body.faces)
+    faces = lambda body, hit: Counter(oriented(f, hit) for f in body.faces)
     fa, fb = faces(before, a), faces(after, b)
+    edges = lambda body, hit: Counter(tuple(sorted((hit[i][1],hit[j][1]))) for i,j in getattr(body,"e",()))
+    ea, eb = edges(before,a), edges(after,b)
     pa, pb = Counter(h[1] for h in a), Counter(h[1] for h in b)
-    return dict(points=(pa - pb).total() + (pb - pa).total(), faces=(fa - fb).total() + (fb - fa).total(), far_mm=float(max(h[2] for h in b)))
+    return dict(points=(pa - pb).total() + (pb - pa).total(), faces=(fa - fb).total() + (fb - fa).total(),
+                edges=(ea-eb).total()+(eb-ea).total(),far_mm=float(max(h[2] for h in b)))
 
 
 def run(spec, trial=None):
     scene = bpy.context.scene
     mm = scene.unit_settings.scale_length * 1000
-    parts, strips = spec.get("parts") or [], spec.get("strips") or []
+    parts = spec.get("parts") or []
     check(spec.get("output") in scene.objects, "Open the blend file that car.py cut saved")
     before = Panel(scene.objects[spec["output"]], bpy.context.evaluated_depsgraph_get(), mm)
     check(components(before.faces) == spec["expected_islands"] and not any(before.polygon_edges.values()),
@@ -525,7 +530,8 @@ def run(spec, trial=None):
     issues, report, measured = review(spec, made, sizes, lamps, mm)
     after = Panel(scene.objects[spec["output"]], bpy.context.evaluated_depsgraph_get(), mm)
     change = moved(before, after)
-    check(change["points"] == 0 and change["faces"] == 0 and change["far_mm"] < 1e-3, f"The audited cut changed: {change}")
+    check(change["points"] == change["faces"] == change["edges"] == 0 and change["far_mm"] < 1e-3,
+          f"The audited cut changed: {change}")
     from hierarchy import Vehicle
 
     issues += Vehicle(spec.get("root", "Vehicle")).audit()["issues"]

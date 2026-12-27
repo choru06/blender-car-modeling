@@ -864,25 +864,45 @@ def structure(car, p):
     for r in read((car.home / p["from"]).resolve(strict=True) / "inner.json"):
         m = Mesh(r["name"], r["material"], 0, 0, 40).add(np.array(r["points"]), r["faces"])
         m.mirror = r["mirror"]
+        # The collection and the moving part are distinct. Frames and seals stay fixed.
+        if "part" in r:
+            m.owner = r["part"] or "fixed"
         out.append(m)
     return out
+
+
+def inherited_issue(issue, source):
+    """Record which report supplied an issue without losing its own evidence source."""
+    row = dict(issue, source=source)
+    if "source" in issue and issue["source"] != source:
+        row["upstream_source"] = issue["source"]
+    return row
 
 
 def run(src, dst, background):
     spec = read(src)
     check(set(spec) <= {"body", "parts", "materials", "drop", "cover", "cameras", "draft"}, "parts.json holds body, parts, and if needed materials, drop, cover, cameras, draft")
     folder = (src.parent / spec["body"]).resolve(strict=True)
-    wobbly = [f"{i['where']} {i['deg']} deg" if i.get("deg") else f"{i['where']} {i.get('mm')} mm" for i in read(folder / "report.json").get("issues", []) if i["code"] in ("SHEET_HOLLOW", "SHEET_WAVY", "SHEET_BLOTCHED", "SHEET_NICKED") and i["severity"] == "FAIL"] if (folder / "report.json").exists() else []
+    body = read(folder / "report.json").get("issues", []) if (folder / "report.json").is_file() else []
+    wobbly = [f"{i['where']} {i['deg']} deg" if i.get("deg") is not None else f"{i['where']} {i.get('mm')} mm"
+              for i in body if i["code"] in ("SHEET_HOLLOW", "SHEET_WAVY", "SHEET_BLOTCHED", "SHEET_NICKED") and i["severity"] == "FAIL"]
     check(not wobbly or spec.get("draft"), "This body has wobbly faces: " + ", ".join(wobbly[:6]) + ". Cure them first (references/finish.md). To look at parts on it meanwhile say draft: true. A draft is never handed over")
     cams = read((src.parent / spec["cameras"]).resolve(strict=True)) if spec.get("cameras") else {}
     car, made, names = Car(folder, cams.get("cameras", cams)), [], set()
     car.home, car.told = src.parent, []
+    issues = [inherited_issue(i, "body") for i in body if i["severity"] == "FAIL" or i["code"].startswith("TURN_")]
     for p in spec["parts"]:
         k = p.get("type")
         check(k in KINDS, "parts: type is one of " + ", ".join(sorted(KINDS)))
         check(p.get("name") and p["name"] not in names, f"parts: every part needs a name of its own ({p.get('name')})")
         names.add(p["name"])
         try:
+            if k == "structure":
+                source = (car.home / p["from"]).resolve(strict=True) / "report.json"
+                if source.is_file():
+                    issues.extend(inherited_issue(i, "structure") for i in read(source).get("issues", []))
+                else:
+                    flag(issues, "STRUCTURE_UNCHECKED", p["name"], "Missing structure report. Verify the hinges and groups.", "REVIEW", source="structure")
             meshes = KINDS[k](car, p)
             got = [m.out() for m in meshes]
         except KeyError as e:
@@ -891,15 +911,13 @@ def run(src, dst, background):
             y = np.array(m["points"])[:, 1]
             m["mirror"] = bool(p.get("mirror", getattr(one, "mirror", y.min() > -20 and y.max() > 40)))
             m["part"] = p["name"]
+            m["owner"] = getattr(one, "owner", p.get("owner", p["name"]))
         made += got
     data = dst / "parts_built.json"
     data.write_text(json.dumps(dict(parts=made, materials=spec.get("materials", {}), drop=spec.get("drop", []), cover=spec.get("cover", {}))), encoding="utf8")
     background("parts_build.py", [folder / "Live.blend", data, dst / "Car.blend"], None)
     quads = sum(len(f) == 4 for m in made for f in m["faces"])
     faces = sum(len(m["faces"]) for m in made)
-    issues = []
-    if wobbly:
-        flag(issues, "SHEET_WAVY", ", ".join(wobbly[:6]), "Draft on a body with wobbly faces. asset does not take it")
     report = dict(status=result(issues), scope="Parts bolted to the body, made from detail lines and numbers. Sizes that no photo shows are estimates.", issues=issues,
                   brief=dict(parts=len(spec["parts"]), meshes=len(made), faces=faces, **({"wheels": car.told} if car.told else {}), quads_percent=round(100 * quads / max(faces, 1)), result="Car.blend"))  # fmt: skip
     write(dst / "report.json", report)

@@ -1,5 +1,9 @@
 # Hand over
 
+Use `"verify": true` for delivery. This runs one fresh background Blender process, reopens the native LOD collections and reimports every emitted GLB, FBX and USDC. Check roundtrip.json for mesh and triangle counts, finite positions, changed bounds, pivot locations and sides, and missing or collapsed UVs when unwrapping is enabled. A 0.25 mm transform comparison threshold is a diagnostic for the file exchange. It says nothing about manufacturing tolerance. UV overlap, visible seam choices, motion clearance, material fidelity and the target renderer still need inspection.
+
+The driver's right is +Y, left is −Y. A mirrored group takes the absolute Y of an explicit hinge and gives it the correct side. Check any downstream code that compensated for older swapped suffixes.
+
 `asset` takes the finished car apart for use elsewhere. It models nothing.
 
 ~~~json

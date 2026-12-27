@@ -1,0 +1,28 @@
+{
+  "vehicle": "Quarter panel study",
+  "body": "Side panel",
+  "theme": "One soft crown carries the door joint",
+  "volumes": {
+    "side": "Crowned skin",
+    "wing": "Upper shoulder continues",
+    "door": "Narrow return at the gap"
+  },
+  "lines": {
+    "DoorGap": {
+      "kind": "gap",
+      "rank": 3,
+      "why": "panel separation"
+    },
+    "*": {
+      "kind": "graphic",
+      "rank": 2,
+      "why": "end of the study"
+    }
+  },
+  "forms": {
+    "*": {
+      "form": "convex",
+      "why": "shallow crown"
+    }
+  }
+}

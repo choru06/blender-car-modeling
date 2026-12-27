@@ -1,0 +1,36 @@
+{
+  "lines": "raw.json",
+  "panels": {
+    "Wing": [
+      "Belt: a > m",
+      "DoorGap: m > n",
+      "Sill: n > d",
+      "Front: d > a"
+    ],
+    "Door": [
+      "Belt: m > b",
+      "Rear: b > c",
+      "Sill: c > n",
+      "DoorGap: n > m"
+    ]
+  },
+  "nodes": {
+    "a": "Belt@start",
+    "b": "Belt@end",
+    "c": "Sill@end",
+    "d": "Sill@start",
+    "m": "DoorGap@end",
+    "n": "DoorGap@start"
+  },
+  "look": [
+    [
+      "*",
+      "paint"
+    ]
+  ],
+  "even_mm": 90,
+  "level": 3,
+  "gaps": {
+    "DoorGap": 4
+  }
+}

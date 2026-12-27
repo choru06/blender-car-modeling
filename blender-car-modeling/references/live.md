@@ -1,5 +1,9 @@
 # Live: a CAD for agents
 
+For an agent-authored Blender script use the [direct tools](artist.md). A live job can add a `design` path to check line roles and measured ratios against a [design reading](design.md). Use [project_gaps](infer.md) when the original skin is known and only the 2D path of a gap is reliable.
+
+Use `live spec.json q1 --cage-only --compact` while choosing panels. This performs the control solve and local topology tests without Blender. Reuse `--previous q1` only on the preview path. It checks inputs, code, dependency versions and artifacts. Paint jobs always recompute. Do a full live run to see evaluated geometry and measured lips. A cached prediction cannot replace that run.
+
 `live` makes the body from the drawing and keeps it bound to the lines. You, the agent, change lines with commands and read back numbers and one picture. Nobody drags handles, nobody moves a polygon, and nothing has to be approved before a surface exists. The user only looks at results and says what is wrong in their own words.
 
 ~~~powershell

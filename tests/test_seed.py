@@ -91,6 +91,13 @@ def test_fit(tmp_path):
     (tmp_path / "fit.json").write_text(json.dumps(spec))
     r = fit.run(tmp_path / "fit.json", tmp_path / "out")
     got = {n: np.array(p) for n, p in json.loads((tmp_path / "out/live.json").read_text())["nodes"].items()}
+    saved = json.loads((tmp_path / "out/request.json").read_text())["cameras"]
+    landmarks = json.loads((tmp_path / "out/landmarks.json").read_text())
+    for view, c in saved.items():
+        assert round(c["f_px"]) == r["brief"]["photos"][view]["lens_px"]
+        assert r["brief"]["photos"][view]["p95_px"] >= r["brief"]["photos"][view]["px"]
+    assert {"wf", "wr"} <= set(landmarks)
+    assert all(np.array_equal(value, landmarks[k]) for k, value in got.items())
     lines = {n: np.array(X) for n, X in json.loads((tmp_path / "out/lines.json").read_text()).items()}
     seen = {n for p in ph.values() for n in p["marks"]} & set(got)
     e = {n: np.linalg.norm(got[n] - N[n]) for n in seen if n not in ("fba", "aq", "dra", "qga")}  # those may slide along the opening

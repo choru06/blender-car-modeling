@@ -12,6 +12,7 @@ import traceback
 
 HERE = Path(__file__).resolve().parent
 TOOLS = {
+    "audit": ("surface_audit.py", True),
     "bodycheck": ("bodycheck.py", True),
     "bodyfit": ("bodyfit.py", True),
     "assemble": ("assembly.py", False),
@@ -148,6 +149,30 @@ def job(a, folder):
         raise ValueError("--controls requires lines, loft or edgecheck with a saved guide file")
     if a.analysis_only and tool != "photos":
         raise ValueError("--analysis-only applies to photos")
+    if tool == "relief":
+        if any((a.previous, a.blend, a.registration, a.request, a.trial, a.hints)):
+            raise ValueError("relief takes one section JSON and a fresh output folder")
+        from relief_check import run
+
+        return run(src, folder)
+    if tool == "mark":
+        if any((a.blend, a.registration, a.request, a.trial, a.hints, a.previous, a.controls)):
+            raise ValueError("mark takes one photo marking JSON and a fresh output folder")
+        from photo_trace import run
+
+        return run(src, folder)
+    if tool == "references":
+        if any((a.blend, a.registration, a.request, a.trial, a.hints)):
+            raise ValueError("references takes one source list and an optional --previous catalog folder")
+        from sourcekit import run
+
+        return run(src, folder, a.previous, a.fetch)
+    if tool == "cues":
+        if any((a.previous, a.blend, a.registration, a.request, a.trial, a.hints)):
+            raise ValueError("cues takes a photo or query JSON and a fresh output folder")
+        from photo_cues import run
+
+        return run(src, folder)
     if tool == "clicks":
         if any((a.previous, a.blend, a.registration, a.request, a.trial, a.hints)):
             raise ValueError("clicks takes one case or spotcheck JSON and a fresh output folder")
@@ -168,7 +193,8 @@ def job(a, folder):
         return run(src, folder, a.registration)
     if (a.registration or a.request) and tool not in ("measure", "seamfit", "draft", "firstpass"):
         raise ValueError("--registration and --request apply to measure, draft, firstpass or seamfit")
-    if a.previous and tool not in (
+    if a.previous and not (tool == "live" and a.cage_only) and tool not in (
+        "shape",
         "lines",
         "draft",
         "rimhint",
@@ -181,7 +207,7 @@ def job(a, folder):
         "estimate",
     ):
         raise ValueError(
-            "--previous requires start, photos, firstpass, draft, lines, spotcheck or rimhint"
+            "--previous requires references, shape, live --cage-only, start, photos, firstpass, draft, lines, spotcheck, iterate, ortho, estimate or rimhint"
         )
     if tool in ("preflight", "rimhint"):
         from photo_preflight import run as validate
@@ -203,7 +229,10 @@ def job(a, folder):
         raise ValueError(
             "--hints applies to place, panel, recheck, sections, occupant, bodyfit or seamfit"
         )
+    background_steps = 0
     def background(script, values, scene):
+        nonlocal background_steps
+        background_steps += 1
         exe = shutil.which(a.blender)
         if not exe:
             raise ValueError("Missing Blender")
@@ -221,7 +250,7 @@ def job(a, folder):
                 "--",
                 *values,
             ],
-            folder / (script + ".log"),
+            folder / ((f"{background_steps:02d}-" if tool in ("study","shape") else "") + script + ".log"),
         )
 
     if tool in ("draft", "firstpass", "spotcheck", "iterate", "ortho", "estimate"):
@@ -312,7 +341,22 @@ def job(a, folder):
         from shell import run
 
         return run(src, folder, a.blend, background, a.trial)
-    if tool in ("aim", "frames", "gather", "snap", "hunt", "wire", "stroke", "joints", "peek", "flow", "zoom", "gloss", "partline", "seed", "fit", "adjust", "outline", "suspect", "settle", "strength", "structure", "witness", "pull"):
+    if tool == "focus":
+        if any((a.trial, a.registration, a.request, a.controls, a.previous)):
+            raise ValueError("focus takes a view JSON and either --blend or a saved capture")
+        from focus import run
+        return run(src, folder, a.blend, background)
+    if tool == "shape":
+        if any((a.trial,a.registration,a.request,a.controls,a.hints)):
+            raise ValueError("shape takes a design JSON, optional --blend and --previous")
+        from shape import run
+        return run(src,folder,background,a.blend,a.previous)
+    if tool in ("study", "infer"):
+        if any((a.blend, a.trial, a.registration, a.request, a.controls, a.previous)):
+            raise ValueError(tool + " uses a fresh output directory")
+        from importlib import import_module
+        return import_module(tool).run(src, folder, background)
+    if tool in ("aim", "frames", "gather", "snap", "hunt", "wire", "stroke", "joints", "peek", "flow", "zoom", "gloss", "partline", "seed", "fit", "adjust", "outline", "suspect", "settle", "strength", "structure", "witness", "pull", "delta"):
         if any((a.blend, a.trial, a.registration, a.request, a.controls)):
             raise ValueError(tool + " takes one JSON and a fresh output folder")
         from importlib import import_module
@@ -327,6 +371,10 @@ def job(a, folder):
     if tool == "live":
         if any((a.blend, a.trial, a.registration, a.request, a.controls)):
             raise ValueError("live takes one JSON and a fresh output folder")
+        if a.cage_only:
+            from preview_cache import preview
+
+            return preview(src, folder, a.previous)
         from live import run
 
         return run(src, folder, background)
@@ -497,12 +545,56 @@ def job(a, folder):
     return load(outcome)
 
 
+def compact(gate):
+    """Small console reply. All measurements stay in the job directory."""
+    short = {k: gate[k] for k in ("tool", "status", "approval_state", "review_id", "error", "reason") if k in gate}
+    b = gate.get("brief", {})
+    unread = b.get("never_read")
+    if unread:
+        short["unread"] = len(unread)
+        short["never_read"] = [
+            {k: r[k] for k in ("line", "photos", "off_mm", "why") if k in r} for r in unread[:2]
+        ]
+    if gate.get("tool") == "converge" and isinstance(b.get("best"), dict):
+        kept = [r for r in b.get("rounds", []) if r["kept"]]
+        short["kept"] = kept[-1]["round"] if kept else None
+        short["best"] = {k: n for k, n in b["best"].items() if n is not None}
+        short["first"] = (b.get("left") or [])[:2]
+    for k in ("finished", "stage", "cage_only", "reused", "topology", "photos", "without_camera",
+              "held", "held_worst_px_per_1000", "weak_depth", "verified_files", "proposals", "measured", "p95_mm", "max_mm", "size_mm",
+              "meshes", "instances", "triangles", "relief", "basis", "center_mm", "why", "paint_crossings", "proposed", "layout_checked", "held_views",
+              "active", "maps", "missing_views", "profile", "reused_mib", "ambiguous"):
+        if k in b:
+            short[k] = b[k]
+    if b.get("verdict"):
+        short["verdict"] = b["verdict"]["say"]
+    if gate.get("codes"):
+        blocking = ("SHEET_CROSS", "TURN_REVERSED", "SHEET_HOLLOW", "CANNOT_OPEN", "OPEN_INTERSECTION",
+                    "PULL_LAYOUT", "FOLDED_QUAD", "SHEET_NICKED", "SHEET_BLOTCHED", "SHEET_WAVY",
+                    "LINE_LOST", "CREASE_ELSEWHERE", "TURN_BREAKS", "FORM_CHECK_WORSE", "FORM_REGRESSION")
+        codes = gate["codes"]
+        short["codes"] = ([k for k in blocking if k in codes] + [k for k in codes if k not in blocking])[:3]
+    focus = short["first"] if "first" in short else (b.get("first") or b.get("missing"))
+    if focus:
+        short["first"] = focus[:2] if isinstance(focus, list) else focus
+    elif b.get("next") and "topology" not in short and gate.get("tool") != "converge":
+        short["next"] = b["next"]
+    if b.get("look_at"):
+        pic = b["look_at"]
+        short["see"] = pic[0] if isinstance(pic, list) else pic
+    return short
+
+
 def main():
+    if sys.argv[1:2] == ["atlas"]:
+        from atlas import main as lookup
+        return lookup(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "action",
         choices=[
             "doctor",
+            "atlas",
             "start",
             "preflight",
             "firstpass",
@@ -523,6 +615,15 @@ def main():
             "gather",
             "snap",
             "aim",
+            "infer",
+            "delta",
+            "study",
+            "references",
+            "mark",
+            "shape",
+            "cues",
+            "relief",
+            "focus",
             "trace",
             "wire",
             "gloss",
@@ -565,7 +666,11 @@ def main():
     parser.add_argument("--registration", type=Path)
     parser.add_argument("--request", type=Path)
     parser.add_argument("--previous", type=Path)
-    parser.add_argument("--full", action="store_true", help="Print the complete result summary")
+    parser.add_argument("--fetch", action="store_true", help="references only. Download explicitly named public Commons photos")
+    verbosity = parser.add_mutually_exclusive_group()
+    verbosity.add_argument("--full", action="store_true", help="Print the complete result summary")
+    verbosity.add_argument("--compact", action="store_true", help="Top problems only on stdout, keep full reports on disk")
+    parser.add_argument("--cage-only", action="store_true", help="live: same cage solve, omit Blender and skins. --previous reuses identical previews")
     parser.add_argument("--controls", type=Path)
     parser.add_argument("--blender", default=os.environ.get("BLENDER_EXE", "blender"))
     parser.add_argument("--minutes", type=float, default=30.0, help="polish: how long it may go on")
@@ -576,8 +681,16 @@ def main():
     parser.add_argument("--analysis-only", action="store_true")
     parser.add_argument("--extra-solve", metavar="REASON", help="Record why another camera solve is needed")
     a = parser.parse_args()
+    if a.fetch and a.action != "references":
+        parser.error("--fetch applies only to references")
+    if a.cage_only and a.action != "live":
+        parser.error("--cage-only applies only to live")
     if a.action == "doctor":
         return doctor(a.blender)
+    if a.action == "study":
+        if a.folder is not None or not a.spec:
+            parser.error("study takes a new output folder")
+        a.folder, a.spec = a.spec, HERE.parent / "references" / "quarter"
     if a.action == "library" and a.folder is None:
         a.folder = a.spec
         a.spec = HERE / "panel_library.py"
@@ -678,7 +791,7 @@ def main():
         short["pace"] = gate["pace"]
     if gate.get("codes") and "brief" not in gate:
         short["codes"] = gate["codes"][:6]
-    print(json.dumps(gate if a.full else short, ensure_ascii=True, separators=(",", ":")))
+    print(json.dumps(gate if a.full else compact(gate) if a.compact else short, ensure_ascii=True, separators=(",", ":")))
     return code
 
 

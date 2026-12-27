@@ -12,16 +12,23 @@ from tracer import shoot
 
 REACH = 46.0  # mm to each side
 WIDTHS = (2.0, 4.0, 7.0, 11.0, 16.0)  # mm, half the strip in which the light changes
+VIEW_COS = np.cos(np.radians(8.0))  # same separation as the reflection check
 
 
-def across(X, tree, P, N, own, step=14.0, reach=REACH):
-    """Points and normals of the finished skin on cuts across a line. Returns points (k, m, 3), normals, offsets, tangents"""
+def stations(X, step=14.0):
+    """Positions and tangents at the same arc distances for clearance and light measurements."""
     s = edit.measure(X)
     n = max(4, int(s[-1] / step))
     at = (np.arange(n) + 0.5) / n * s[-1]
     get = lambda u: np.stack([np.interp(u, s, c) for c in X.T], 1)
     p, t = get(at), get(np.minimum(at + 6, s[-1])) - get(np.maximum(at - 6, 0))
     t /= np.linalg.norm(t, axis=1)[:, None] + 1e-9
+    return p, t, at, s[-1]
+
+
+def across(X, tree, P, N, own, step=14.0, reach=REACH):
+    """Points and normals of the finished skin on cuts across a line. Returns points (k, m, 3), normals, offsets, tangents"""
+    p, t, at, long = stations(X, step)
     d, i = tree.query(p, k=12)
     m = N[i].mean(1)
     m -= (m * t).sum(1)[:, None] * t
@@ -42,7 +49,7 @@ def across(X, tree, P, N, own, step=14.0, reach=REACH):
         c = (P[i] * w[..., None]).sum(1)
         h = ((c - Q[:, k]) * v).sum(1) / np.maximum((m * v).sum(1), 0.3)
         out[:, k], nor[:, k] = Q[:, k] + m * np.clip(h, -40, 40)[:, None], v
-    return out, nor, off, t, m, at, s[-1]
+    return out, nor, off, t, m, at, long
 
 
 def tip(n, t, deg):
@@ -69,9 +76,31 @@ def visible(e, Q):
     return p, ok & (f >= 0) & (np.linalg.norm(Q - e.eye, axis=-1) < z + 45), f
 
 
-def measure(eyes, runs, X, N, owner_at, paint, names, piece=110.0, reaches=None):
+def view_support(names, stations, rays, K, D, Z, turn):
+    """Read each photo on the stations it sees, then pair independent looks at the same metal."""
+    views, seen, common = {}, {}, {}
+    for name in np.unique(names):
+        pick = (names == name) & (np.abs(K) >= .01)
+        ids = np.unique(stations[pick])
+        if len(ids) < 4:
+            continue
+        shift, noise = settle(K[pick], D[pick], Z[pick])
+        view = str(name)
+        views[view] = dict(model_deg=round(float(np.median(turn[ids])), 1),
+                           lacks_deg=round(shift, 1), unsure_deg=round(noise, 1))
+        for i, ray in zip(stations[pick], rays[pick]):
+            # The two sides of one photo cannot supply a pair or duplicate a station.
+            for other, direction in seen.setdefault(i, []):
+                if other != view and direction @ ray <= VIEW_COS:
+                    common.setdefault((other, view), set()).add(i)
+            seen[i].append((view, ray))
+    return views, [list(pair) for pair, ids in common.items() if len(ids) >= 4]
+
+
+def measure(eyes, runs, X, N, owner_at, paint, names, piece=110.0, reaches=None, *, by_view=False):
     """eyes need .lit, the light found for the paint of that photo. names are the lines to judge.
-    reaches: line -> how far to each side one may look, mm, where another line runs beside it. Returns one row per line"""
+    reaches: line -> how far to each side one may look, mm, where another line runs beside it.
+    by_view keeps the supporting measurements for each photo on each piece."""
     from sheen import light, mirrored
 
     tree, rows = cKDTree(X), []
@@ -86,7 +115,7 @@ def measure(eyes, runs, X, N, owner_at, paint, names, piece=110.0, reaches=None)
             turn = -np.degrees(np.arcsin(np.clip((np.cross(M[:, len(off) // 2 - out_], M[:, len(off) // 2 + out_]) * t).sum(1), -1, 1)))  # + is a ridge
             _, i = tree.query(Q.reshape(-1, 3))
             coat = np.isin(owner_at[i], list(paint)).reshape(Q.shape[:2])
-            got = []
+            got, rays = [], []
             for e in eyes:
                 if e.lit is None:
                     continue
@@ -111,6 +140,8 @@ def measure(eyes, runs, X, N, owner_at, paint, names, piece=110.0, reaches=None)
                     half = np.where(off < 0, -0.5, 0.5)[None, :]
                     more = lit(tip(v, tt[:, None], half * 4.0)) - lit(tip(v, tt[:, None], half * -4.0))
                     got.append((e.name, s, np.flatnonzero(good), G, S, more / -8.0, 1 / px[good]))
+                    if by_view:
+                        rays.append(dd[:, len(off) // 2] * f)  # compare both sides in the line's frame
             if not got:
                 rows.append(dict(line=n, photos=0, mm=round(long)))
                 continue
@@ -127,14 +158,24 @@ def measure(eyes, runs, X, N, owner_at, paint, names, piece=110.0, reaches=None)
                 k, _ = jump(more, off, 4.0, reach)
                 K.append(k), D.append(a - b), I.append(i), Z.append(np.maximum(r, 1.5)), V_.append([name] * len(i))
             K, D, I, Z, V_ = map(np.concatenate, (K, D, I, Z, V_))
+            if by_view:
+                rays = np.concatenate(rays)
+            sampled = at[I]
             pieces = []
             for lo in np.arange(0, long, piece):
-                j = (at[I] >= lo - 0.25 * piece) & (at[I] < lo + 1.25 * piece)
-                here = (at >= lo) & (at < lo + piece)
+                j = (sampled >= lo - 0.25 * piece) & (sampled < lo + 1.25 * piece)
+                hi = min(lo + piece, long)
+                here = (sampled >= lo) & (sampled < hi)
                 if j.sum() < 4 or not here.any():
                     continue
                 extra, u = settle(K[j], D[j], Z[j])
-                pieces.append(dict(at_mm=round(float(lo + piece / 2)), model_deg=round(float(np.median(turn[here])), 1), lacks_deg=round(extra, 1), unsure_deg=round(u, 1), photos=len(set(V_[j]))))
+                model = np.median(turn[np.unique(I[here])])
+                pieces.append(dict(at_mm=round(float((lo + hi) / 2)), model_deg=round(float(model), 1),
+                                   lacks_deg=round(extra, 1), unsure_deg=round(u, 1), photos=len(set(V_[here]))))
+                if by_view:
+                    # Padding steadies the fit but cannot lend a neighbouring piece its votes.
+                    views, pairs = view_support(V_[here], I[here], rays[here], K[here], D[here], Z[here], turn)
+                    pieces[-1].update(views=views, view_pairs=pairs)
             extra, u = settle(K, D, Z)
             rows.append(dict(line=n, mm=round(long), photos=len({g[0] for g in got}), model_deg=round(float(np.median(turn)), 1), lacks_deg=round(extra, 1), unsure_deg=round(u, 1), half_width_mm=w, pieces=pieces, starts=np.round(L[0]).astype(int).tolist(), ends=np.round(L[-1]).astype(int).tolist()))
     return rows

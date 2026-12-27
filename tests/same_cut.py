@@ -28,4 +28,8 @@ assert not ok(moved(body(P, F), body(Q, G[1:]))), "a face is gone"
 turned = [*G[1:], (*G[0][:3], G[5][0])]
 assert not ok(moved(body(P, F), body(Q, turned))), "a face joins other points"
 assert not ok(moved(body(P, F), body(np.vstack([Q, Q[:1]]), G))), "a point too many"
+assert not ok(moved(body(P,F),body(Q,[G[0][::-1],*G[1:]]))), "reversed winding"
+first,second=body(P,F),body(Q,G)
+first.e,second.e=np.array([[0,1],[1,2]]),np.array([[new[2],new[1]]])
+assert moved(first,second)["edges"]==1, "lost edge"
 print("Same cut passed")

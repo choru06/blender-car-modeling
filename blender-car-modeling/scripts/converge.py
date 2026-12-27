@@ -9,6 +9,9 @@ a door that no longer opens. Where photos that had no say do not fit better afte
 the lines stay and only the outlines go on to the sheets. A plan that does not build is tried again half the way. Leaves best/ (plan, cameras, folder of the body), report.json with every number of every round, and
 pictures of first and best beside the photos"""
 
+from collections import defaultdict
+from glob import escape
+import math
 import os
 import shutil
 import time
@@ -16,10 +19,12 @@ from pathlib import Path
 
 import edit
 import numpy as np
-from quality import check, flag, read, result, write
+from quality import check, file_id, flag, read, result, write
 
 MOVES = [["pull", "strength"], ["pull"], ["strength"]]
 FACES = ("SHEET_HOLLOW", "SHEET_WAVY", "SHEET_BLOTCHED", "SHEET_NICKED", "NET_FOLDED", "LIP_NIBBLED")
+LOCAL = FACES + ("SHEET_CROSS", "TURN_REVERSED", "GAP_NOT_CUT", "LINE_LOST", "CREASE_ELSEWHERE",
+                 "CANNOT_OPEN", "HINGE_UNTESTED", "OPENS_TIGHT")
 GAIN = 0.97  # a round has to take away 3 percent of what is wrong
 SCALE = dict(joints_mm=1.5, joints_far_mm=6.0, outline_mm=3.0, outline_far_mm=9.0, crease_deg=6.0, edges_mm=3.0, edges_far_mm=12.0, creases_mm=6.0, lines_avg_mm=3.0)  # what each of them may be on a good first body: there each counts one
 
@@ -30,29 +35,140 @@ def loss(m):
     return float(np.mean(list(parts.values()))) + 0.04 * m["bad_faces"] if parts else 9.9
 
 
+class _Readings(dict):
+    """Keep the inputs to the score in memory. Only the summary goes in rounds.json."""
+
+    def __init__(self):
+        super().__init__()
+        self.samples = {}
+        self.checks = set()
+        self.photos = {}
+        self.problems = []
+
+
+def _place(issue):
+    point = issue.get("at_mm", issue.get("xyz_mm"))
+    if point is None:
+        return None
+    point = np.asarray(point, float)
+    return point if point.shape == (3,) and np.isfinite(point).all() else None
+
+
+def _new_problems(new, old, near=60.0):
+    """Match each defect once, on the same part and within the local repair radius."""
+    previous = defaultdict(list)
+    for row in old:
+        previous[row["code"], row.get("where")].append(row)
+    for row in sorted(new, key=lambda r: r["severity"] != "FAIL"):
+        group = previous[row["code"], row.get("where")]
+        x = _place(row)
+        choices = []
+        for i, was in enumerate(group):
+            if row["severity"] == "FAIL" and was["severity"] != "FAIL":
+                continue
+            y = _place(was)
+            if x is None and y is None:
+                choices.append((0, i))
+            elif x is not None and y is not None:
+                distance = np.linalg.norm(x - y)
+                if distance < near:
+                    choices.append((distance, i))
+        if choices:
+            group.pop(min(choices)[1])
+        else:
+            yield row
+
+
 def judge(new, old):
     """Is this body better? -> yes or no, and why"""
+    keys = [k for k in SCALE if old.get(k) is not None]
+    if not keys:
+        return False, "no measurements to compare with the proposed body"
+    for m in (new, old):
+        if m.get("opens") is not None and type(m["opens"]) is not bool:
+            return False, "invalid opening check"
+        for k in ("fails", "bad_faces", "joints_seen", *SCALE):
+            v = m.get(k)
+            if v is None and k not in ("fails", "bad_faces"):
+                continue
+            if isinstance(v, bool) or not isinstance(v, (int, float, np.integer, np.floating)) or not math.isfinite(v) or v < 0:
+                return False, f"invalid measurement: {k}"
+    lost = [k for k in keys if new.get(k) is None]
+    if new.get("joints_seen", 0) < old.get("joints_seen", 0):
+        lost.append("joints_seen")
+    if lost or (old.get("opens") is not None and new.get("opens") is None):
+        return False, "measurement missing in the proposed body: " + ", ".join(lost or ["opens"])
     if new["fails"] > old["fails"]:
         return False, f"{new['fails'] - old['fails']} more rules are broken"
     if new.get("opens") is False and old.get("opens") is not False:
         return False, "a door, the hood or the tailgate no longer opens"
     if new["bad_faces"] > old["bad_faces"] + 1:
         return False, f"{new['bad_faces']} bad faces instead of {old['bad_faces']}"
-    a, b = loss(new), loss(old)
-    if a > GAIN * b:
+    # Newly visible lines do not get a vote on how much the original ones improved.
+    if isinstance(old, _Readings):
+        if not isinstance(new, _Readings):
+            return False, "missing individual measurements"
+        missing = (old.checks - new.checks) | (old.samples.keys() - new.samples.keys())
+        if missing:
+            return False, "measurement missing in the proposed body: " + str(min(missing, key=str))
+        for key, photos in old.photos.items():
+            if new.photos.get(key, 0) < photos:
+                return False, f"fewer supporting photos for {key}"
+        problem = next(_new_problems(new.problems, old.problems), None)
+        if problem:
+            return False, f"new {problem['code']} at {problem.get('where', 'unknown')}"
+        matched = {}
+        for k, (before, weight) in old.samples.items():
+            after = new.samples[k][0]
+            if after - before > SCALE[k[0]]:
+                return False, f"{k[0]} on {k[1]} worsened from {before:.2f} to {after:.2f}"
+            matched[k] = after, weight
+        comparable = _scores(matched)
+    else:
+        comparable = {k: new[k] for k in keys}
+        for k in keys:
+            if new[k] - old[k] > SCALE[k]:
+                return False, f"{k} worsened from {old[k]:.2f} to {new[k]:.2f}"
+    a, b = max(loss(new), loss(dict(comparable, bad_faces=new["bad_faces"]))), loss(old)
+    if a >= b or a > GAIN * b:
         return False, f"all in all {b:.2f} became {a:.2f}, that is no gain"
     return True, f"all in all {b:.2f} became {a:.2f}"
 
 
 def sore(new, old, near=60.0):
     """Where the new body broke that the old one was whole. Broken rules first; only without any the faces that are merely suspect"""
-    rows = lambda body, bad: [(i["code"], np.asarray(i["at_mm"] if "at_mm" in i else i["xyz_mm"], float)) for i in read(body / "report.json")["issues"] if bad(i) and ("at_mm" in i or "xyz_mm" in i)]
-    for bad in (lambda i: i["severity"] == "FAIL", lambda i: i["code"] in FACES):
-        was = rows(old, bad)
-        now = [X for c, X in rows(new, bad) if X.shape == (3,) and not any(c == d and Y.shape == (3,) and np.linalg.norm(X - Y) < near for d, Y in was)]
-        if now:
-            return now
-    return []
+    rows = [[i for i in read(body / "report.json")["issues"] if i["severity"] == "FAIL" or i["code"] in FACES] for body in (new, old)]
+    failed, faces = [], []
+    for issue in _new_problems(*rows, near):
+        point = _place(issue)
+        if point is not None:
+            (failed if issue["severity"] == "FAIL" else faces).append(point)
+    return failed or faces
+
+
+def _copy_turns(plan, source, names, *, restore=False):
+    """Transfer each effective turn as a unit, without editing a shared wildcard."""
+    if not names:
+        return
+    from live import folded
+
+    current = folded(plan.get("folds") or {}, names)
+    chosen = folded(source.get("folds") or {}, names)
+    fields = ("turn_deg", "turn_kind")
+    for n in sorted(names):
+        dst, src = current.get(n, {}), chosen.get(n, {})
+        if not restore and ("turn_deg" not in src or dst.get("step_mm")):
+            continue
+        if all(dst.get(k) == src.get(k) for k in fields):
+            continue
+        rule = {k: v for k, v in dst.items() if k not in fields}
+        rule.update({k: src[k] for k in fields if k in src})
+        if not plan.get("folds"):
+            plan["folds"] = {}
+        # Fold keys are patterns. A literal name like Edge* must not replace the wildcard.
+        key = escape(n)
+        plan["folds"].pop(key, None)  # the last matching pattern wins
+        plan["folds"][key] = rule
 
 
 def soothe(new, old, spots, dst, inner=110.0, outer=400.0):
@@ -61,6 +177,7 @@ def soothe(new, old, spots, dst, inner=110.0, outer=400.0):
     from adjust import rebased
 
     plans = [read(p) for p in (new, old)]
+    check(all(isinstance(p.get("lines"), str) for p in plans), "local repair needs both drawings")
     drawn = [read((p.parent / q["lines"]).resolve(strict=True)) for p, q in zip((new, old), plans)]
     spots = np.asarray(spots, float)
 
@@ -84,15 +201,12 @@ def soothe(new, old, spots, dst, inner=110.0, outer=400.0):
                 near.add(n)
         lines[n] = X.round(3).tolist()
     plan = rebased(plans[0], new.parent, dst)
-    for k, X in plan["nodes"].items():
-        Y = plans[1]["nodes"].get(k)
+    for k, X in plan.get("nodes", {}).items():
+        Y = plans[1].get("nodes", {}).get(k)
         if not isinstance(X, str) and Y is not None and not isinstance(Y, str):
             Y = np.asarray(Y, float)
             plan["nodes"][k] = (Y + share(Y[None])[0] * (np.asarray(X, float) - Y)).round(3).tolist()
-    for n, f in (plan.get("folds") or {}).items():
-        g = (plans[1].get("folds") or {}).get(n)
-        if n in near and isinstance(f, dict) and isinstance(g, dict) and "turn_deg" in g:
-            plan["folds"][n] = {**f, "turn_deg": g["turn_deg"]}
+    _copy_turns(plan, plans[1], near, restore=True)
     fresh = []
     for n, how in (plan.get("ridges") or {}).items():  # a crown that was moved is as much a line as any other: the roof stayed broken because only its borders came back
         was = (plans[1].get("ridges") or {}).get(n)
@@ -111,6 +225,8 @@ def soothe(new, old, spots, dst, inner=110.0, outer=400.0):
         far = lambda f: share(np.array([f["at"]], float))[0, 0] >= 0.5
         rows = [read((p.parent / r).resolve(strict=True)) if isinstance(r, str) else [] for p, r in zip((new, old), rims)]
         write(dst / "rim.json", [f for f in rows[0] if far(f)] + [f for f in rows[1] if not far(f)])
+        if not isinstance(plan.get("surface"), dict):
+            plan["surface"] = {}
         plan["surface"]["rim"] = "rim.json"
     write(dst / "lines.json", lines)
     plan["lines"] = "lines.json"
@@ -131,10 +247,14 @@ def won(new, old, spots=(), least=0.7, near=60.0):
     rows = [{r["line"]: r for r in read(b["witness"] / "report.json")["lines"]} for b in (new, old)]
     plan = read(new["plan"])
     drawn = read((new["plan"].parent / plan["lines"]).resolve(strict=True)) if isinstance(plan.get("lines"), str) else {}
-    out, asked = {}, set()
+    # A missing or reclassified joint still holds its old corner in a sifted plan.
+    out, asked = {}, {n for n, row in rows[1].items() if said_of(row) is not None}
     for n in rows[0].keys() & rows[1].keys() & drawn.keys():
         a, b = said_of(rows[0][n]), said_of(rows[1][n])
-        if a is None or b is None:
+        if a is None or b is None or bool(rows[0][n].get("planned_mm")) != bool(rows[1][n].get("planned_mm")):
+            continue
+        stations = [{i for i, v in enumerate(table[n].get("crease_mm") or []) if v is not None} for table in rows]
+        if stations[0] != stations[1]:
             continue
         asked.add(n)
         X = np.abs(np.asarray(drawn[n], float) * [0, 1, 0]) + np.asarray(drawn[n], float) * [1, 0, 1]
@@ -189,6 +309,7 @@ def sifted(new, old, lines, asked, turns, dst, reach=120.0, ridges=None, one_way
     from adjust import rebased
 
     plans = [read(p) for p in (new, old)]
+    check(all(isinstance(p.get("lines"), str) for p in plans), "sifting needs both drawings")
     drawn = [{n: np.asarray(X, float) for n, X in read((p.parent / q["lines"]).resolve(strict=True)).items()} for p, q in zip((new, old), plans)]
     meet = {}
 
@@ -200,10 +321,10 @@ def sifted(new, old, lines, asked, turns, dst, reach=120.0, ridges=None, one_way
             for k in ends.split(">"):
                 meet.setdefault(k.strip(), set()).add(n.strip())
 
-    walk(list(plans[1]["panels"].values()))
+    walk(list(plans[1].get("panels", {}).values()))
     spots = {}  # corner: where it lies now, and whether that is new
-    for k, was in plans[1]["nodes"].items():
-        now = plans[0]["nodes"].get(k)
+    for k, was in plans[1].get("nodes", {}).items():
+        now = plans[0].get("nodes", {}).get(k)
         if isinstance(was, str) or now is None or isinstance(now, str):
             continue
         here = [n for n in meet.get(k, ()) if n in asked]
@@ -227,11 +348,8 @@ def sifted(new, old, lines, asked, turns, dst, reach=120.0, ridges=None, one_way
                 w = np.minimum(w, x) if base else np.maximum(w, 1 - x)
         out[n] = (Y + w[:, None] * (X - Y)).round(3).tolist()
     plan = rebased(plans[1], old.parent, dst)
-    plan["nodes"] = {k: (spots[k][0] if spots[k][2] else spots[k][1]).round(3).tolist() if k in spots else v for k, v in plan["nodes"].items()}
-    for n in turns:
-        f, g = plan.get("folds", {}).get(n), plans[0].get("folds", {}).get(n)
-        if isinstance(f, dict) and isinstance(g, dict) and "turn_deg" in g:
-            f["turn_deg"] = g["turn_deg"]
+    plan["nodes"] = {k: (spots[k][0] if spots[k][2] else spots[k][1]).round(3).tolist() if k in spots else v for k, v in plan.get("nodes", {}).items()}
+    _copy_turns(plan, plans[0], turns)
     if ridges:
         plan["ridges"] = {**(plan.get("ridges") or {}), **ridges}
     if one_way and isinstance(plan.get("surface"), dict):
@@ -242,14 +360,16 @@ def sifted(new, old, lines, asked, turns, dst, reach=120.0, ridges=None, one_way
     return dst / "live.json"
 
 
-def measured(body, seen, strong=None, room=None):
-    """The numbers of one finished body, from the reports of live, witness, strength and structure"""
-    live, said = read(body / "report.json"), read(seen / "report.json")
-    joints = [r["off_mm"] for r in said["lines"] if r["photos"] and r["planned_mm"] and r["says"] == "joint" and r["off_mm"] is not None]
-    edges = [r["edge_mm"] for r in said["lines"] if not r["planned_mm"] and r.get("edge_mm") is not None]  # ledges and bevels, pressed on a tight radius
-    rim = [r["off_mm"] for r in said.get("outline", []) if r.get("off_mm") is not None]
-    creases = [float(np.mean(np.abs(x))) for x in ([v for v in r.get("crease_mm") or [] if v is not None] for r in said["lines"]) if x]  # shoulder and haunch, where three photos name one place
-    codes = [i["code"] for i in live["issues"]]
+def _scores(samples):
+    """v2.30 loss inputs. Each soft crease counts once regardless of its length."""
+    by, along = defaultdict(list), defaultdict(list)
+    for (metric, name, _), (value, weight) in samples.items():
+        if metric == "creases_mm":
+            along[name].append(value)
+        else:
+            by[metric].append((value, weight) if metric == "crease_deg" else value)
+    joints, edges, rim = by["joints_mm"], by["edges_mm"], by["outline_mm"]
+    creases = [float(np.mean(values)) for values in along.values()]
     out = dict(
         joints_mm=float(np.median(joints)) if joints else None,
         joints_far_mm=float(np.percentile(joints, 90)) if joints else None,
@@ -259,28 +379,97 @@ def measured(body, seen, strong=None, room=None):
         creases_mm=float(np.mean(np.minimum(creases, 15))) if creases else None,
         outline_mm=float(np.median(np.abs(rim))) if rim else None,
         outline_far_mm=float(np.percentile(np.abs(rim), 90)) if rim else None,
-        bad_faces=sum(c in FACES for c in codes),
-        fails=sum(i["severity"] == "FAIL" for i in live["issues"]),
         lines_avg_mm=float(np.mean(np.minimum([*joints, *edges, *creases], 12))) if joints or edges or creases else None,  # a median does not hear of one door gap that came 6 mm nearer
     )
-    if strong:
-        rows = [(abs(p["lacks_deg"]), 1 / max(p["unsure_deg"], 1.0)) for r in read(strong / "turns.json") if not r["crowded"] for p in r["pieces"] if p["photos"] > 1]
-        if rows:
-            d, w = np.array(rows).T
-            i = d.argsort()
-            out["crease_deg"] = float(d[i][np.searchsorted(np.cumsum(w[i]), 0.5 * w.sum())])
-    if room:
-        out["opens"] = not any(i["code"] == "CANNOT_OPEN" for i in read(room / "report.json")["issues"])
+    if by["crease_deg"]:
+        d, w = np.array(by["crease_deg"]).T
+        i = d.argsort()
+        out["crease_deg"] = float(d[i][np.searchsorted(np.cumsum(w[i]), 0.5 * w.sum())])
     return {k: round(v, 2) if isinstance(v, float) else v for k, v in out.items()}
+
+
+def measured(body, seen, strong=None, room=None):
+    """Keep the line, station, photo and opening identities behind each summary."""
+    live, said = read(body / "report.json"), read(seen / "report.json")
+    check(isinstance(said.get("lines"), list), "witness line observations missing")
+    asked = said.get("asked", {})
+    if asked.get("body"):
+        check(Path(asked["body"]).resolve() == body.resolve(), "witness measured a different body")
+    reports = [live, said]
+    out = _Readings()
+    count = defaultdict(int)
+
+    def sample(metric, name, value, station=None, weight=1.0, photos=None):
+        if value is None:
+            return
+        if station is None:
+            station = count[metric, name]
+            count[metric, name] += 1
+        check(math.isfinite(value) and math.isfinite(weight) and weight > 0, f"invalid {metric} on {name}")
+        out.samples[metric, name, station] = abs(value), weight
+        if photos is not None:
+            out.photos[metric, name, station] = photos
+
+    for j, r in enumerate(said["lines"]):
+        n = r.get("line", j)
+        before = len(out.samples)
+        if r.get("planned_mm"):
+            if r["photos"] and r["says"] == "joint":
+                sample("joints_mm", n, r["off_mm"], photos=r["photos"])
+        else:
+            sample("edges_mm", n, r.get("edge_mm"))
+        for i, value in enumerate(r.get("crease_mm") or []):
+            sample("creases_mm", n, value, i)
+        if len(out.samples) > before:
+            out.checks.update(("line", n, q["photo"], q.get("side")) for q in r.get("rows", []) if "photo" in q)
+    for i, r in enumerate(said.get("outline", [])):
+        sample("outline_mm", r.get("photo", i), r.get("off_mm"))
+    out.checks.update(("photo", v) for v in asked.get("images", {}))
+    if strong:
+        out.checks.add(("report", "strength"))
+        if (strong / "report.json").is_file():
+            reports.append(read(strong / "report.json"))
+        for r in read(strong / "turns.json"):
+            if r["crowded"]:
+                continue
+            for i, p in enumerate(r["pieces"]):
+                if p["photos"] > 1:
+                    at = p.get("at_mm", i)
+                    sample("crease_deg", r["line"], p["lacks_deg"], at, 1 / max(p["unsure_deg"], 1.0), p["photos"])
+                    out.checks.update(("turn", r["line"], at, v) for v in p.get("views", {}))
+    if room:
+        out.checks.add(("report", "structure"))
+        structure = read(room / "report.json")
+        reports.append(structure)
+        out.checks.update(("opening", n) for n in structure.get("opens", {}))
+        codes = {i["code"] for i in structure["issues"]}
+        out["opens"] = "CANNOT_OPEN" not in codes
+        if out["opens"] and ("HINGE_UNTESTED" in codes or structure.get("opens") == {}):
+            out["opens"] = None
+    out.update(_scores(out.samples))
+    out["bad_faces"] = sum(i["code"] in FACES for i in live["issues"])
+    out["fails"] = 0
+    for report in reports:
+        check(report.get("status") != "ERROR", "cannot score a broken report")
+        issues = report.get("issues", [])
+        failures = sum(i["severity"] == "FAIL" for i in issues)
+        check(report.get("status") != "FAIL" or failures, "failed report has no blocking issue")
+        out["fails"] += failures
+        out.problems.extend(i for i in issues if i["severity"] == "FAIL" or i["code"] in LOCAL)
+    return out
 
 
 def run(src, dst, tool):
     """tool(action, spec, folder): one command of this skill, its report comes back. Raises where it breaks"""
-    spec, base, t0 = read(src), src.parent, time.time()
+    spec, base, t0 = read(src), src.parent, time.monotonic()
     ok = {"plan", "cameras", "images", "rounds", "minutes", "body", "from", "moves", "pull", "strength", "witness", "pictures", "views", "paint", "ridges"}
     check(not set(spec) - ok and ({"plan", "cameras", "images"} <= set(spec) or {"from", "images"} <= set(spec)), "converge.json holds plan, cameras, images, and if needed rounds, minutes, body, from, moves, pull, strength, witness, pictures, views, paint, ridges")
     moves = spec.get("moves", MOVES)
     check(moves and all(isinstance(m, list) and m and set(m) <= {"pull", "strength"} for m in moves), 'converge: moves is a list of steps, each a list of "pull" and "strength"')
+    for key, reserved in (("witness", {"body", "images", "cameras", "model"}),
+                          ("strength", {"body", "images", "cameras", "plan"}), ("pull", {"plan", "witness"})):
+        options = spec.get(key, {})
+        check(isinstance(options, dict) and reserved.isdisjoint(options), f"converge supplies the input files for {key}")
     there = lambda x: (base / x).resolve(strict=True)
     images, holder = spec["images"], base
     if isinstance(images, str):
@@ -288,8 +477,16 @@ def run(src, dst, tool):
         images = read(there(images))
         images = images.get("images", images)
     images = {v: str((holder / f).resolve(strict=True)) for v, f in images.items()}
-    limit, rounds = 60 * float(spec.get("minutes", 240)), int(spec.get("rounds", 4))
+    minutes, rounds = spec.get("minutes", 240), spec.get("rounds", 4)
+    check(type(rounds) is int and rounds >= 0, "rounds must be a nonnegative integer")
+    check(type(minutes) in (int, float) and 0 <= minutes < float("inf"), "Use a nonnegative minute budget")
+    limit = 60 * minutes
+    # Compare measurements made on the same photos and settings. Store no photo copies.
+    evidence = dict(images={v: file_id(f) for v, f in images.items()}, pictures=spec.get("pictures", True),
+                    strength=spec.get("strength", {}), witness=spec.get("witness", {}),
+                    measure_strength=any("strength" in move for move in moves), paint=spec.get("paint"))
     table, issues, still, ridges = [], [], [], {}  # still: rounds in which the lines stayed and only the outlines went on to the sheets
+    never = None
 
     def look(body, cams, folder):
         """Everything that is known about a body"""
@@ -298,7 +495,7 @@ def run(src, dst, tool):
             tool("shots", {**ask, "whole": True, "samples": 4, **({"paint": spec["paint"]} if spec.get("paint") else {})}, folder / "pictures")
             ask["model"] = {v: str(folder / "pictures" / f"model-{v}.png") for v in read(folder / "pictures" / "shots.json")["cameras"]}
         tool("witness", {**ask, **spec.get("witness", {})}, out["witness"])
-        if any("strength" in m for m in moves):
+        if evidence["measure_strength"]:
             try:
                 tool("strength", {"body": str(body), "cameras": str(cams), "images": images, **spec.get("strength", {})}, folder / "strength")
                 out["strength"] = folder / "strength"
@@ -312,47 +509,87 @@ def run(src, dst, tool):
 
     def note(name, did, now, kept, why):
         did = [("outline" if x == "pull" and name in still else x) for x in did] + [f"ridge {x}" for x in ridges.get(name, ())] if isinstance(did, list) else did
-        table.append(dict(round=name, did=did, kept=kept, why=why, **(now or {}), loss=round(loss(now), 3) if now else None, minutes=round((time.time() - t0) / 60, 1)))
-        write(dst / "rounds.json", table) if not (dst / "rounds.json").exists() else (dst / "rounds.json").unlink() or write(dst / "rounds.json", table)
+        table.append(dict(round=name, did=did, kept=kept, why=why, **(now or {}), loss=round(loss(now), 3) if now else None, minutes=round((time.monotonic() - t0) / 60, 1)))
+        checkpoint("rounds.json", table)
 
-    def keep(b):
+    def checkpoint(name, record):
+        path = dst / (name + ".new")
+        write(path, record)
+        path.replace(dst / name)
+
+    def observations(b):
+        """Bind the measurements to the body and reports, including the rendered witnesses."""
+        inputs = {"body": ("report.json", "finished.npz", "lines.json", "gaps.json", "look.json", "laid.json", "used.json"),
+                  "witness": ("report.json",), "strength": ("report.json", "turns.json"), "structure": ("report.json",)}
+        files = [b[key] / name for key, names in inputs.items() if key in b for name in names]
+        if evidence["pictures"]:
+            pictures = b["witness"].parent / "pictures"
+            files.extend([pictures / "shots.json", *pictures.glob("model-*.png")])
+        return dict(evidence, cameras=file_id(b["cams"]), camera_path=str(b["cams"]), image_paths=images,
+                    artifacts={str(f): file_id(f) for f in files if f.is_file()})
+
+    def reusable(b, earlier):
+        if "witness" not in b or (evidence["measure_strength"] and "strength" not in b):
+            return None
+        try:
+            record = read(earlier / "observations.json")
+        except (ValueError, OSError):  # interrupted, corrupt or pre-checkpoint run
+            return None
+        return record if record == observations(b) else None
+
+    def keep(b, record=None):
         """Where to go on if this run is cut off"""
-        (dst / "best.json").unlink(missing_ok=True)
-        write(dst / "best.json", {k: str(b[k]) for k in ("body", "plan", "cams", "witness", "strength", "structure") if k in b})
+        checkpoint("observations.json", record or observations(b))
+        checkpoint("best.json", {k: str(b[k]) for k in ("body", "plan", "cams", "witness", "strength", "structure") if k in b})
 
     first = dst / "round0"
     first.mkdir()
+    record = None
     if spec.get("from"):
-        best = {k: Path(v) for k, v in read(there(spec["from"]) / "best.json").items()}
-        check(all(v.exists() for v in best.values()), "converge: something of the earlier run is gone. Give plan, cameras and body instead")
+        earlier = there(spec["from"])
+        best = {k: Path(v) for k, v in read(earlier / "best.json").items() if k in ("body", "plan", "cams", "witness", "strength", "structure")}
         if spec.get("plan"):  # the lines as they were put right by hand since then
             best["plan"] = there(spec["plan"])
-        best["is"] = measured(best["body"], best["witness"], best.get("strength"), best.get("structure"))
-        plan, cams, body = best["plan"], best["cams"], best["body"]
+        if spec.get("cameras"):
+            best["cams"] = there(spec["cameras"])
+        check(all(k in best and best[k].exists() for k in ("plan", "body", "cams")) and (best["body"] / "report.json").is_file(),
+              "converge: retained plan, body or cameras missing. Give plan, cameras and body instead")
+        record = reusable(best, earlier)
+        if record:
+            best["is"] = measured(best["body"], best["witness"], best.get("strength"), best.get("structure"))
+        else:
+            best = dict(look(best["body"], best["cams"], first), plan=best["plan"])
     else:
         plan, cams = there(spec["plan"]), there(spec["cameras"])
-    if spec.get("from"):
-        pass
-    elif spec.get("body"):
-        body = there(spec["body"])
-        check((body / "finished.npz").exists() and (body / "report.json").exists(), "converge: body is the folder of a finished live body")
-    else:
-        body = first / "body"
-        tool("live", plan, body)
-    if not spec.get("from"):
+        if spec.get("body"):
+            body = there(spec["body"])
+            check((body / "finished.npz").exists() and (body / "report.json").exists(), "converge: body is the folder of a finished live body")
+        else:
+            body = first / "body"
+            tool("live", plan, body)
         best = dict(look(body, cams, first), plan=plan)
     start = best
-    keep(best)
+    keep(best, record)
     note("0", "as it came", best["is"], True, "the start")
 
     def propose(steps, folder, share):
         """The next plan from what the photos say about the best body"""
+        nonlocal never
         now, eyes = best["plan"], best["cams"]
         if "pull" in steps:
-            ask, where = {"plan": str(now), "witness": str(best["witness"]), "share": share, **spec.get("pull", {})}, folder / "pull"
-            if tool("pull", ask, where)["status"] == "FAIL":  # the lines are as good as these photos can make them. What the outlines say about the sheets between them is still worth having
+            ask, where = {"plan": str(now), "witness": str(best["witness"]), **spec.get("pull", {})}, folder / "pull"
+            ask["share"] = share * float(ask.get("share", 1))
+            pulled = tool("pull", ask, where)
+            unread = pulled.get("brief", {}).get("never_read")
+            if unread is not None:
+                rows = {x["line"]: x for x in unread}
+                never = rows if never is None else {n: x for n, x in rows.items() if n in never}
+            if any(i["code"] == "NO_HELD_VIEW" for i in pulled.get("issues", [])):
+                flag(issues, "NO_HELD_VIEW", folder.name, "No independent pull comparison. Check a separate angle.", "REVIEW")
+            if pulled["status"] == "FAIL":  # leave the lines alone and try only the outlines
                 where = folder / "outline"
-                tool("pull", {**ask, "stay": ["*"], "cameras_stay": True, "unseen": 0}, where)
+                fallback = tool("pull", {**ask, "stay": ["*"], "cameras_stay": True, "unseen": 0}, where)
+                check(fallback["status"] != "FAIL", "outline-only pull also failed")
                 still.append(folder.name[5:])
             now, eyes = where / "live.json", where / "cameras.json"
         if "strength" in steps:
@@ -401,11 +638,13 @@ def run(src, dst, tool):
 
     turn, tried, let_go = 0, 0, []
     while turn < rounds and tried < len(moves):
-        if time.time() - t0 > limit:
+        if time.monotonic() - t0 >= limit:
             break
         turn += 1
         steps, done = moves[tried], None
         for share in (1.0, 0.5):
+            if share != 1.0 and time.monotonic() - t0 >= limit:
+                break
             folder = dst / f"round{turn}{'' if share == 1 else '-half'}"
             folder.mkdir()
             try:
@@ -413,7 +652,7 @@ def run(src, dst, tool):
                 tool("live", plan, folder / "body")
                 done = dict(look(folder / "body", cams, folder), plan=plan)
                 break
-            except (RuntimeError, ValueError) as error:
+            except (RuntimeError, ValueError, FileNotFoundError) as error:
                 note(folder.name[5:], steps, None, False, "did not build: " + str(error)[-260:])
                 if "pull" not in steps:
                     break
@@ -421,10 +660,10 @@ def run(src, dst, tool):
         if done:
             note(folder.name[5:], steps, done["is"], good, why)
             let_go += [] if good else [done["body"]]
-        if done and not good and time.time() - t0 < 1.2 * limit:  # not better as a whole, but some lines may have come nearer. They go into the plan that stood, the rest is let go
+        if done and not good and time.monotonic() - t0 < limit:  # not better as a whole, but some lines may have come nearer. They go into the plan that stood, the rest is let go
             gain, asked = won(done, best, sore(done["body"], best["body"]))
             turns, crown, flat, folder = calmer(done, best), crowns(done, best), bowls(done, best), dst / f"round{turn}-sifted"
-            if sum(gain.values()) >= 3.0 or len(turns) > 1 or crown or flat:
+            if (sum(gain.values()) >= 3.0 or len(turns) > 1 or crown or flat) and time.monotonic() - t0 < limit:
                 folder.mkdir()
                 try:
                     plan = settled(sifted(done["plan"], best["plan"], gain, asked, turns, folder, ridges=crown, one_way=flat), folder)
@@ -434,14 +673,17 @@ def run(src, dst, tool):
                     note(folder.name[5:], [*steps, "only " + ", ".join(sorted({*gain, *turns, *crown, *flat}))], part["is"], ok, why)
                     if ok or loss(part["is"]) < loss(done["is"]) and part["is"]["fails"] <= done["is"]["fails"]:
                         done, good = part, ok
-                except (RuntimeError, ValueError) as error:
+                except (RuntimeError, ValueError, FileNotFoundError) as error:
                     note(folder.name[5:], steps, None, False, "did not build: " + str(error)[-260:])
         spots = []
         for again in range(2):  # better lines, but the metal broke in a few places: keep the lines there as they were, and the rest of the round is not lost
-            more = sore(done["body"], best["body"]) if done and not good else []
-            if done and not good and done["is"].get("opens") is False and best["is"].get("opens") is not False:  # a door that hits something does so at a place, too
-                more += [np.asarray(i["at_mm"], float) for i in read(done["structure"] / "report.json")["issues"] if i["code"] == "CANNOT_OPEN" and "at_mm" in i]
-            if not more or loss({**done["is"], "bad_faces": best["is"]["bad_faces"]}) > GAIN * loss(best["is"]) or time.time() - t0 > 1.2 * limit:
+            if not done or good or time.monotonic() - t0 >= limit:
+                break
+            more = sore(done["body"], best["body"])
+            for issue in _new_problems(done["is"].problems, best["is"].problems):
+                if issue["code"] in ("CANNOT_OPEN", "OPENS_TIGHT") and (point := _place(issue)) is not None:
+                    more.append(point)
+            if not more or loss({**done["is"], "bad_faces": best["is"]["bad_faces"]}) > GAIN * loss(best["is"]):
                 break
             spots, folder = spots + more, dst / f"round{turn}-mended{again or ''}"
             folder.mkdir()
@@ -449,7 +691,7 @@ def run(src, dst, tool):
                 plan = soothe(done["plan"], best["plan"], spots, folder)
                 tool("live", plan, folder / "body")
                 done = dict(look(folder / "body", done["cams"], folder), plan=plan)
-            except (RuntimeError, ValueError) as error:
+            except (RuntimeError, ValueError, FileNotFoundError) as error:
                 note(folder.name[5:], steps, None, False, "did not build: " + str(error)[-260:])
                 break
             good, why = judge(done["is"], best["is"])
@@ -467,20 +709,31 @@ def run(src, dst, tool):
     write(out / "live.json", rebased(read(best["plan"]), best["plan"].parent, out))
     shutil.copy(best["cams"], out / "cameras.json")
     if best is start and turn:
-        flag(issues, "NOTHING_BETTER", "all rounds", "No round came out better than the start. What is left is not a matter of moving lines: a line is missing, a corner is wrong or a crease is not drawn. Open pairs.jpg and close.jpg and look.", "REVIEW")
+        flag(issues, "NOTHING_BETTER", "all rounds", "No improvement accepted. Inspect the reasons in rounds.json and review the feature locations.", "REVIEW")
+    if best["is"]["fails"] or best["is"].get("opens") is False:
+        flag(issues, "BEST_BLOCKED", "best", "The retained candidate still has blocking issues. Inspect the body, measurement and opening reports.", "FAIL")
+    elif best["is"].problems and not issues:
+        flag(issues, "BEST_UNRESOLVED", "best", "Review the remaining local issues in brief.left before continuing.", "REVIEW")
+    if best.get("why_no_strength"):
+        flag(issues, "STRENGTH_UNAVAILABLE", "best", best["why_no_strength"], "REVIEW")
+    if not any(best["is"].get(k) is not None for k in SCALE):
+        flag(issues, "NO_MEASUREMENTS", "best", "No comparable shape evidence. Check photo registration and visibility.", "REVIEW")
     if spec.get("pictures", True):
         of = lambda b: str(b["witness"].parent / "pictures")
         ask = {"images": images, "body": str(best["body"]), "cameras": str(best["cams"]), "pictures": of(best), "worst": str(best["witness"])}
         tool("shots", {**ask, **({"views": spec["views"]} if spec.get("views") else {}), **({"before": of(start)} if best is not start else {})}, dst / "pictures")
     said = read(best["witness"] / "report.json")
-    never = None
-    for f in sorted(dst.glob("round*/pull/report.json")):  # a line no round has read stays wherever it was drawn, and nothing in the numbers says so
-        rows = {x["line"]: x for x in read(f).get("brief", {}).get("never_read") or []}
-        never = rows if never is None else {n: x for n, x in rows.items() if n in never}
-    left = [dict(what=i["code"], where=i["where"], mm=i.get("mm")) for i in sorted(said["issues"], key=lambda i: i["code"] not in ("LINE_LOST", "CREASE_ELSEWHERE"))][:20]
+    pending = best["is"].problems + [i for i in said["issues"] if i["severity"] != "FAIL" and i["code"] not in LOCAL]
+    pending.sort(key=lambda i: (i["severity"] != "FAIL", i["code"] not in ("LINE_LOST", "CREASE_ELSEWHERE", "HINGE_UNTESTED")))
+    left = [dict(what=i["code"], where=i.get("where"), mm=i.get("mm")) for i in pending[:20]]
     report = dict(
         status=result(issues), issues=issues, rounds=table, best=dict(body=str(best["body"]), plan=str(out / "live.json"), cameras=str(out / "cameras.json"), witness=str(best["witness"])),
         brief=dict(first=start["is"], best=best["is"], rounds=[{k: r.get(k) for k in ("round", "did", "kept", "loss", "why")} for r in table], left=left, never_read=list((never or {}).values()), next="never_read first, and LINE_LOST and CREASE_ELSEWHERE in left: these lines stand where they were drawn, however many rounds run. Then open pictures/pairs.jpg and close.jpg. What the rounds could not mend is drawn wrong or not drawn: put it right in the lines and start converge again from best/live.json"),
     )  # fmt: skip
+    brief = report["brief"]
+    brief["finished"] = False
+    brief["look_at"] = ["pictures/pairs.jpg", "pictures/close.jpg"] if spec.get("pictures", True) else ["rounds.json"]
+    if not spec.get("pictures", True):
+        brief["next"] = "Review rounds.json and the retained witness report. Inspect the next correction in best/live.json."
     write(dst / "report.json", report)
     return report

@@ -19,6 +19,7 @@ import numpy as np
 from scipy.sparse import coo_matrix
 
 import shell_net as net
+from quality import squareness
 
 MATCH = 12.0  # what one square too many on one side of a gap is worth
 POLE, ON_LINE, AT_GAP = 8.0, 5.0, 6.0  # what a transition costs, in the same measure as the squares it saves, what more if a pole of it stands on a line,
@@ -498,11 +499,11 @@ class Net:
         """Ids of a grid of m by n squares whose first square has the corners a, b (along) and d (down). None if it is not a plain grid there"""
         G = np.full((n + 1, m + 1), -1)
         G[0, 0], G[0, 1], G[1, 0] = a, b, d
-        f = next((g for g in self.by.get(key(a, b), ()) if d in self.Q[g]), None)
+        row0 = next((g for g in self.by.get(key(a, b), ()) if d in self.Q[g]), None)
         for i in range(n):
             if i:
-                f = self.other(row0, G[i, 0], G[i, 1])
-            row0 = f
+                row0 = self.other(row0, G[i, 0], G[i, 1])
+            f = row0
             for j in range(m):
                 if f is None or f not in mine:
                     return None
@@ -646,6 +647,10 @@ def relax(P, quads, on_line, curves, middle, rounds=90, still=()):
     ua, ub = (np.array([pace.find(k, X[v]) for k, v in zip(lk, w)], float) for w in (la, lb))  # where the neighbours stand on the same line
     u_[slow] = [pace.find(k, X[v]) for k, v in zip(lk, slow)]
     glide_a, glide_b = np.isin(la, slow), np.isin(lb, slow)
+    near = np.isin(Q, poles).any(1)[:, None]
+    tri = net.triangles(Q)
+    from scipy.spatial import cKDTree
+    search = cKDTree(P[tri].mean(1)) if len(inside) else None
     for turn in range(rounds):
         q = X[Q]
         c = q.mean(1)
@@ -663,7 +668,6 @@ def relax(P, quads, on_line, curves, middle, rounds=90, still=()):
             np.add.at(wide, Q[:, k], (lu + lv)[:, 0] / 2)
         wide = (wide / np.maximum(count, 1))[Q].mean(1)[:, None]  # and a little towards the size of the squares around it
         tu, tv = lu * (wide / lu) ** 0.2, lv * (wide / lv) ** 0.2
-        near = np.isin(Q, poles).any(1)[:, None]
         a, b = np.where(near, 0.5 * a + 0.5 * u / lu, a), np.where(near, 0.5 * b + 0.5 * v / lv, b)
         for k, (i, j) in enumerate(((-1, -1), (1, -1), (1, 1), (-1, 1))):
             np.add.at(goal, Q[:, k], c + i * a * tu / 2 + j * b * tv / 2)
@@ -695,18 +699,22 @@ def relax(P, quads, on_line, curves, middle, rounds=90, still=()):
             X[slow] = pace.place(lk, u_[slow])[0]
         if len(mid):
             X[mid, 1] = P[mid, 1]
+        prior_square = None
         for _ in range(4):  # a step that folds a square is not taken
             now = squareness(X, Q)
-            bad = (now < 0.25) & (now < squareness(was, Q) - 1e-4)
+            if now.min() >= 0.25:
+                break
+            if prior_square is None:
+                prior_square = squareness(was, Q)
+            bad = (now < 0.25) & (now < prior_square - 1e-4)
             if not bad.any():
                 break
             back = np.unique(Q[bad])
             X[back] = was[back]
             if len(slow):
                 u_[slow] = np.where(np.isin(slow, back), us, u_[slow])
-        if turn % 6 == 5 or turn == rounds - 1:
-            tri = net.triangles(Q)
-            X[inside] = onto(P, tri, X[inside])
+        if search is not None and (turn % 6 == 5 or turn == rounds - 1):
+            X[inside] = onto(P, tri, X[inside], search=search)
     for v in slow:
         X[v] = along(slide[v], X[v])
     return X
@@ -751,34 +759,23 @@ def unfold(P, Q, topo, fixed):
     return P
 
 
-def squareness(P, Q):
-    """Smallest corner of each square: 1 for a right angle, 0 for a flat one, less than 0 when it is folded"""
-    x, y, z = (P[:, c][Q] for c in range(3))
-    ex, ey, ez = (np.concatenate([k[:, 1:], k[:, :1]], 1) - k for k in (x, y, z))
-    l = np.sqrt(ex * ex + ey * ey + ez * ez) + 1e-9
-    ex, ey, ez = ex / l, ey / l, ez / l
-    ax, ay, az, bx, by, bz = x[:, 2] - x[:, 0], y[:, 2] - y[:, 0], z[:, 2] - z[:, 0], x[:, 3] - x[:, 1], y[:, 3] - y[:, 1], z[:, 3] - z[:, 1]
-    nx, ny, nz = ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx
-    k = 1 / (np.sqrt(nx * nx + ny * ny + nz * nz) + 1e-12)
-    px, py, pz = (np.concatenate([k_[:, 3:], k_[:, :3]], 1) for k_ in (ex, ey, ez))  # the edge before
-    s = (py * ez - pz * ey) * (nx * k)[:, None] + (pz * ex - px * ez) * (ny * k)[:, None] + (px * ey - py * ex) * (nz * k)[:, None]
-    return s.min(1)
-
-
-def onto(P, tri, X, near=20):
+def onto(P, tri, X, near=20, search=None):
     """Closest place on the sheet as it was"""
     from scipy.spatial import cKDTree
 
     T = P[tri]
     a, b, c = T[:, 0], T[:, 1], T[:, 2]
-    _, ids = cKDTree(T.mean(1)).query(X, k=min(near, len(T)))
-    best, out = np.full(len(X), np.inf), X.copy()
-    for k in range(ids.shape[1]):
-        i = ids[:, k]
-        q = closest(X, a[i], b[i], c[i])
-        d = np.linalg.norm(q - X, axis=1)
-        w = d < best
-        best[w], out[w] = d[w], q[w]
+    if search is None:
+        search = cKDTree(T.mean(1))
+    count = min(near, len(T))
+    out = X.copy()
+    batch = max(1, 32768 // count)
+    for start in range(0, len(X), batch):
+        x = X[start:start + batch]
+        idx = np.asarray(search.query(x, k=count)[1]).ravel()
+        q = closest(np.repeat(x, count, 0), a[idx], b[idx], c[idx]).reshape(len(x), count, 3)
+        d = np.linalg.norm(q - x[:, None], axis=2)
+        out[start:start + batch] = q[np.arange(len(x)), d.argmin(1)]
     return out
 
 
@@ -863,6 +860,74 @@ def price(P, quads, owner, size, on_line=None, curves=None):
     return dict(out)
 
 
+def improve_angles(points, quads, locks, target=0.60, rounds=8):
+    """Improve acute corners on the scaffold without moving rails, poles or open borders.
+
+    Differentiate the signed corner sine in the local tangent plane. Accept a slide
+    only if the worst corner and the total deficit improve on the original surface.
+    The final sheet and rail fit is still evaluated separately by live.
+    """
+    P, Q = np.asarray(points, float), np.asarray(quads, int)
+    quality = squareness(P, Q)
+    if quality.min() >= target:
+        return P
+    by = edges_of(Q.tolist())
+    fixed = set(locks) | {v for edge, faces in by.items() if len(faces) != 2 for v in edge}
+    degree = np.bincount(Q.ravel(), minlength=len(P))
+    fixed.update(np.flatnonzero(degree != 4))
+    tri = net.triangles(Q)
+    incident = defaultdict(list)
+    for i, (a, b, c) in enumerate(tri.tolist()):
+        for v in (a, b, c):
+            incident[v].append(i)
+    # A vertex can slide only on its incident triangles, never to the opposite side of a fold.
+    step = np.full(len(P), np.inf)
+    for a, b in by:
+        length = np.linalg.norm(P[a] - P[b])
+        step[a], step[b] = min(step[a], length), min(step[b], length)
+    X = P.copy()
+    energy = lambda s: float((np.minimum(s - target, 0) ** 2).sum())
+    for _ in range(rounds):
+        choose = Q[quality < target]
+        free = np.array(sorted(set(choose.ravel()) - fixed), int)
+        if not len(free):
+            break
+        p = X[choose]
+        normal = np.cross(p[:, 2] - p[:, 0], p[:, 3] - p[:, 1])
+        normal /= np.linalg.norm(normal, axis=1, keepdims=True) + 1e-12
+        n = normal[:, None]
+        a, b = np.roll(p, -1, 1) - p, np.roll(p, 1, 1) - p
+        u, v = (np.linalg.norm(x, axis=2, keepdims=True) + 1e-9 for x in (a, b))
+        s = (np.cross(a, b) * n).sum(2, keepdims=True) / (u * v)
+        w = np.maximum(target - s, 0)
+        da = w * (np.cross(b, n) / (u * v) - s * a / u**2)
+        db = w * (np.cross(n, a) / (u * v) - s * b / v**2)
+        grad = np.zeros_like(X)
+        np.add.at(grad, choose, np.roll(da, 1, 1) + np.roll(db, -1, 1) - da - db)
+        move = grad[free] * step[free, None]**2
+        move *= np.minimum(1, 0.16 * step[free] / (np.linalg.norm(move, axis=1) + 1e-12))[:, None]
+        ii = np.repeat(np.arange(len(free)), [len(incident[i]) for i in free])
+        a, b, c = P[tri[[f for i in free for f in incident[i]]]].transpose(1, 0, 2)
+        for fraction in (1.0, 0.5, 0.25, 0.125):
+            y = X[free] + fraction * move
+            delta = y - P[free]
+            y = P[free] + delta * np.minimum(1, 0.35 * step[free] / (np.linalg.norm(delta, axis=1) + 1e-12))[:, None]
+            q = closest(y[ii], a, b, c)
+            distance = ((q - y[ii]) ** 2).sum(1)
+            idx = np.lexsort((distance, ii))
+            chosen = idx[np.r_[True, np.diff(ii[idx]) > 0]]
+            trial = X.copy()
+            trial[free] = q[chosen]
+            now = squareness(trial, Q)
+            if (now.min() >= quality.min() - 1e-8 and not ((now <= 0) & (quality > 0)).any()
+                    and energy(now) < energy(quality) - 1e-8):
+                X, quality = trial, now
+                break
+        else:
+            break
+    return X
+
+
 def weave(P, quads, owner, on_line, curves, size, carve=(), middle_tol=1.0, thin=True, rounds=90, gaps=()):
     """All of it, on one half. Returns the new net and what was done to it"""
     before = score(P, quads, on_line, owner=owner)
@@ -904,6 +969,8 @@ def weave(P, quads, owner, on_line, curves, size, carve=(), middle_tol=1.0, thin
     to[ids] = np.arange(len(ids))
     lines = defaultdict(set, {key(int(to[a]), int(to[b])): n for (a, b), n in W.line.items() if to[a] >= 0 and to[b] >= 0 and key(a, b) in W.by})
     X, Q = X[ids], to[Q]
+    # Keep the default surface. improve_angles is an explicit local experiment.
+    # Better corner angles on a cage can increase intersections after rolling.
     return X, Q, list(W.owner), lines, dict(before=before, after=score(X, Q, lines, owner=W.owner), done=W.done, left_out=left)
 
 

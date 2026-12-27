@@ -4,7 +4,6 @@ and what is most wrong comes out first. Big things before small ones: outline, l
 A stage is only open when the one before it holds. Nothing here says finished as long as one stage does not."""
 
 from collections import defaultdict
-from pathlib import Path
 import cv2 as cv
 import numpy as np
 from scipy.spatial import cKDTree
@@ -13,8 +12,9 @@ import crooked
 import edit
 import fairing
 import ledger
+import view_evidence as evidence
 import shell_net as net
-from quality import check, read, write
+from quality import check, file_id, read, write
 from tracer import pack, shoot
 
 # what a stage has to reach. mm on the car, grey levels for light
@@ -219,20 +219,21 @@ def max_part(m):
     return (lab == 1 + int(np.argmax(st[1:, cv.CC_STAT_AREA]))).astype(np.uint8) if n > 1 else m
 
 
+def mask_ids(dst):
+    """Hashes of actual mask files written for this result."""
+    return {p.stem: file_id(p) for p in (dst / "masks").glob("*.png") if p.is_file()}
+
+
 def sheets(eyes, X, q, owner, paint):
     """Light on the big sheets: one calm lighting is fitted to each photo, what is left over is the shape"""
-    from sheen import Paint
-
-    N = net.normals(X, q)
     out = defaultdict(list)
     vert = np.empty(len(X), object)
     vert[q.ravel()] = np.repeat(owner, 4)
-    use = np.isin(vert, list(paint))
     for e in eyes:
-        p = Paint(e.name, e.photo, e.c, e.size, X, q, use)
-        if len(p.at) < 400:
+        # The identical fit for the comparison picture already includes the residuals.
+        p = e.lit
+        if p is None:
             continue
-        p.fit(X, N)
         o = vert[p.at]
         for n in set(o):
             w = o == n
@@ -416,24 +417,28 @@ def run(src, dst, background):
         at = (base / images).resolve(strict=True).parent
         images = read(base / images)
         images = images.get("images", images)
-    names = [v for v in spec.get("views") or images if v in cams and v in images]
-    check(len(names) >= 2, "critique needs at least two photos with a solved camera")
+    limit = {**PASS, **(spec.get("limits") or {})}
+    check(set(limit) == set(PASS) and all(np.isfinite(v) and v > 0 for v in limit.values()), "Use known positive critique limits")
+    photos, test, issues = evidence.collect(spec, images, at, cams, limit)
+    if issues:
+        return evidence.blocked(dst, test, issues, spec.get("before"))
+    prior = read(base / spec["before"]) if spec.get("before") else None
+    changed = evidence.changes(prior, test) if prior is not None else []
     X, q, owner = fine_skin(folder)
     vert = np.empty(len(X), object)
     vert[q.ravel()] = np.repeat(owner, 4)
     N = net.normals(X, q)
     table = named({**ZONES, **(spec.get("zones") or {})}, X, N, q, owner)
-    limit = {**PASS, **(spec.get("limits") or {})}
     eyes = []
-    for v in names:
-        im = cv.imread(str((at / images[v]).resolve(strict=True)))
+    for v, im in photos.items():
         e = Eye(v, cams[v], im, X, q, owner)
         e.at_vertex, e.mid = vert, X[e.tri].mean(1)
         e.small = cv.resize(im, e.shape[::-1], interpolation=cv.INTER_AREA if e.k < 1 else cv.INTER_CUBIC)
         eyes.append(e)
     body = read(folder / "report.json")
+    check(not body.get("brief", {}).get("cage_only"), "critique needs a full live run. The preview has no evaluated skin.")
     paint = set(spec["paint"]) if spec.get("paint") else {n for p in body.get("parts", []) if p["material"] == "paint" for n in p["panels"]}
-    old = (base / spec["before"]).resolve(strict=True).parent if spec.get("before") else None
+    old = (base / spec["before"]).resolve(strict=True).parent if prior is not None and not changed else None
     if spec.get("car"):  # the finished picture with parts and materials. Slow, so only when the parts are looked at
         ask = dst / "cameras.json"
         write(ask, dict(cameras={e.name: dict(e.cam, k=e.k, box=e.box) for e in eyes}, samples=spec.get("samples", 10)))
@@ -447,8 +452,15 @@ def run(src, dst, background):
             m = cv.imread(str(dst / f"model-{e.name}.png"), cv.IMREAD_UNCHANGED)
             check(m is not None, "critique: no picture for " + e.name)
             e.full = cv.resize(m, e.shape[::-1]) if m.shape[:2] != e.shape else m
-        known = cv.imread(str(old / "masks" / f"{e.name}.png"), cv.IMREAD_GRAYSCALE) if old else None
-        known = (known > 127).astype(np.uint8) if known is not None and known.shape == e.shape else None
+        known = None
+        if old:
+            path = old / "masks" / f"{e.name}.png"
+            if path.is_file() and prior.get("mask_ids", {}).get(e.name) == file_id(path):
+                mask = cv.imread(str(path), cv.IMREAD_GRAYSCALE)
+                if mask is not None:
+                    known = (cv.resize(mask, e.shape[::-1], interpolation=cv.INTER_NEAREST) > 127).astype(np.uint8)
+            if known is None:
+                changed.append(f"missing or changed reference mask {e.name}")
         rows, f = outline(e, e.solid, e.small, X, table, known)
         if f is not None:
             cv.imwrite(str(dst / "masks" / f"{e.name}.png"), f * 255)
@@ -471,7 +483,9 @@ def run(src, dst, background):
     zones = []
     for z, r in by.items():
         r.sort(key=lambda x: -abs(x["worst_mm"]))
-        zones.append(dict(zone=z, typical_mm=round(float(np.median([x["typical_mm"] for x in r])), 1), worst_mm=(r[1] if len(r) > 2 else r[0])["worst_mm"], view=r[0]["view"], at_mm=r[0]["at_mm"], at_px=r[0]["at_px"], photos=len(r)))
+        peak = r[1] if len(r) > 2 else r[0]
+        zones.append(dict(zone=z, typical_mm=round(float(np.median([x["typical_mm"] for x in r])), 1),
+                          worst_mm=peak["worst_mm"], view=peak["view"], at_mm=peak["at_mm"], at_px=peak["at_px"], photos=len(r)))
     zones.sort(key=lambda r: -max(r["typical_mm"], abs(r["worst_mm"]) / 2.5))
     light_ = sheets(eyes, X, q, owner, paint)
     strokes = lines(eyes, folder, spec.get("major"))
@@ -497,11 +511,14 @@ def run(src, dst, background):
     check(set(told) <= set(size), "critique: true_mm holds length, width (without mirrors) and height")
     sizes = {k: dict(model_mm=size[k], true_mm=v, off_percent=round(100 * (size[k] / v - 1), 2)) for k, v in told.items()}
     bad["outline"] = [dict(zone="whole car, " + k, typical_mm=abs(r["model_mm"] - r["true_mm"]), worst_mm=float(r["model_mm"] - r["true_mm"]), view=None, at_mm=[0, 850, 800]) for k, r in sizes.items() if abs(r["off_percent"]) > limit["size_percent"]] + bad["outline"]
-    stage = next((s for s in STAGES if bad[s]), None)
+    unseen = evidence.coverage(shapes, light_, strokes, tone, photos, bool(spec.get("car")), spec.get("major"))
+    stage = next((s for s in STAGES if bad[s] or s in unseen), None)
     eye = {e.name: e for e in eyes}
     todo, crops = [], []
     px = lambda e, p: shoot(e.c, e.size, np.array([p], float))[0]
     for s in STAGES:  # everything is listed, but the work is on the first stage that does not hold
+        if s in unseen and not bad[s]:
+            todo.append(dict(stage=s, where=s, what=unseen[s], view=None, at_mm=None))
         for r in bad[s][: 8 if s == stage else 3]:
             what = r.get("zone") or r.get("panel") or r.get("line")
             words = {"outline": lambda: f"outline {r['worst_mm']:+.0f} mm (+ too big)", "sheets": lambda: f"shape does not explain the light, {r['off']:.0f} grey levels", "lines": lambda: f"turns {r['model_deg']:.0f} deg, the photos ask for {r['model_deg'] + r['lacks_deg']:.0f}" if "lacks_deg" in r else f"nobody drew this edge, {r['mm']} mm long, in {len(r['seen_in'])} photos" if "seen_in" in r else f"{r['off_mm'] or 0:+.0f} mm off the edge, wanders {r['wander_mm']:.1f} mm", "parts": lambda: f"tone off by {r['off']:.0f}"}[s]()
@@ -518,12 +535,34 @@ def run(src, dst, background):
             crops.append(np.zeros_like(crops[0]))
         cv.imwrite(str(dst / "next.jpg"), np.vstack([np.hstack(crops[i : i + 2]) for i in range(0, len(crops), 2)]), [cv.IMWRITE_JPEG_QUALITY, 88])
     change, judged = {}, None
-    if spec.get("before"):
-        old = read(base / spec["before"])["score"]
-        judged = verdict(score, old, limit)
-        change = {k: round(v - old[k], 2) for k, v in score.items() if v is not None and old.get(k) is not None}
+    if prior is not None:
+        changed.extend(evidence.lost_metrics(prior, score))
+        if changed or "score" not in prior:
+            judged = evidence.incomparable(changed or ["previous score missing"])
+        else:
+            old = prior["score"]
+            judged = verdict(score, old, limit)
+            change = {k: round(v - old[k], 2) for k, v in score.items() if v is not None and old.get(k) is not None}
+            if judged and judged["keep"]:
+                earlier = prior.get("stage")
+                if stage and earlier in (*STAGES, "all hold") and STAGES.index(stage) < (*STAGES, "all hold").index(earlier):
+                    judged.update(keep=False, say="undo", reopened=stage)
     report = dict(status="REVIEW" if stage else "PASS", scope="The model against every photo from the same viewpoint", finished=not stage, stage=stage or "all hold", score=score, change=change, verdict=judged, size=sizes, missing=missing, reflections=wandered, todo=todo,
                   outline=zones, sheets=light_, lines=strokes, creases=turns, parts=tone, limits=limit, issues=[dict(code="STAGE_" + s.upper(), severity="review", where=", ".join(str(r.get("zone") or r.get("panel") or r.get("line")) for r in bad[s][:10]), why=f"{len(bad[s])} places do not hold") for s in STAGES if bad[s]],
                   brief=dict(finished=not stage, stage=stage or "all hold", score=score, change=change, verdict=judged, first=[f"{t['where']}: {t['what']}" for t in todo[:5]], look_at=[f for f in ("next.jpg", "missing.jpg", "views.jpg") if (dst / f).is_file()]))  # fmt: skip
+    report.update(evidence=test, mask_ids=mask_ids(dst),
+                  outline_by_view=shapes, unmeasured=unseen, body_pending=body.get("missing", []))
+    for s, why in unseen.items():
+        report["issues"].append(dict(code="UNCHECKED_" + s.upper(), severity="REVIEW", where=s, action=why))
+    if judged and judged["say"] == "not comparable":
+        report["issues"].append(dict(code="COMPARISON_CHANGED", severity="REVIEW", where="before", action="Establish a new baseline on the same views."))
+    if body.get("missing") or body.get("issues") or body.get("brief", {}).get("finished") is False:
+        report["issues"].append(dict(code="BODY_PENDING", severity="REVIEW", where="body", action="Resolve the live report before delivery."))
+    if report["issues"]:
+        report["status"] = "REVIEW"
+        report["finished"] = report["brief"]["finished"] = False
+        if not stage:
+            report["stage"] = report["brief"]["stage"] = "review"
+            report["brief"]["first"] = [i["action"] for i in report["issues"][:3]]
     write(dst / "report.json", report)
     return report

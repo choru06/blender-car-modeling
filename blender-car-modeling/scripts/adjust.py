@@ -557,7 +557,7 @@ def _from(plan, f, dst):
     return os.path.relpath((Path(plan).resolve().parent / f).resolve(), Path(dst).resolve()).replace(os.sep, "/")
 
 
-def rebased(d, old, new, keys=("lines", "cameras", "details", "paint", "surface", "images", "body", "net", "held")):
+def rebased(d, old, new, keys=("lines", "cameras", "details", "paint", "surface", "images", "body", "net", "held", "design", "project_gaps")):
     """A live file that goes to another folder: whatever names a file beside the old place is named from the new one"""
     old, new = Path(old).resolve(), Path(new).resolve()
 
@@ -570,7 +570,23 @@ def rebased(d, old, new, keys=("lines", "cameras", "details", "paint", "surface"
             return os.path.relpath((old / x).resolve(), new).replace(os.sep, "/")
         return x
 
-    return {k: walk(v) if k in keys else v for k, v in d.items()}
+    result = {k: walk(v) if k in keys else v for k, v in d.items()}
+    if "net" in keys and "net" in d:
+        # An earlier live run often has a plain directory name such as "body7".
+        def net_file(v):
+            if isinstance(v, str) and v and (old / v).exists():
+                return Path(os.path.relpath((old / v).resolve(), new)).as_posix()
+            return v
+
+        saved = d["net"]
+        result["net"] = [net_file(x) for x in saved] if isinstance(saved, list) else net_file(saved)
+    if "held" in keys and isinstance(d.get("held"), str) and (old / d["held"]).is_file():
+        result["held"] = Path(os.path.relpath((old / d["held"]).resolve(), new)).as_posix()
+    if "project_gaps" in keys and isinstance(d.get("project_gaps"), dict):
+        master = d["project_gaps"].get("master")
+        if isinstance(master, str) and (old / master).is_dir():
+            result["project_gaps"]["master"] = os.path.relpath((old / master).resolve(), new).replace(os.sep, "/")
+    return result
 
 
 def summary(rows):

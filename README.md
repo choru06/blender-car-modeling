@@ -1,6 +1,42 @@
 # Blender Car Modeling
 
-A Codex skill and local Blender tools for reconstructing car proportions from photographs and drawings. Review the full vehicle as editable 3D curves before building the surface.
+사진과 도면을 보고 AI 에이전트가 차종 고유의 비례와 단면을 설계하도록 돕는 Blender 스킬이다. [한국어 작업 가이드](Guide.ko.md) · [설치](#설치) · [명령 목록](blender-car-modeling/references/tools.md)
+
+## 사진에서 편집 가능한 차체까지
+
+**직접 스크립트로 그릴 때** [두 시점의 대응점](blender-car-modeling/references/photo-guides.md)과 [NumPy 패치 미리보기](blender-car-modeling/references/mesh-study.md)를 먼저 쓴다. `Study.add`로 입력한 쿼드에서 즉시 사진 겹침과 와이어를 확인하고 `Study.save_blend`로 Y축 미러, 소유 그룹, 가이드 카메라가 있는 새 Blender 파일을 저장한다.
+
+첫 목표는 **고정한 실차 사진에서 차종을 알아볼 수 있는 큰 외형**이다. 에이전트가 휠 간격, 유리 개구부, 지붕, 앞뒤 모서리와 대표적인 굴곡을 정한다. [차체 설계 가이드](blender-car-modeling/references/shape.md)에서 필요한 부분만 읽는다.
+
+| 작업 | 명령 | 판단 |
+|---|---|---|
+| 사진 수집과 선별 | `references` | 연식과 트림을 구분하고 검증 사진을 따로 둔다. 선택한 사진만 흑백·깊이·법선으로 확인한다. |
+| 관측 고정 | `aim`, `mark` | 카메라와 확대 전 원본의 픽셀을 확인하고 기준을 고정한다. |
+| 큰 외형 수정 | `shape` | 직접 설계한 패치나 기존 Blender 모델을 같은 각도에서 비교한다. 형상 보정은 허용한 방향과 범위에서만 제안한다. |
+| 빠른 국부 수정 | [`Study.probe`](blender-car-modeling/references/mesh-study.md#try-one-region-repeatedly), [`RailResidual.propose`](blender-car-modeling/references/rail-residual.md) | 고정된 부분은 재사용하고 지정한 패치나 선의 변화만 시험한다. 검증 사진은 수정에 쓰지 않는다. |
+| 구조와 표면 확인 | [경계](blender-car-modeling/references/shape-joints.md), `relief`, `structure`, `audit` | 연결부와 실제 틈, 음각·양각, 이동 범위와 셰이딩을 따로 확인한다. |
+
+새 형상 검사 결과에서 `finished`는 항상 거짓이다. 관측점 오차가 작아도 보이지 않는 지붕 평면, 유리 두께, 내부 구조와 실제 개폐 간섭은 별도 확인이 필요하다. 빠른 반복에는 `"preview":false,"storage":"report"`를 쓴다. 테스트는 `python -B run_suite.py --lean <새 폴더>`로 실행하면 로그를 남기고 중간 파일을 정리한다.
+
+[검증 절차](blender-car-modeling/references/verification.md)에서 사진 보정 후 오차, 접힘 방향, 외판 관통, 개폐 그룹과 재가져오기 검사를 확인한다. 스킬을 쓰면 특정 실차의 형상이 정확해진다는 보장은 없다. 작업자가 판단한 단면과 부품 구조를 기록하고 완성 메시에서 다시 확인한다.
+
+[음각과 양각](blender-car-modeling/references/relief.md)은 외판의 원래 곡면에서 얼마나 벗어났는지로 판단한다. 카메라가 맞는 사진에서는 고정된 대응점이나 주변 도장의 반사 패턴을 이용해 두 가설을 비교한다. Blender의 상대 셰이프 키로 방향을 확인하고 실제 세분화 표면에서 다시 측정한다.
+
+[다중 사진 보조 도구](blender-car-modeling/references/cues.md)로 사진 목록을 살펴보고, 필요한 각도만 골라 흑백·상대 깊이·유도 법선을 계산한다. 폴더 정리와 저장한 결과 조회에는 모델을 로드하지 않는다. 선택한 부위의 앞뒤 관계가 모호하면 서로 다른 두 추정기를 비교하거나 판단을 보류할 수 있다. 모델 가중치는 선택 사항이며 저장소에 포함하지 않는다.
+
+AI 에이전트가 사진을 해석하고 직접 모델링할 때 필요한 도구를 고른다. 기존 Blender 모델은 `focus`로 바로 점검하고, 직접 작성하는 Blender 스크립트에는 [카메라와 패치 함수](blender-car-modeling/references/artist.md)를 가져온다. [부위별 토폴로지 선택](blender-car-modeling/references/routing.md)과 [와이어 사례 28개](blender-car-modeling/references/wire-studies.md)를 필요할 때만 읽는다.
+
+아래 예제는 의도적으로 깊이가 틀린 도어 경계를 같은 외판에 배치하는 두 방법을 비교한다. 실제 차체의 정확도는 별도로 검증해야 한다. 설치 의존성을 준비한 뒤 저장소 루트에서 실행한다.
+
+~~~powershell
+$T = './blender-car-modeling/scripts/car.py'
+python -B $T atlas "휠 아치" --compact
+python -B $T study ./quarter-test --compact
+~~~
+
+로컬에서 `quarter-test/comparison/compare.html`을 열고 조명 각도와 단면 위치를 바꾼다. `retain/Live.blend`는 수정 가능한 외판, `guides/Proposals.blend`는 추정한 선과 아치 루프, `delivery/roundtrip.json`은 재가져오기 결과다. 전체 예제는 선택 사항이다. [실무 안내](Guide.ko.md)
+
+A Codex skill and local Blender tools for an agent modelling vehicles from photographs and drawings. Choose direct authoring, a live curve-driven body or an approved frozen master.
 
 사진과 도면에서 자동차의 주요 경계를 3D로 잡고, 사진별로 비율을 검토한 뒤 Blender에서 편집 가능한 차체를 만드는 Codex 스킬이다. 사진을 첨부하고 아래처럼 요청한다.
 
@@ -10,7 +46,9 @@ A Codex skill and local Blender tools for reconstructing car proportions from ph
 
 ## 작업 순서
 
-버전 2.30는 큰 것부터 작은 것으로 내려가는 한 가지 길을 따른다. 단계마다 [`critique`](blender-car-modeling/references/loop.md)가 모델을 모든 사진의 같은 시점에 다시 겹쳐 보고, 가장 틀린 곳과 지금 해야 할 단계를 알려 준다. 앞 단계가 맞지 않으면 다음 단계로 넘어가지 않는다.
+차체는 큰 비례부터 국부 단면과 작은 부품 순으로 만든다. 단계마다 [`critique`](blender-car-modeling/references/loop.md)가 모델을 모든 사진의 같은 시점에 다시 겹쳐 보고, 가장 틀린 곳과 지금 해야 할 단계를 알려 준다. 앞 단계가 맞지 않으면 다음 단계로 넘어가지 않는다.
+
+직접 만든 메시에는 [펜더와 경계 연결](blender-car-modeling/references/artist.md#route-a-wheel-opening)이나 부품 검사를 바로 쓸 수 있다. 아래는 사진에서 차체 전체를 잡는 `live` 작업 예시다. [`critique`](blender-car-modeling/references/loop.md)가 모델을 사진의 같은 시점에 다시 겹쳐 보고 차이가 큰 곳을 알려 준다. 에이전트가 확인할 부위와 다음 작업을 결정한다.
 
 1. **자료와 차 읽기** — 여러 각도의 사진과 제원을 모으고, 비율·덩어리·선의 역할을 [디자인 기준](blender-car-modeling/references/design.md)으로 먼저 읽는다. [`gather`](blender-car-modeling/references/gather.md)가 빠진 각도를 알려 주고 `frames`가 영상에서 쓸 장면을 고른다.
 2. **화각과 구도** — [`aim`](blender-car-modeling/references/aim.md)이 사진마다 이름 붙은 점 몇 개로 모든 사진의 위치와 렌즈를 처음부터 구한다. 이어서 [`trace`](blender-car-modeling/references/trace.md)가 모든 사진의 카메라와 첫 선을 함께 푼다. 이 카메라는 선을 딸 때만이 아니라 면, 부품, 재질을 만질 때도 계속 기준이 된다.
@@ -68,7 +106,7 @@ python -B "$S/scripts/car.py" recheck ./work/demo/controls.json ./work/check --b
 
 ~~~powershell
 python -m pip install -r requirements-dev.txt
-python -B run_suite.py regression-local
+python -B run_suite.py --lean regression-local
 ~~~
 
 테스트 환경은 Windows, Blender 5.3.1, Python 3.14다. 회귀 검사는 합성 입력, 의도적으로 틀린 측정값, 승인 전 작업 차단을 포함한다. `PASS`는 해당 검사 범위에서만 유효하다. 실제 차량의 제조 공차나 전역 G2·G3 연속성을 보증하지 않는다.

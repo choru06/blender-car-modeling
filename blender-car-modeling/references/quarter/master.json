@@ -1,0 +1,25 @@
+{
+  "lines": "flank.json",
+  "panels": {
+    "Flank": [
+      "Belt: a > b",
+      "Rear: b > c",
+      "Sill: c > d",
+      "Front: d > a"
+    ]
+  },
+  "nodes": {
+    "a": "Belt@start",
+    "b": "Belt@end",
+    "c": "Sill@end",
+    "d": "Sill@start"
+  },
+  "look": [
+    [
+      "*",
+      "paint"
+    ]
+  ],
+  "even_mm": 90,
+  "level": 3
+}

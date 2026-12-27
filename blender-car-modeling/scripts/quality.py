@@ -19,6 +19,19 @@ def file_id(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+def camera_record(obj, view, key):
+    """Read a single pose or select a named camera from an aim request."""
+    check(isinstance(obj, dict), f"{key}: expected a camera or an aim request")
+    if "matrix_world" in obj:
+        check("id" not in view, f"{key}: a single camera file has no named cameras. Omit id")
+        return obj
+    name = view.get("id", key)
+    poses = obj.get("cameras", obj)
+    check(isinstance(name, str) and isinstance(poses, dict) and isinstance(poses.get(name), dict),
+          f"{key}: no camera named {name}")
+    return poses[name]
+
+
 def read(path):
     def pairs(items):
         out = {}
@@ -180,3 +193,17 @@ def intersect(views, pixels, noise_px=1.0):
         sigma_mm=1000.0 * noise_px / s[-1],
         errors_px=dict(zip(pixels, np.linalg.norm(err.reshape(-1, 2), axis=1).tolist())),
     )
+
+
+def squareness(P, Q):
+    """Smallest corner of each square: 1 for a right angle, 0 for a flat one, less than 0 when it is folded"""
+    x, y, z = (P[:, c][Q] for c in range(3))
+    ex, ey, ez = (np.concatenate([k[:, 1:], k[:, :1]], 1) - k for k in (x, y, z))
+    l = np.sqrt(ex * ex + ey * ey + ez * ez) + 1e-9
+    ex, ey, ez = ex / l, ey / l, ez / l
+    ax, ay, az, bx, by, bz = x[:, 2] - x[:, 0], y[:, 2] - y[:, 0], z[:, 2] - z[:, 0], x[:, 3] - x[:, 1], y[:, 3] - y[:, 1], z[:, 3] - z[:, 1]
+    nx, ny, nz = ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx
+    k = 1 / (np.sqrt(nx * nx + ny * ny + nz * nz) + 1e-12)
+    px, py, pz = (np.concatenate([k_[:, 3:], k_[:, :3]], 1) for k_ in (ex, ey, ez))  # the edge before
+    s = (py * ez - pz * ey) * (nx * k)[:, None] + (pz * ex - px * ez) * (ny * k)[:, None] + (px * ey - py * ex) * (nz * k)[:, None]
+    return s.min(1)

@@ -308,6 +308,9 @@ def solve(obs, lines, corners, C, N, photos, cameras=True, across=12.0, deep=10.
         rhs.append(o["off"] * weigh)
         who.append(np.full(len(r), len(obs) + j))
         r0 += len(r)
+    if not rhs:  # No readings remain, e.g. the only joint was held out of the fine pass.
+        still = {n: dict(own=np.zeros_like(P), xyz=np.zeros_like(P)) for n, P in lines.items()}
+        return still, np.zeros((photos, 7)), {n: np.zeros(len(P)) for n, P in lines.items()}
     close = neighbours(lines, base)
     A = coo_matrix((np.concatenate(V), (np.concatenate(R), np.concatenate(K))), shape=(r0, n)).tocsr()
     y, who = np.concatenate(rhs), np.concatenate(who)
@@ -1009,9 +1012,14 @@ def snug(lines, nodes, panels, most=14.0):
     return {k: X if isinstance(X, str) else fixed[k] for k, X in nodes.items()}, out
 
 
+def readable(o, kind):
+    """Use the same confidence cutoff for held votes and reported distances."""
+    return np.mean(o["much"]) > (0.25 if kind == "dark" else 0.12)
+
+
 def off(obs, move, cam, kinds, kind="dark", photo=None):
     e = left(obs, move, cam)
-    a = [np.abs(x) for x, o in zip(e, obs) if kinds[o["line"]] == kind and np.mean(o["much"]) > (0.25 if kind == "dark" else 0.12) and photo in (None, o["photo"])]
+    a = [np.abs(x) for x, o in zip(e, obs) if kinds[o["line"]] == kind and photo in (None, o["photo"]) and readable(o, kind)]
     if not a:
         return None
     a = np.concatenate(a)
@@ -1086,6 +1094,30 @@ def ends_of(eyes, said, lines, plan, X, q, owner, read=()):
     panes = {p: {o for o in holds if o not in glass and set(holds[o]) & set(holds[p])} for p in glass}
     f = np.cross(X[q[:, 2]] - X[q[:, 0]], X[q[:, 3]] - X[q[:, 1]])
     return brink.readings(eyes, twins, X[:, 2].min() + witness.LOW * np.ptp(X[:, 2]), lines, holds, panes, (X[q].mean(1), f / (np.linalg.norm(f, axis=1)[:, None] + 1e-12), owner), read)
+
+
+def preflight(plan_path, issues):
+    """Reuse the live drawing pass without generating its cage, skin or Blender file."""
+    import live
+
+    try:
+        drawing = read(plan_path)
+        panels = drawing.get("panels", {})
+        if panels and not drawing.get("layout") and not drawing.get("frames") and all(len(sides) == 1 for sides in panels.values()):
+            # A seam-only study can be judged without a complete panel layout.
+            return None
+        state = live.prepare(drawing, plan_path.parent)
+        plan = state["spec"]
+        table = cage.Lines({n: dict(points_mm=X.tolist(), cyclic=False) for n, X in state["C"].items()}, {})
+        table.rename(plan.get("names", {}))
+        layout = dict(nodes=plan.get("nodes", {}), panels=plan["panels"], snap_mm=5)
+        if plan.get("layout"):
+            cage.complete(layout, table)
+        cage.layout(layout, table)
+    except (ValueError, KeyError, FileNotFoundError) as exc:
+        flag(issues, "PULL_LAYOUT", "live.json", "Repair the drawing before running live. " + str(exc)[:300])
+        return False
+    return True
 
 
 def run(src, dst):
@@ -1168,14 +1200,22 @@ def run(src, dst):
         move, cam, held = settle(obs, lines, meet, C, N, len(eyes), kinds, cameras=free, fixed=fixed, rims=rims)
         new, there = placed(body, lines, move, meet, apart, None if plan.get("edits") else plan["nodes"])
     # the honest test: a photo that had no say. Its camera may find its best place both times
-    count = [sum(np.sum(o["w"]) for o in obs if o["photo"] == j and kinds[o["line"]] == "dark") for j in range(len(eyes))]
+    requested = int(spec.get("unseen", 3))
+    count = {}
+    for o in obs:
+        # Prefer the best joint views, then edges. A photo without lines cannot be resected.
+        weights = count.setdefault(o["photo"], [0.0, 0.0])
+        kind = kinds[o["line"]]
+        if readable(o, kind):
+            weights[0 if kind == "dark" else 1] += np.sum(o["w"])
+    candidates = sorted(count, key=count.get, reverse=True) if len(eyes) > 3 and len(count) > 1 else []
     unseen, votes = [], {}
-    for j in np.argsort(count)[::-1][: int(spec.get("unseen", 3))] if len(eyes) > 3 else []:
+    for j in candidates[:max(0, requested)]:
         alone, _, _ = settle(obs, lines, meet, C, N, len(eyes), kinds, cameras=free, hold=[j], fixed=fixed, rims=rims)
         a, b = none.copy(), none.copy()
         a[j], b[j] = resect(obs, None, j), resect(obs, alone, j)
         for o, x, y in zip(obs, left(obs, None, a), left(obs, alone, b)):
-            if o["photo"] == j:
+            if o["photo"] == j and readable(o, kinds[o["line"]]):
                 votes.setdefault(o["line"], []).append((np.abs(x), np.abs(y)))
         unseen.append(dict(photo=names[j], before=off(obs, None, a, kinds, photo=j), after=off(obs, alone, b, kinds, photo=j), edges=[off(obs, None, a, kinds, "step", j), off(obs, alone, b, kinds, "step", j)], outline=[outside(rims, None, a, j), outside(rims, alone, b, j)]))
     # each line is asked for itself: where it came nearer in photos that had no say it goes, where it went astray it stays with its neighbours. Lines that lie as well as the photos can tell do not hold up a ledge that is far off
@@ -1207,9 +1247,12 @@ def run(src, dst):
     there, joined = snug(new, {k: v if isinstance(v, str) else there[k] for k, v in nodes.items()}, plan["panels"])
     issues = []
     # Joints may be as good as they get while edges, which came later, still have some way to go. One of the two has to come nearer
+    good = [u for u in unseen if (u["before"] and u["after"]) or all(u["edges"])]
     sure = {k: [middle[n] for n in middle if n in kinds and kinds[n] == k] for k in ("dark", "step")}
     gain = [np.mean(np.minimum([y for _, y in v], 12)) / max(np.mean(np.minimum([x for x, _ in v], 12)), 1e-6) for v in sure.values() if v]  # one door gap that was 6 mm off counts, however many lines lay right
-    if unseen and (not gain or min(gain) > 0.95):
+    if requested > 0 and (not good or not gain):
+        flag(issues, "NO_HELD_VIEW", "all lines", "The requested held-view check had no comparable measurements. Check a separate angle.", "REVIEW")
+    elif gain and min(gain) > 0.95:
         flag(issues, "NOT_BETTER_UNSEEN", "all lines", "Photos that had no say do not fit better than before. The lines are as good as these photos can make them, or the cameras or the depth of the metal are wrong. Do not build this plan. With stay [\"*\"] and cameras_stay the outlines alone still go on to the sheets.", "FAIL")
     write(dst / "lines.json", {n: P.round(3).tolist() for n, P in new.items()})
     plan = rebased(plan, where.parent, dst)
@@ -1239,6 +1282,7 @@ def run(src, dst):
         let_go = unsure(plan, dents, obs, lines)
         plan["surface"]["fixed"] = [n for n in plan["surface"].get("fixed", []) if n not in let_go]
     write(dst / "live.json", plan)
+    ready = preflight(dst / "live.json", issues)
     far = sorted(((float(np.linalg.norm(m["xyz"], axis=1).max()), n) for n, m in move.items()), reverse=True)
     never = unread(plan, said["lines"], kinds, {n: doubt[n] for n in lost}, squeezed, astray, fixed, lines)
     for x in never:
@@ -1247,5 +1291,11 @@ def run(src, dst):
     before, after = off(obs, None, none, kinds), off(obs, move, cam, kinds)
     report = dict(status=result(issues), issues=issues, brief=dict(threads=len(obs), joints_before=before, joints_after=after, borders_before=off(obs, None, none, kinds, "step"), borders_after=off(obs, move, cam, kinds, "step"), outline_before=outside(rims, None, none), outline_after=outside(rims, move, cam), outline_agreed=reach, outline_not_this_sheet=foreign, unseen=unseen, never_read=never, not_used={n: doubt[n] for n in lost}, fell_for_a_neighbour=squeezed, astray=[dict(line=n, before_mm=round(middle[n][0], 1), after_mm=round(middle[n][1], 1)) for n in astray], bowls=dents, let_go=let_go, moved_most=[dict(line=n, mm=round(d, 1)) for d, n in far[:15]], came_together=sorted(joined, key=lambda r: -r["mm"])[:12], calmed=calmed[:12], without_bumps=smoothed[:24], in_one_sweep=swept[:24], next="live live.json, then witness again with cameras.json"),
                   lines={n: dict(kind=kinds.get(n), photos_disagree_mm=doubt.get(n), most_mm=round(float(np.linalg.norm(m["xyz"], axis=1).max()), 1), across_mm=m["own"][np.linspace(0, len(m["own"]) - 1, 6).astype(int), 0].round(1).tolist(), deep_mm=m["own"][np.linspace(0, len(m["own"]) - 1, 6).astype(int), 1].round(1).tolist()) for n, m in move.items()})  # fmt: skip
+    report["brief"]["layout_checked"] = ready
+    report["brief"]["held_views"] = len(good)
+    if ready is None:
+        report["brief"]["next"] = "Line study only. Complete the panel boundaries before building a body."
+    elif not ready:
+        report["brief"]["next"] = "Resolve PULL_LAYOUT before building live.json. Preserve the original drawing."
     write(dst / "report.json", report)
     return report

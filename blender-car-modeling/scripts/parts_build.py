@@ -85,6 +85,10 @@ for p in D["parts"]:
     me.validate()
     me.update()
     ob = bpy.data.objects.new(p["name"], me)
+    # A single collection can contain both moving and fixed layers.
+    owner = p.get("owner")
+    if isinstance(owner, str) and owner.strip():
+        ob["owner"] = owner
     if p["material"] == "cutter":
         cutters.append(ob)
         ob.display_type, ob.hide_render = "WIRE", True

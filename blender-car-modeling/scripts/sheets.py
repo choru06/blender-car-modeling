@@ -13,6 +13,7 @@ from scipy.sparse.linalg import splu
 from scipy.spatial import cKDTree
 from form import Belt, Flat, Form, half_ids
 from sheen import AIDS
+import turn_profile
 
 TWIN = np.array([1, -1, 1])
 
@@ -321,6 +322,27 @@ def drift(uv):
     return np.stack([np.ones(len(x)), x[:, 0], x[:, 1], x[:, 0] ** 2, x[:, 0] * x[:, 1], x[:, 1] ** 2], 1)
 
 
+def fold_distances(P, seq):
+    """Distance from the drawn start, even when live.strands prepends a mirror."""
+    s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(P[seq], axis=0), axis=1))]
+    if len(seq) and P[seq[0], 1] < -0.5 and P[seq[-1], 1] > 0.5:
+        centre = np.argmin(np.abs(P[seq, 1]))
+        if abs(P[seq[centre], 1]) < 0.5:
+            s = np.abs(s - s[centre])
+    return s
+
+
+def fold_fade(s, fade_mm):
+    """Strength at each distance along a fold. A single fade applies at both ends."""
+    fade = np.atleast_1d(fade_mm).astype(float)
+    weight = np.ones(len(s))
+    for f, d in zip(fade if len(fade) == 2 else np.repeat(fade, 2), (s, s[-1] - s)):
+        if f > 0:
+            k = np.clip(d / f, 0, 1)
+            weight *= k * k * (3 - 2 * k)
+    return weight
+
+
 class Sheets:
     """All sheets of one part of the car"""
 
@@ -428,18 +450,12 @@ class Sheets:
         for n, seq in on.items():
             if n.endswith("~"):
                 continue
-            fold = next((v for k, v in folds.items() if fnmatchcase(n, k)), None)
+            fold = turn_profile.match(folds, n)
             seq = [int(v) for v in seq]
-            s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(P[seq], axis=0), axis=1))]
             t = np.zeros(len(seq))
             if fold is not None:
-                t[:] = 1
-                fade = np.atleast_1d(fold.get("fade_mm", 0) if isinstance(fold, dict) else 0).astype(float)
-                fade = fade if len(fade) == 2 else np.repeat(fade, 2)
-                for f, d in zip(fade, (s, s[-1] - s)):
-                    if f > 0:
-                        k = np.clip(d / f, 0, 1)
-                        t = t * k * k * (3 - 2 * k)
+                fade = fold.get("fade_mm", 0) if isinstance(fold, dict) else 0
+                t = fold_fade(fold_distances(P, seq), fade)
             for v, x in zip(seq, t):
                 self.edge[v] = max(self.edge.get(v, 0.0), float(x))
         for v, d in self.grown.get("at", {}).items():
@@ -464,11 +480,16 @@ class Sheets:
         """The turn a line was given: {point: [(sheet, sheet, way across, outward on either, degrees)]}. A ridge counts up, a valley down.
         It is asked of the whole sheets, so the turn comes out of their form. Bent in afterwards, beside the line only, it leaves a dent there"""
         P, quads, out, held = self.P0, self.quads, {}, defaultdict(set)
+        goals = {}
         two = defaultdict(lambda: defaultdict(list))
         for n, seq in on.items():
-            fold = next((x for k, x in folds.items() if fnmatchcase(n, k)), None)
-            if n.endswith("~") or not isinstance(fold, dict) or fold.get("turn_deg") is None or len(seq) < 2:
+            if n.endswith("~") or len(seq) < 2:
                 continue
+            fold = turn_profile.automatic(turn_profile.match(folds, n), P, quads, zip(seq[:-1], seq[1:]))
+            deg = turn_profile.degrees(fold, n)
+            if deg is None:
+                continue
+            goals[n] = fold, deg
             for v in seq:
                 held[int(v)].add(n)
         for f, q in enumerate(quads.tolist()):
@@ -477,17 +498,10 @@ class Sheets:
                     if v in held:
                         two[v][self.belongs[f]].append((P[q].mean(0) - P[v], N[f]))
         for n in sorted({n for x in held.values() for n in x}):
-            fold = next(x for k, x in folds.items() if fnmatchcase(n, k))
+            fold, deg = goals[n]
             seq = [int(v) for v in on[n]]
-            s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(P[seq], axis=0), axis=1))]
-            deg = np.atleast_1d(np.asarray(fold["turn_deg"], float))
-            goal = np.interp(s / s[-1], np.linspace(0, 1, len(deg)), deg) if len(deg) > 1 else np.full(len(seq), deg[0])
-            if len(deg) == 1:
-                fade = np.atleast_1d(fold.get("fade_mm", 0)).astype(float)
-                for f, d in zip(fade if len(fade) == 2 else np.repeat(fade, 2), (s, s[-1] - s)):
-                    if f > 0:
-                        k = np.clip(d / f, 0, 1)
-                        goal = goal * k * k * (3 - 2 * k)
+            s = fold_distances(P, seq)
+            goal = np.interp(s / max(s[-1], 1e-9), np.linspace(0, 1, len(deg)), deg) if len(deg) > 1 else deg[0] * fold_fade(s, fold.get("fade_mm", 0))
             for i, v in enumerate(seq):
                 if len(two[v]) != 2 or len(held[v]) > 1 or i in (0, len(seq) - 1):  # where three sheets meet, or two such lines, the corner follows from its lines
                     continue
@@ -507,23 +521,35 @@ class Sheets:
         return out
 
     def right_way(self, folds):
-        """A turn asked as a ridge where the lines around it leave no doubt that the metal is hollow there was only written with the wrong sign: bent that way it would
-        leave a trench on either side. Such a line keeps its degrees and takes the way its lines have. Says which: {line: degrees the sheets turn by themselves}"""
-        now, out, self.unlike = self.turns(), {}, {}
-        for n in sorted({n for v in self.bend for n in self.real[v] if isinstance(folds.get(n), dict) and folds[n].get("turn_deg") is not None}):
+        """Correct a single native sign contradicted by strong sheet evidence.
+        Named directions and sign-changing profiles stay as requested. Record their conflicts separately."""
+        now, out, self.unlike, self.turn_conflicts = self.turns(), {}, {}, {}
+        for n in sorted({n for v in self.bend for n in self.real[v]}):
+            rule = turn_profile.match(folds, n)
+            profile = turn_profile.degrees(rule, n)
+            if profile is None:
+                continue
             r = [(self.bend[v][5], now[v]) for v in self.bend if n in self.real[v]]
             if len(r) > 2 and abs(np.median([a - b for a, b in r])) > UNLIKE:
                 self.unlike[n] = [round(float(np.median(x)), 1) for x in zip(*r)]
-            r = [x for x in r if abs(x[0]) > 5]
+            explicit = rule.get("turn_kind") in ("ridge", "hollow")
+            r = [x for x in r if abs(x[0]) >= 1.5] if explicit else [x for x in r if abs(x[0]) > 5]
             if len(r) < 2:
                 continue
             ask, has = np.array(r).T
             own = float(np.average(has, weights=np.abs(ask)))
             if own * ask.sum() < 0 and abs(own) > OTHER_WAY and np.mean(np.sign(has) != np.sign(ask)) > 0.8:
-                out[n] = round(own, 1)
                 self.unlike.pop(n, None)
-                deg = folds[n]["turn_deg"]
-                folds[n] = {**folds[n], "turn_deg": [-x for x in deg] if isinstance(deg, (list, tuple)) else -deg}
+                # A named direction is deliberate. A changing profile also cannot
+                # be corrected by flipping the entire line from its average.
+                if explicit or ((profile < 0).any() and (profile > 0).any()):
+                    self.turn_conflicts[n] = [round(float(np.median(ask)), 1), round(own, 1)]
+                    continue
+                out[n] = round(own, 1)
+                corrected = np.abs(profile) * np.sign(own)
+                folds.pop(n, None)
+                folds[n] = dict(rule, turn_deg=corrected.tolist() if np.ndim(rule["turn_deg"]) else float(corrected[0]))
+                folds[n].pop("turn_kind", None)
                 for v in self.bend:
                     if n in self.real[v]:
                         self.bend[v] = (*self.bend[v][:5], -self.bend[v][5])

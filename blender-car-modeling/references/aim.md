@@ -2,6 +2,20 @@
 
 The first step after collecting photos. `trace` refines cameras but needs cameras to start from. `aim` finds them from nothing: click five to twelve named places in each photo. No wheel ellipse, no straight steering, no order of photos. A photo from straight ahead without a wheel works, because it shares places with the others.
 
+For a hand-built mesh, reuse request.json directly with [Shots](artist.md). Keep aim as the initializer when solving a more constrained case. Read the thumbnails and depth_support before re-solving. The same landmark on the same side in two near-identical frames gives little depth.
+
+### Wheel and crop evidence
+
+When a complete, unsteered outer rim is visible, add its extents to the matching view. Use the same pixel frame as clicks and label the corresponding hub. The four numbers are left, top, right and bottom. Supply the radius of the actual visible lip in mm. A tyre code gives the nominal bead seat. The lip may differ. `outset_mm` is the outward offset from the hub centre. `sigma_px` is in the original pixel frame. The following numbers illustrate the format.
+
+~~~json
+{"views":{"P1":{"rims":{"front left":{"box_px":[496,782,701,990],"radius_mm":252,"outset_mm":18,"sigma_px":3.5}}}}}
+~~~
+
+RIM_DISAGREES means to inspect occlusion, steering and which circle was measured. RIM_UNUSED means a hub has been rejected or relabelled. Wheel checks participate in the solve. They are not independent measurements.
+
+Set `views.P1.exif_crop` to true only when the original image was cropped without scaling, the EXIF size describes the original frame and the equivalent focal length is trustworthy. The prior uses the original diagonal, lens uncertainty and the room for an off-centre crop. Do not combine with f_px. A missing EXIF tag raises a diagnostic. Omit this field for resampled or unknown images.
+
 ~~~powershell
 python -B $T aim aim.json aimed
 ~~~
@@ -49,7 +63,7 @@ python -B $T aim aim.json aimed
 
 Open aim-*.jpg first. Red is what you clicked, blue where the car says it is. Yellow is the box of the data sheet, green the wheels, blue line the middle of the car, pink the horizon. If box and wheels do not sit on the car, the camera is wrong, whatever the numbers say.
 
-- left_out_px_per_1000 is the honest error: every click is predicted by a camera that never saw it. Below 6 is a good start for `trace`.
+- left_out_px_per_1000 measures sensitivity to removing a click from the camera refit. The shared 3D point still depends on the full solve. Use held_checks for independently excluded observations. A mark cannot be in clicks and hold under the same photo, name and side. Missing checks are null. All per-1000 values use the longer image dimension.
 - unsure_px_per_1000 and lens_unsure_percent say how far the camera could be off without the clicks noticing.
 - SIDES_SWAPPED: left and right were mixed up. They are exchanged for this run. Correct clicks.
 - MISREAD: one click contradicts all others and was left out. Look near expected.

@@ -3,7 +3,6 @@
 No search and no trade between neighbours, so nothing can start to wander, and a whole car takes seconds."""
 
 from collections import defaultdict
-from fnmatch import fnmatchcase
 import numpy as np
 from numpy.polynomial import legendre
 from scipy.interpolate import PchipInterpolator
@@ -13,6 +12,7 @@ from scipy.spatial import cKDTree
 import edit
 import fairing
 import law
+import turn_profile
 
 TWIN = np.array([1, -1, 1])
 
@@ -401,8 +401,8 @@ class Turned:
             if side[v] > 0:
                 rows[n].append((float(u), int(v)))
         self.where, self.side, self.middle, self.quads = where, side, middle, quads
-        rule = {n: next((v for k, v in folds.items() if fnmatchcase(n, k)), None) for n in rows}
-        asked = [n for n, f in sorted(rule.items()) if isinstance(f, dict) and f.get("turn_deg") is not None]
+        rule = {n: turn_profile.match(folds, n) for n in rows}
+        asked = [n for n, f in sorted(rule.items()) if turn_profile.degrees(f, n) is not None]
         if not asked:
             return
         faces = defaultdict(list)
@@ -450,7 +450,7 @@ class Turned:
                 got.append(((at[a] + at[b]) / 2, bend))
             got = np.array(got)
             t, fold = np.linspace(0, 1, 400), rule[n]
-            ask = np.atleast_1d(np.asarray(fold["turn_deg"], float))
+            ask = turn_profile.degrees(turn_profile.automatic(fold, P, quads, E), n)
             goal = np.interp(t, np.linspace(0, 1, len(ask)), ask) if len(ask) > 1 else np.full(400, ask[0])
             fade = np.atleast_1d(fold.get("fade_mm", 0)).astype(float)
             for f, m in zip(fade if len(fade) == 2 else np.repeat(fade, 2), (t * s[-1], (1 - t) * s[-1])):

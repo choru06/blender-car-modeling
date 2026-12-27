@@ -845,7 +845,12 @@ def main():
         np.savez(a.skin, points=P.reshape(-1, 3).astype(float) * 1000, tri=T.reshape(-1, 3), mat=M, names=np.array([m.name for m in ob.data.materials]))
         ev.to_mesh_clear()
     if a.report:
-        Path(a.report).write_text(json.dumps(measure(ob, json.loads(Path(a.lines).read_text(encoding="utf-8")))), encoding="utf-8")
+        report = measure(ob, json.loads(Path(a.lines).read_text(encoding="utf-8")))
+        if metal:
+            import contact
+
+            report["crossings"] = contact.sheet(metal)
+        Path(a.report).write_text(json.dumps(report), encoding="utf-8")
     print("LIVE", len(ob.data.polygons), "quads", len(group.objects), "lines", len(now["co"]), "points")
 
 

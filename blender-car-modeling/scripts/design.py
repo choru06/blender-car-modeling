@@ -49,6 +49,42 @@ def match(table, name):
     return table[max(hits, key=len)] if hits else None
 
 
+def compare_live(path, spec, curves, used, issues):
+    """Check the actual fitted lines against the designer's intent without a Blender restart."""
+    plan = load(path)
+    roles = {}
+    for name in sorted(used):
+        if name.startswith(("F_", "C_")):
+            continue
+        answer = match(plan["lines"], name)
+        if not answer:
+            flag(issues, "ROLE_UNKNOWN", name, "Identify what this edge does in design.lines.", "REVIEW")
+            continue
+        kind = roles[name] = answer["kind"]
+        fold = any(fnmatchcase(name, p) for p in spec.get("folds", ()))
+        gap = any(fnmatchcase(name, p) for p in spec.get("gaps", ()))
+        if kind == "gap" and (fold or not gap):
+            flag(issues, "GAP_ROLE", name, "Use the sheet for depth and cut this joint in gaps. Check any independent crease.", "REVIEW")
+        if kind == "silhouette" and (gap or fold):
+            flag(issues, "VIEW_CONTOUR", name, "A moving silhouette cannot justify a fixed gap or crease.", "REVIEW")
+        if kind in SHAPES and answer["rank"] == 1 and not fold:
+            flag(issues, "PRIMARY_FORM", name, "Confirm this major form on sections and in reflections. A broad roll may need no fold.", "REVIEW")
+    metrics = {}
+    if plan.get("measure"):
+        names = set()
+        for group in plan["measure"].get("lines", {}).values():
+            names.update([group] if isinstance(group, str) else group)
+        paths = {n: net.Path(n, curves[n], False) for n in names if n in curves}
+        metrics = proportions(plan["measure"], paths)
+    for key, seen in plan.get("seen", {}).items():
+        if key not in metrics:
+            flag(issues, "SEEN_NOT_MEASURED", key, "Provide the rails for this design ratio.", "REVIEW")
+        elif abs(metrics[key] - seen) > (3 if key.endswith("_deg") else max(0.02, abs(seen)*0.04)):
+            flag(issues, "PROPORTION_DISAGREES", key, "Check this ratio in an independent view.", "REVIEW",
+                 value=metrics[key], seen=seen)
+    return dict(roles=roles, proportions=metrics, theme=plan["theme"])
+
+
 def at_x(path, x):
     p = path.at(np.linspace(0, 1, 2001))
     i = int(np.abs(p[:, 0] - x).argmin())

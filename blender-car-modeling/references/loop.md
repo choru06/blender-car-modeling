@@ -1,5 +1,7 @@
 # The loop
 
+Compare the same photos with identical registered pixels, camera definitions, limits and measurement protocol. `before` from an older report without these identities requires a fresh baseline. A changed test, lost metric or changed reference mask cannot yield a keep recommendation. Duplicate shots and unusable frames stop before rendering. Use `major` to name important line patterns that must match an edge. An unobserved stage remains open. A body-only result cannot certify the parts stage. Reserve independent photos outside fitting and inspect the result of the actual shot.
+
 Solved cameras are the ruler of the whole project, from the first line to the last screw. `critique` puts the model back into every photo and says what is most wrong. Run it after every change, whatever was changed.
 
 ~~~powershell
@@ -36,7 +38,7 @@ What nobody drew cannot be found by looking at the drawing. So `critique` goes t
 
 creases in the report compares the jump of brightness across every fold in the photos with the same jump on the model, in the light of each photo. model_deg is how far the skin turns there now (+ ridge, - valley), lacks_deg what is missing, unsure_deg how sure that is, pieces the same every 110 mm. half_width_mm tells crisp from soft: up to 4 is crisp, 11 and more is a soft roll.
 
-- sure and more than 6 degrees off: give the line turn_deg in folds, one number or a list from start to end (model_deg + lacks_deg of the pieces). The line stays, the metal beside it bends a few mm. See [live](live.md).
+- When the reading is reliable and more than 6 degrees off, set `turn_deg` in `folds` to one number or a list from start to end (model_deg + lacks_deg of the pieces). Use signed samples on their own, or nonnegative magnitudes with `turn_kind` set to `ridge` or `hollow`. Keep the sign of every sample when a profile changes direction. See [live](live.md).
 - The photo shows a clear line and lacks_deg says nothing: up, then down again within 40 mm is a pressed step, use step_mm.
 - Four photos or fewer, or a line between narrow bands: look at it yourself. The number is a hint there.
 
@@ -70,13 +72,24 @@ What would otherwise be ten commands and a good memory is one. It builds the pla
 - **What came nearer is kept, the rest goes back.** A round that is not better as a whole mostly holds five lines that are and three that are not. Each line is judged by its own photos, before and after: those that came nearer by 0.7 mm or more go into the plan that stood, everything else stays as it was, a corner that both share stays where the staying line has it, and lines nobody can measure follow. Creases are sifted the same way by their turn. This is built and judged like any other round and is called 1-sifted, with the lines it took under did. Round creases count like any other line, and a panel in which bowls left less of a hollow keeps them.
 - **The same plan gives the same car.** car.py starts every tool with one seed, so sets are gone through in the same order each time. Without it two builds of one plan differed by 9 mm where a pane, a pillar and a spoiler meet, one roof was calm and the next one wavy, and nobody could say what a change had done. If you call a script yourself, set PYTHONHASHSEED=0.
 - **A plan that comes out of pull closes.** Two lines that cross in a corner and have been moved apart each give way by half, a line that passes one corner and ends in the next one 12 mm on counts as passing. A round that cannot be built is a round lost.
-- **A narrow panel gets its crown.** Where stands of witness runs along a pillar or a strip, the plan gets a middle line there, see ridges in [live](live.md). did names it.
+- **A narrow panel gets its crown.** Where stands of witness runs along a pillar or a strip, the plan gets a middle line there, see ridges in [live](live.md). did names it. Set `"ridges":false` to skip adding crowns. A local repair blends existing crowns and rim constraints back toward their previous positions and drops a new crown at the defect.
+- **A crease keeps its direction.** Both sifting and repair resolve the last matching fold rule. They copy the turn and its direction together, leaving the shared pattern and other lines alone. Fold keys use shell patterns. For a line named `Edge[1]`, the literal key is `Edge[[]1]`. Write `[*]` for a literal star and `[?]` for a literal question mark.
+
+### How a round earns its place
+
+The full score and the score on the original observations must both improve by at least 3 percent. The second comparison retains the original weights. Extra visible lines cannot dilute unchanged errors. A zero score tied with zero stays put. With no baseline measurements, establish a new baseline first.
+
+Compare the same joints, edges, soft crease intervals, strength stations, recorded views and opening checks. A missing reading, fewer supporting photos for a joint or turn, or a new blocking issue disqualifies the candidate. A defect on another panel or at least 60 mm from the old location counts as new, even if the total falls. The loop also rejects a local increase larger than one score unit (1.5 mm for a joint, 3 mm for a ledge or photo outline, 6 mm for a soft crease, 6 degrees for a turn). Review the reason in `rounds.json`. An accepted round can still have unresolved issues.
+
+### Reading and resuming a run
 
 - report.json, rounds: every round with joints_mm, joints_far_mm (the worst tenth), edges_mm (ledges and bevels), creases_mm (shoulder, haunch: round creases, where three photos name one place), lines_avg_mm (all of them, no line counting more than 12 mm, so that one door gap that comes 6 mm nearer is heard), outline_mm, crease_deg, bad_faces, whether everything opens, kept or not, and why. Show this table to the user as it is.
 - best/live.json and best/cameras.json: go on from here. best.body in the report is the body.
 - pictures/pairs.jpg and close.jpg: photo, first body, best body, and the places the photos like least, cut out at the same size. **Open them.** Numbers say how far, pictures say what.
 - One round takes as long as one build and about six minutes more. It may run while you sleep. With body the first build is saved.
-- A run that was cut off, or one you want to go on with: {"from": "c1", "images": ...} goes on from its best body and measures nothing twice. With plan it takes the lines you put right by hand in the meantime.
+- Resume a run with `{"from":"c1","images":"request.json"}`. Use `plan` for manual line edits and `cameras` to supply a revised camera file. Keep the earlier run and its inputs available. The loop checks the photo and camera files, drawing mode, measurement settings, body files, reports and rendered views against `observations.json` before reading saved scores. Missing or changed measurements, a damaged record or an older run without one trigger fresh measurements on the retained body. Use a new run after editing the body itself.
+- For a short trial use `"rounds":1,"pictures":false`. The latter omits the render evidence and pictures. Read `rounds.json`. Re-enable pictures for review. With `"rounds":0`, inspect the starting state only. The minute budget checks whether to start another attempt, including a half step or repair. It never interrupts a running build.
+- `BEST_BLOCKED` means the retained body has a blocking issue. `BEST_UNRESOLVED` points to outstanding local checks. `NO_HELD_VIEW` means the pull lacked an independent comparison. Inspect another angle. `--compact` shows the retained round, key measurements and two leading concerns. This command always reports `finished=false`.
 - never_read in the report names the lines no round has read. Do these by hand first: large cuts with `zoom`, `stroke`, a true width in gaps. Then start again.
 - NOTHING_BETTER, or left over things that stay where they are from round to round: moving lines does not help there. A line is missing, a corner is drawn on the wrong edge, a step is drawn as a crease. Look, draw it right, start converge again. The loop does the patience, you do the seeing.
 

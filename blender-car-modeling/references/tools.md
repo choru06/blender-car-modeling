@@ -1,5 +1,22 @@
 # Running the tools
 
+Start with `--compact` for console output. Read report.json when the short reply names an issue. Use the native tools below independently. No step requires running the example first.
+
+| Command | Use |
+|---|---|
+| `references list.json photos --compact` | [Reference selection](shape.md#collect-and-select), source tracking, missing angles, optional map subsets and verified reuse. Add `--fetch` only for named public Commons files. |
+| `mark rough.json marks --compact` | [Image-only edges](shape.md#freeze-the-drawing) for review before comparing models. Keep the original corners when uncertain. |
+| `shape pass.json q2 --previous q1 --compact` | [Exterior study](shape.md) from authored rails, saved geometry or live sheets. Use `--blend car.blend` for a native asset. Optional [joint checks](shape-joints.md). |
+| `cues selection.json views --compact` | [Scan, infer or query](cues.md). Read one contact sheet or a short answer from a saved view. Optional estimators use local weights. |
+| `relief check.json section --compact` | [Recess or raised feature](relief.md). Compare master surfaces, registered ties, local reflections or map profiles. |
+| `atlas "wheel arch" --compact` | Search [one illustrated case](atlas/index.md) by an English or Korean part name. Local PNG and open OBJ patch. No job folder. |
+| `audit pass.json check --blend car.blend` | [Check selected saved meshes](production.md#inspect-a-saved-scene) for coincident controls, tiny evaluated triangles and optional UV problems. |
+| `focus view.json check --blend model.blend` | [One authored mesh or assembly](artist.md), source wire, evaluated form, stripes and optional photo overlay. Reuse focus.npz for other views. |
+| `infer propose.json proposed` | [Transfer observed sections or place openings](infer.md). Add blend to see separate editable guides. |
+| `live body.json q2 --cage-only --previous q1` | Same control solve without Blender, evaluated checks or render. A preview stays provisional. |
+| `delta comparison.json difference` | [Skin comparison](production.md) on a fixed orthographic grid with an offline viewer. |
+| `study quarter-test` | Reproducible synthetic case, from the original four rails to Blender and reimported LODs. Inspect comparison/compare.html, retain/Live.blend and guides/Proposals.blend. |
+
 Tested on Windows, Blender 5.3.1, Python 3.14, NumPy 2.4, SciPy 1.17 and OpenCV 4.13. Host Python 3.11+ is recommended. Native scripts use Blender's own NumPy. Photo processing runs in host Python. No add-on, cloud key or network is required. Use an existing working installation, or isolate host dependencies in a project environment.
 
 ~~~powershell

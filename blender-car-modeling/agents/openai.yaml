@@ -1,4 +1,4 @@
 interface:
   display_name: "Automotive 3D Surfacing"
-  short_description: "Draw every line of a car in 3D and let the body follow the lines"
-  default_prompt: "Use $blender-car-modeling to reconstruct this car from the supplied photos. Trace cameras and all lines together, then build the body that follows those lines and show it to me."
+  short_description: "Shape and check editable vehicles against reference views"
+  default_prompt: "Use $blender-car-modeling to reconstruct this vehicle in Blender. Match the large body and glass shapes to fixed views first, then check surface flow, joints and the remaining uncertainties."

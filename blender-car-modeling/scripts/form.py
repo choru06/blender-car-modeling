@@ -9,6 +9,7 @@ import numpy as np
 from scipy.interpolate import BSpline
 from scipy.spatial import cKDTree
 from quality import check
+import turn_profile
 
 
 ROUND = 0.05
@@ -361,7 +362,7 @@ class Mold:
                     edges[e] = edges.get(e, 0) + 1
             creases = []
             for n, seq in on.items():
-                fold = next((v for k, v in folds.items() if fnmatchcase(n, k)), None)
+                fold = turn_profile.match(folds, n)
                 if n.endswith("~") or fold is None:
                     continue
                 run = [int(v) for v in seq]
@@ -378,9 +379,17 @@ class Mold:
             self.data[name] = dict(lines=lines, uv=uv, h=h, A=form.rows(uv), K=form.rules(inside, float(f.get("stiff", 0.1))), some=len(inside), Cov=np.linalg.inv(np.array([W[v] for v in lines])), trust=float(f.get("trust", 1.0)))
             said, sure, i = np.zeros(self.data[name]["A"].shape[1]), np.zeros(self.data[name]["A"].shape[1]), form.n0
             for c in form.creases:  # a turn that was read off the photos is a fact
-                fold = next((v for k, v in folds.items() if fnmatchcase(c.name, k)), None)
-                if isinstance(fold, dict) and fold.get("turn_deg") is not None:
-                    deg = np.atleast_1d(np.asarray(fold["turn_deg"], float))
+                seq = on[c.name]
+                fold = turn_profile.automatic(turn_profile.match(folds, c.name), P, quads, zip(seq[:-1], seq[1:]))
+                deg = turn_profile.degrees(fold, c.name)
+                if deg is not None:
+                    # The height axis of a fitted plane can face inwards (SVD
+                    # has no preferred sign). A ridge always points outside.
+                    if isinstance(chart, Flat):
+                        F = P[quads[face]]
+                        normal = np.cross(F[:, 2] - F[:, 0], F[:, 3] - F[:, 1]).sum(0)
+                        if chart.R[2] @ normal < 0:
+                            deg = -deg
                     said[i : i + c.n] = -np.tan(np.radians(np.interp(np.linspace(0, 1, c.n), np.linspace(0, 1, len(deg)), deg) if len(deg) > 1 else np.repeat(deg, c.n)))
                     sure[i : i + c.n], sure[i + c.n : i + 2 * c.n] = 1 / 0.01**2, 1 / 0.02**2
                 i += 2 * c.n

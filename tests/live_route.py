@@ -211,6 +211,8 @@ r = json.loads((work / "asset/report.json").read_text(encoding="utf8"))
 need({"Door_left", "Door_right", "Wheel_left", "Wheel_right"} <= set(r["pivots"]) and r["pivots"]["Door_left"][0] < -850 and abs(r["pivots"]["Wheel_left"][2] - 320) < 5 and -506 < r["pivots"]["Wheel_left"][0] < -503 and "STRETCHED" in {i["code"] for i in r["issues"]}, r["pivots"])
 need(all(o["unwrapped"] for o in r["objects"]) and r["densities"]["LOD0"]["triangles"] > 1.4 * r["densities"]["LOD1"]["triangles"], r["densities"])
 need((work / "asset/Demo_LOD0.glb").stat().st_size > 20000 and {o["name"] for o in r["objects"]} >= {"Door_left_paint", "Door_left_glass"}, [o["name"] for o in r["objects"]])
+for part in ("Door", "Wheel"):
+    need(r["pivots"][part + "_left"][1] < 0 < r["pivots"][part + "_right"][1], "Driver side naming", r["pivots"])
 # Even squares, whatever the lines do. Paint needs photos that are kept back, or nobody can tell whether it helped.
 even = car("even", dict(spec, even_mm=100), (0, 2))
 with np.load(work / "even/plan.npz") as z:

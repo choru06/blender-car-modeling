@@ -78,11 +78,13 @@ groups, wheels = ask["groups"], ask["wheels"]
 
 def home(name, y):
     for n, g in groups.items():
+        if g.get("only") and g["only"] != ("right" if y > 0 else "left"):
+            continue
         if like(name, g.get("parts") if isinstance(g.get("parts"), list) else (g.get("parts") or "").split("|") if g.get("parts") else None):
-            return (n, ("left" if y > 0 else "right") if g.get("sides") else "")
+            return (n, ("right" if y > 0 else "left") if g.get("sides") else "")
     for n, p in wheels.items():
         if like(name, p):
-            return (n, "left" if y > 0 else "right")
+            return (n, "right" if y > 0 else "left")
     return ("Body", "")
 
 
@@ -155,7 +157,7 @@ def build(level):
             if spec.get("only") and (y[i] > 0) == (spec["only"] == "left"):
                 continue
             if any(fnmatchcase(n, p) for p in str(spec.get("panels", "")).split()):
-                kind[i] = (g, ("left" if y[i] > 0 else "right") if spec.get("sides") else "")
+                kind[i] = (g, ("right" if y[i] > 0 else "left") if spec.get("sides") else "")
                 break
     sort = np.zeros(len(me.polygons), "i")
     if "kind" in me.attributes:
@@ -177,13 +179,13 @@ def build(level):
         if not len(m.polygons):
             continue
         y = np.array([p.center.y for p in m.polygons])
-        for side in (y > 0, y <= 0):
+        keys = [home(ob.name, s) for s in (1, -1)]
+        if keys[0] == keys[1]:
+            bags.setdefault(keys[0], []).append((m, ob.name))
+            continue
+        for side, k in zip((y > 0, y <= 0), keys):
             if not side.any():
                 continue
-            k = home(ob.name, y[side].mean())
-            if k[1] == "" and side.sum() < len(side):
-                bags.setdefault(k, []).append((m, ob.name))
-                break
             c = m.copy()
             only(c, side)
             bags.setdefault(k, []).append((c, ob.name))
@@ -198,9 +200,11 @@ def turned_to(how, side):
     """Local Z of the empty runs along the hinge, so that turning it about its own Z opens the part"""
     if not isinstance(how, dict):
         return np.eye(3)
-    z = np.array(how["axis"], float) * ([-1, 1, -1] if side == "right" else [1, 1, 1])
+    z = np.array(how["axis"], float) * ([-1, 1, -1] if side == "left" else [1, 1, 1])
     z /= np.linalg.norm(z)
     x = np.array([1.0, 0, 0]) - z[0] * z
+    if np.linalg.norm(x) < 1.e-8:
+        x = np.array([0., 1., 0.]) - z[1] * z
     x /= np.linalg.norm(x)
     return np.stack([x, np.cross(z, x), z], 1)
 
@@ -209,7 +213,10 @@ def pivot(P, how, side):
     if isinstance(how, dict):
         how = list(how["at"])
     if isinstance(how, list):
-        return np.array(how, float) / 1000 * [1, -1 if side == "right" else 1, 1]
+        at = np.array(how, float) / 1000
+        if side:
+            at[1] = abs(at[1]) * (1 if side == "right" else -1)
+        return at
     lo, hi = P.min(0), P.max(0)
     mid = (lo + hi) / 2
     if how == "front":
@@ -379,13 +386,16 @@ for n, (c, root) in home_scene.items():
         file = out / f"{ask['name']}_LOD{n}.{f}"
         try:
             if f == "glb":
-                bpy.ops.export_scene.gltf(filepath=str(file), export_format="GLB", use_selection=True, export_apply=False, export_yup=True)
+                bpy.ops.export_scene.gltf(filepath=str(file), export_format="GLB", use_selection=True, export_apply=False, export_yup=True, export_extras=True)
             elif f == "fbx":
                 bpy.ops.export_scene.fbx(filepath=str(file), use_selection=True, object_types={"EMPTY", "MESH"}, mesh_smooth_type="FACE", axis_forward="-Z", axis_up="Y", apply_unit_scale=True, use_custom_props=False)
             else:
                 file = file.with_suffix(".usdc")
                 bpy.ops.wm.usd_export(filepath=str(file), selected_objects_only=True)
-            files.append(file.name)
+            if file.is_file() and file.stat().st_size > 0:
+                files.append(file.name)
+            else:
+                not_written[file.name] = "The exporter did not write a file"
         except Exception as e:
             not_written[file.name] = str(e)[:200]
 json.dump(dict(stretched=stretched, objects=made, pivots=pivots, densities=densities, files=files, not_written=not_written, empty_groups=[g for g in [*groups, *wheels] if not any(k[0] == g for k in spots)], size_mm=[round(float(x) * 1000) for x in size]), open(out / "made.json", "w", encoding="utf8"))

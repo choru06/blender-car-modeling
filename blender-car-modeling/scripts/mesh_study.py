@@ -1,0 +1,269 @@
+"""In-memory previews and optional native export of an author's own millimetre quad nets."""
+
+from pathlib import Path
+
+import cv2 as cv
+import numpy as np
+
+import body_sketch as body
+import car_tools
+import shape_view
+from quality import check, read, squareness
+
+
+def _output(image, path):
+    if path is not None:
+        path = Path(path)
+        ext = path.suffix.lower()
+        check(ext in (".png", ".jpg", ".jpeg"), "Choose a new PNG or JPEG path")
+        ok, data = cv.imencode(ext, image)
+        check(ok, "Cannot encode preview")
+        with path.open("xb") as f:
+            f.write(data)
+    return image
+
+
+def _width(width):
+    check(type(width) is int and 32 <= width <= 4096, "Use a preview width of 32..4096 pixels")
+
+
+class Study:
+    """Snapshot named patches for guide-only review. Only save_blend starts Blender."""
+
+    def __init__(self, reference, *, dimensions=None, geometry_frame="axles"):
+        path = Path(reference).resolve(strict=True)
+        ref = read(path)
+        self._base = path.parent
+        self._dimensions = body.check_dimensions(ref.get("dimensions", dimensions))
+        check(dimensions is None or dimensions == self._dimensions, "Reference dimensions differ")
+        self._shift = body.axle_shift(self._dimensions, geometry_frame)
+        self._views = ref.get("views")
+        check(isinstance(self._views, dict), "Expected a shape reference with views")
+        for v in self._views.values():
+            check(v.get("use", "guide") in ("guide", "check"), "use must be guide or check")
+        self._parts = {}
+        self._model = None
+
+    def add(
+        self, name, points, quads, role="body", material="paint", owner="body", mirror=False, smooth=True
+    ):
+        """Add a snapshot. A reflected copy is opt-in and reverses winding."""
+        check(
+            all(isinstance(s, str) and s.strip() for s in (name, role, material, owner)),
+            "Supply part name, role, material and owner",
+        )
+        check(name not in self._parts and not name.endswith("~"), "Use unique names without a trailing ~")
+        check(type(mirror) is bool and type(smooth) is bool, "mirror and smooth are booleans")
+        p, q = car_tools._net(points, quads)
+        parts = [body.Part(name, role, material, owner, p.copy(), q.copy(), smooth=smooth)]
+        if mirror:
+            check(p[:, 1].min() >= -0.05 and p[:, 1].max() > 0.05, name + ": mirror requires a +Y half")
+            parts.append(body.reflected(parts[0]))
+        self._parts.update((part.name, part) for part in parts)
+        self._model = None
+        return self
+
+    def grid(self, sheet, out, name=None, *, closed=False, **options):
+        """Use car_tools.grid on a (rows, stations, 3) sheet."""
+        if name is None:
+            i = len(self._parts) + 1
+            while f"grid{i}" in self._parts:
+                i += 1
+            name = f"grid{i}"
+        return self.add(name, *car_tools.grid(sheet, out, closed=closed), **options)
+
+    def _packed(self):
+        if self._model is None:
+            data = body.pack(self._parts.values())
+            data["points"][:, 0] += self._shift
+            self._model = data
+        return self._model
+
+    def save_blend(self, path, *, palette=None, blender="blender"):
+        """Write a fresh, editable .blend in an isolated process and return its absolute Path."""
+        from study_export import save
+
+        return save(self, path, palette, blender)
+
+    def _guides(self, names, *, features=False):
+        # Retain check camera and image identity checks, never prepare held marks.
+        specs = {}
+        for name, v in self._views.items():
+            held = v.get("use") == "check"
+            if held or name in names:
+                specs[name] = v if features and not held else dict(v, features={})
+        cases = shape_view.prepare(self._packed(), specs, self._dimensions, self._base)
+        return [case for case in cases if case[3] == "guide"]
+
+    def _measured_rows(self):
+        names = {k for k, v in self._views.items() if v.get("use") != "check" and v.get("features")}
+        if not names:
+            return []
+        cases = self._guides(names, features=True)
+        return shape_view.evaluate(self._packed()["points"], cases)
+
+    def scores(self):
+        """Contour error per 1000 px of original width. Empty if no guide has marks."""
+        return shape_view.scores(self._measured_rows())
+
+    def probe(self, *names):
+        """Cache the rest of a guide assembly for repeated, local vertex trials."""
+        from study_probe import Probe
+
+        return Probe(self, names)
+
+    def diagnose(self, limit=5, *, samples=False):
+        """Return leading guide corrections and optionally each signed sample. Never inspect held marks."""
+        check(type(limit) is int and limit >= 0 and type(samples) is bool, "Use a nonnegative limit and boolean samples")
+        rows = self._measured_rows()
+        report = dict(scores=shape_view.scores(rows), first=[])
+        if samples:
+            report["samples"] = {}
+        # body.pack appends every named patch as a contiguous block. Indices
+        # refer to the author's own rows (including a reflected instance).
+        parts = list(self._parts.values())
+        starts = np.cumsum([0] + [len(p.points) for p in parts])
+        for row in rows:
+            info = row["info"]
+            view, feature = info["view"], info["feature"]
+            wanted = np.flatnonzero(row["ok"])
+            axis = "xy"[row["j"]]
+            scale = 1000.0 / row["cam"].size[0]
+
+            def sample(k):
+                pair = row["ends"][k]
+                j = int(np.searchsorted(starts, pair[0], side="right")) - 1
+                p = parts[j]
+                w = row["fraction"][k]
+                weights = np.array([1 - w, w])
+                active = weights > 1e-9
+                return dict(
+                    index=int(wanted[k]), part=p.name, owner=p.owner,
+                    vertices=(pair[active] - starts[j]).tolist(), weights=np.round(weights[active], 7).tolist(),
+                    near_mm=np.round(row["xyz"][k], 2).tolist(),
+                    shift_px=round(float(-row["err"][k]), 3),
+                    shift_per_1000=round(float(-row["err"][k] * scale), 4),
+                )
+
+            entry = dict(view=view, feature=feature, axis=axis, missing=info["missed"], state=info["state"])
+            if len(wanted):
+                entry.update(sample(int(np.argmax(abs(row["err"])))), p95=info["p95"], move=info["sense"])
+            if entry["missing"]:
+                entry["first_missing"] = int(np.flatnonzero(~row["ok"])[0])
+            report["first"].append(entry)
+            if samples:
+                trace = [None] * len(row["ok"])
+                for k, i in enumerate(wanted):
+                    trace[i] = sample(k)
+                report["samples"].setdefault(view, {})[feature] = trace
+        report["first"].sort(key=lambda x: (not x["missing"], -abs(x.get("shift_per_1000", 0))))
+        report["first"] = report["first"][:limit]
+        return report
+
+    def _faces(self):
+        # pack emits all 012 triangles, then all 023 triangles *within each part*.
+        labels, start = [], 0
+        for part in self._parts.values():
+            end = start + len(part.quads)
+            block = np.arange(start, end, dtype=np.int32)
+            labels.extend((block, block))
+            start = end
+        return np.concatenate(labels)
+
+    def overlay(self, view, path=None, *, width=720, wire=False, alpha=0.28):
+        """One calibrated guide in BGR. Set alpha=0 for just the outline on a photo."""
+        _width(width)
+        check(view in self._views and self._views[view].get("use") != "check", "Choose a guide view")
+        check(0 <= alpha <= 1, "Use opacity in [0,1]")
+        _, cam, photo, _, _ = self._guides({view})[0]
+        image, ids = shape_view.preview(self._packed(), cam, width, mask_only=photo is not None and not alpha)
+        hit = ids >= 0
+        if photo is not None:
+            src = cv.imdecode(np.fromfile(photo, np.uint8), cv.IMREAD_COLOR)
+            check(src is not None and src.shape[1::-1] == cam.size, "Guide image size changed")
+            scale = width / cam.size[0]
+            base = cv.resize(src, None, fx=scale, fy=scale, interpolation=cv.INTER_AREA)
+            if alpha:
+                mixed = cv.addWeighted(base, 1 - alpha, image, alpha, 0)
+                cv.copyTo(mixed, hit.astype(np.uint8), base)
+            image = base
+        if wire:
+            face = np.append(self._faces(), np.int32(-1))[ids]
+            edge = np.zeros_like(hit)
+            edge[:, 1:] = face[:, 1:] != face[:, :-1]
+            edge[1:] |= face[1:] != face[:-1]
+            image[edge] = (38, 48, 52)
+        contour = cv.morphologyEx(hit.astype(np.uint8), cv.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
+        image[contour > 0] = (206, 145, 10)
+        return _output(image, path)
+
+    def _renderer(self, width, wire):
+        from focus import fields, frame, wire as draw_wire
+        from shell_net import normals
+
+        _width(width)
+        data = self._packed()
+        p, t = data["points"], data["tri"]
+        size = (width, round(0.66 * width))
+        if wire:
+            mesh = (p, t, self._faces())
+        else:
+            n = normals(p, data["quads"])[t]
+            flat = ~data["smooth"][data["part"]]
+            if flat.any():
+                a, b, c = p[t[flat]].transpose(1, 0, 2)
+                n[flat] = np.cross(b - a, c - a)[:, None]
+            mesh = (p, t, n)
+
+        def draw(azimuth, elevation):
+            camera, axes, _ = frame({"from": [azimuth, elevation]}, p, size, {})
+            if wire:
+                return draw_wire(mesh, camera, axes, size)
+            return fields(mesh, camera, axes, size, 25)[0]
+
+        return draw
+
+    def render(self, path=None, *, width=720, azimuth=225, elevation=14, wire=False):
+        """Auto-framed orthographic clay or visible quad wire study. Angles in degrees."""
+        check(np.isfinite([azimuth, elevation]).all(), "Use finite angles")
+        return _output(self._renderer(width, wire)(azimuth, elevation), path)
+
+    def contact_sheet(self, *, tile=360, wire=False):
+        """Four in-memory views with shared normals or quad labels. Tile width in pixels."""
+        draw = self._renderer(tile, wire)
+        height = round(0.66 * tile)
+        sheet = np.empty((2 * height, 2 * tile, 3), np.uint8)
+        for i, angles in enumerate(((225, 14), (45, 14), (270, 0), (270, 90))):
+            y, x = (i // 2) * height, (i % 2) * tile
+            dst = sheet[y : y + height, x : x + tile]
+            try:
+                dst[:] = draw(*angles)
+            except ValueError as exc:
+                # A single flat patch can be invisible exactly edge-on.
+                if not str(exc).startswith("No geometry in this view"):
+                    raise
+                dst[:] = (40, 35, 31)
+        return sheet
+
+    def topology(self, min_corner=0.3):
+        """Return affected source parts and their worst local quad. No duplicate mirror hints."""
+        check(0 <= min_corner < 1, "min_corner must be in [0,1)")
+        hints = {}
+        for name, part in self._parts.items():
+            if name.endswith("~"):
+                continue
+            p, q = part.points, part.quads
+            s = squareness(p, q)
+            i = int(s.argmin())
+            if s[i] > 0 and s[i] >= min_corner:
+                continue
+            hints[name] = dict(
+                quads=len(q),
+                folded=int((s <= 0).sum()),
+                poor=int(((s > 0) & (s < min_corner)).sum()),
+                minimum=round(float(s[i]), 5),
+                face=i,
+                vertices=q[i].tolist(),
+                at_mm=p[q[i]].mean(0).round(2).tolist(),
+            )
+        return hints

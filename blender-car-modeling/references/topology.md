@@ -1,5 +1,7 @@
 # The net: model it as a person would
 
+Start with [routing decisions by feature](routing.md) or the [visual reference index](wire-studies.md). On direct Blender work use [focus](artist.md). For live jobs `flow` can take `"metrics_only":true` to skip six pictures. Inspect topology.issues for Blender base-face indices, panel names and XYZ in mm. Both halves are checked. Open boundaries can be intended. Folded or degenerate quads, duplicate faces, inconsistent winding, split vertex fans and non-manifold edges need local investigation. An aspect ratio above 8 or an area jump above 4 is a review cue, especially on broad paint. A narrow return may justify both. `pair_counts` gives the denominator for gap alignment. No available pairs means facing is null.
+
 A good net is not a dense net. It says with few squares how the metal runs, so subdivision stays calm and a colleague can go on working with it. `live` lays it by itself when even_mm is set, and says in report.json under net what it did. You give the panels, it does the rest. Know the rules anyway, because a poor panel plan cannot be repaired by any net.
 
 ## What a modeller does, and what the tool does for it

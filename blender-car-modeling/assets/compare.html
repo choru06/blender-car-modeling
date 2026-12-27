@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>외판 비교 · Surface review</title>
+<style>
+*{box-sizing:border-box} :root{color-scheme:light;--ink:#16252e;--muted:#596a74;--line:#cdd5d7;--teal:#007a71;--hot:#ae531d}
+body{margin:0;background:#f4f6f5;color:var(--ink);font:15px/1.55 "Segoe UI","Malgun Gothic",sans-serif;letter-spacing:-.02em}main{width:min(1300px,94%);margin:0 auto 40px}
+header,nav,.toolbar,.right,.tag,.range,.read,.small{display:flex;align-items:center;gap:14px;flex-wrap:wrap}header{padding:19px 0;border-bottom:1px solid var(--line);justify-content:space-between}
+.tag,b,output,.metric,button{font-variant-numeric:tabular-nums}.tag{font-size:11px;font-weight:700;letter-spacing:.13em;gap:10px}
+.mark{height:16px;width:29px;background:repeating-linear-gradient(114deg,var(--teal) 0 4px,transparent 4px 7px);transform:skew(-12deg)}
+#info{color:var(--muted);font:12px/1.4 Consolas,monospace}
+h1{font-size:clamp(25px,3vw,38px);margin:24px 0 5px;line-height:1.2;letter-spacing:-.049em}p{margin:5px 0 19px;color:var(--muted)}
+.summary{display:grid;grid-template-columns:repeat(4,1fr);padding:18px 0;border-block:1px solid var(--line);gap:20px}
+.metric{padding:0 6px 1px 17px;border-left:1px solid var(--line)}.metric:first-child{border-left:0;padding-left:0}
+.metric span,.small,figcaption,.range{color:var(--muted);font-size:13px}.metric b{display:block;font-size:clamp(21px,2.3vw,32px);line-height:1.35;font-weight:600;letter-spacing:-.045em}.metric em{font-size:14px;font-weight:400;font-style:normal;letter-spacing:0}
+.metric:nth-child(2) b{color:var(--teal)}.toolbar{justify-content:space-between;margin:20px 0 13px}nav{gap:3px;background:#e1e7e6;padding:3px;border-radius:8px}
+button{font:inherit;font-size:13px;font-weight:600;cursor:pointer;background:transparent;color:#4a5d62;border:0;padding:7px 14px;border-radius:6px}
+button[aria-pressed=true]{background:#183039;color:white}input{accent-color:var(--teal)}.views{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+figure{margin:0;min-width:0}.panel{background:#122230;border-radius:10px;overflow:hidden}.read{justify-content:space-between;color:#c6d2d6;font:12px/1.3 Consolas,monospace;gap:6px;margin:0 15px;padding:13px 0}.read strong{font:600 14px/1.2 "Malgun Gothic",sans-serif;color:white}
+canvas{display:block;width:100%}.field{height:clamp(177px,20vw,274px);cursor:crosshair;touch-action:pan-y}#legend{padding:10px 0 16px;font-size:12px;color:var(--muted)}
+section{background:white;border:1px solid var(--line);border-radius:10px;padding:15px 18px 16px}.top{display:flex;gap:20px;justify-content:space-between;align-items:center;flex-wrap:wrap}
+#curve{height:192px;margin:4px 0 8px}.range input{flex:1;min-width:120px}.range output{min-width:92px;text-align:right;font-family:Consolas,monospace}
+.label::before{content:"";display:inline-block;margin:0 6px 3px 0;width:18px;height:3px;background:currentColor}.a{color:var(--hot)}.b{color:var(--teal)}
+footer{padding-top:13px;font-size:12px;line-height:1.7;color:var(--muted)}#state{font-size:12px;display:inline-block;letter-spacing:.06em;color:var(--teal)}
+@media(max-width:760px){main{width:92%}.summary{grid-template-columns:1fr 1fr;gap:14px}.metric:nth-child(odd){border-left:0;padding:0}.views{grid-template-columns:1fr;gap:8px}.right{width:100%}.right input[type=range]{flex:1}.top{gap:6px}#curve{height:170px}p{font-size:13px}.field{height:170px}.tag{font-size:10px}#info{font-size:11px}section{padding-inline:10px}nav{max-width:100%}button{font-size:12px;padding:7px 12px}}
+</style>
+<main>
+<header><div class="tag"><span class="mark"></span> AUTOMOTIVE SURFACING &nbsp; / &nbsp; DELTA</div><div id="info"></div></header>
+<h1>절단 전 외판과 얼마나 달라졌나</h1>
+<p id="intro"></p>
+<div class="summary">
+<div class="metric"><span id="aLabel"></span><b id="a"></b></div>
+<div class="metric"><span>현재 오차 · 95백분위</span><b id="b"></b></div>
+<div class="metric"><span>현재 최대 오차</span><b id="peak"></b></div>
+<div class="metric"><span>공통 측정점</span><b id="count"></b></div>
+</div>
+<div class="toolbar"><nav aria-label="보기 방식"><button data-mode="stripe" aria-pressed="true">반사띠</button><button data-mode="error" aria-pressed="false">깊이 차이</button><button data-mode="normal" aria-pressed="false">법선 변화</button><button data-mode="shape" aria-pressed="false">곡면</button></nav>
+<div class="right"><label for="light">조명 각도</label><input type="range" id="light" min="-90" max="90" value="24"><output id="degrees" for="light">24°</output>
+<label><input type="checkbox" id="net"> 케이지</label></div></div>
+<div class="views">
+<figure class="panel"><div class="read"><strong id="prev"></strong><span id="ma"></span></div><canvas id="left" class="field" aria-label="비교 대상 외판"></canvas></figure>
+<figure class="panel"><div class="read"><strong>현재 외판</strong><span id="mb"></span></div><canvas id="right" class="field" aria-label="현재 외판"></canvas></figure></div>
+<div id="legend"></div>
+<section>
+<div class="top"><strong>같은 단면의 깊이 차이 <small>· mm</small></strong><div class="small"><span class="label a" id="lineA"></span><span class="label b">현재</span><span id="probe"></span></div></div>
+<canvas id="curve" aria-label="기준면 대비 단면 오차 그래프"></canvas>
+<div class="range"><label for="level" id="axis">단면 위치</label><input type="range" id="level" min="0"><output id="location" for="level"></output></div>
+</section>
+<footer><b id="state"></b> <span id="note"></span><br>반사띠는 샘플 깊이의 기울기에서 계산한 진단용 표시다. 케이지 선은 제어망을 정투영한 것이며, 가림 처리를 하지 않는다. 실제 틈 폭과 모서리, 재질, 실사 일치도는 별도로 확인한다.</footer>
+</main>
+<script>
+"use strict";
+const D=/*DATA*/null;
+const $=id=>document.getElementById(id), [nx,ny]=D.samples, [u0,v0,u1,v1]=D.box_mm, dx=(u1-u0)/(nx-1), dy=(v1-v0)/(ny-1);
+const old=D.scores.before?"before":"master", leftName=old==="before"?"수정 전":"기준 외판";
+let mode="stripe", row=Math.floor(ny/2), col=Math.floor(nx/2);
+const heatLimit=Math.max(.01,D.scores.body.max_mm,D.scores.before?.max_mm||0);
+const slopeLimit=Math.max(.01,D.scores.body.normal_max_deg||0,D.scores.before?.normal_max_deg||0);
+const num=v=>v.toLocaleString("ko-KR"), unit=v=>v.toFixed(3)+' <em>mm</em>';
+$("prev").textContent=$("lineA").textContent=leftName;
+$("info").textContent=D.view.toUpperCase()+"   /   "+D.material.toUpperCase()+"   /   "+nx+" × "+ny;
+$("aLabel").textContent=leftName+" 오차 · 95백분위";
+$("a").innerHTML=unit(D.scores.before?.p95_mm||0);$("b").innerHTML=unit(D.scores.body.p95_mm);
+$("peak").innerHTML=unit(D.scores.body.max_mm);$("count").innerHTML=num(D.measured)+' <em>/ '+num(D.total)+'</em>';
+$("intro").textContent="같은 방향에서 본 "+num(u1-u0)+" × "+num(v1-v0)+" mm 영역이다. 기준 외판과의 시선 방향 거리 차이를 비교한다.";
+$("state").textContent=D.status;
+$("state").style.color=D.status==="PASS"?"#007a71":"#aa421b";
+$("note").textContent=(D.limit_mm==null?"깊이 허용값 미지정":"최대 깊이 차이 허용값 "+D.limit_mm+" mm")+(D.normal_limit_deg==null?"":" · 최대 법선 방향 변화 허용값 "+D.normal_limit_deg+"°")+" · 측정 제외 "+num(D.total-D.measured)+"개 · 선택한 영역에만 적용된다.";
+$("level").max=ny-1;$("level").value=row;
+const depth=(k,x,y)=>D.grid[k][Math.max(0,Math.min(ny-1,y))*nx+Math.max(0,Math.min(nx-1,x))];
+function diff(k,x,y){let a=depth(k,x,y);return a==null?null:a-depth("master",x,y)}
+function field(k,x,y){const i=Math.min(nx-2,Math.floor(x)),j=Math.min(ny-2,Math.floor(y)),a=x-i,b=y-j;
+const A=depth(k,i,j),B=depth(k,i+1,j),C=depth(k,i,j+1),E=depth(k,i+1,j+1);
+if(A==null||B==null||C==null||E==null)return null;
+return (A*(1-a)+B*a)*(1-b)+(C*(1-a)+E*a)*b}
+function size(c){const r=c.getBoundingClientRect(),dpr=Math.min(2,window.devicePixelRatio||1);c.width=Math.round(r.width*dpr);c.height=Math.round(r.height*dpr);return [c.width,c.height,c.getContext("2d"),dpr]}
+function render(id,k){const c=$(id), [w,h,g,px]=size(c),im=g.createImageData(w,h), a=+$("light").value*Math.PI/180,cs=Math.cos(a),sn=Math.sin(a);
+const vals=D.grid[k],sx=[],sy=[];
+for(let j=0;j<ny;j++)for(let i=0;i<nx;i++){
+let p=depth(k,i,j),x1=depth(k,i+1,j)??p,x0=depth(k,i-1,j)??p,y1=depth(k,i,j+1)??p,y0=depth(k,i,j-1)??p;
+sx.push((x1-x0)/(dx*(i>0&&i<nx-1?2:1)));sy.push((y1-y0)/(dy*(j>0&&j<ny-1?2:1)))}
+function interp(A,i,j,u,v){let z=i+j*nx;return (A[z]*(1-u)+A[z+1]*u)*(1-v)+(A[z+nx]*(1-u)+A[z+nx+1]*u)*v}
+for(let t=0;t<h;t++)for(let s=0;s<w;s++){let x=(nx-1)*s/(w-1),y=(ny-1)*(1-t/(h-1)),i=Math.min(nx-2,Math.floor(x)),j=Math.min(ny-2,Math.floor(y)), u=x-i,v=y-j;
+let z=field(k,x,y),r,b,G;
+const deg=D.angles[k][Math.round(y)*nx+Math.round(x)];
+if(z==null||(mode==="normal"&&deg==null)){r=G=b=((t+s)%16<2)?91:40}
+else if(mode==="normal"){const f=Math.sqrt(deg/slopeLimit);r=20+225*f;G=43+140*f;b=56+16*f}
+else if(mode==="error"){
+const e=(z-field("master",x,y))/heatLimit,f=Math.min(1,Math.sqrt(Math.abs(e)));r=21+f*(e>0?233:20);G=41+f*(e>0?117:163);b=54+f*(e>0?7:183);
+}else{const gx=interp(sx,i,j,u,v),gy=interp(sy,i,j,u,v),m=(gx*cs+gy*sn)/(1+gx*gx+gy*gy);
+const shine=mode==="stripe"?(.5+.5*Math.tanh(4.5*Math.sin(240*m))):Math.pow(Math.max(0,1-4*Math.abs(m-.035)),3);
+r=27+shine*184;G=48+shine*181;b=63+shine*170}
+let o=4*(s+t*w);im.data[o]=r;im.data[o+1]=G;im.data[o+2]=b;im.data[o+3]=255}
+g.putImageData(im,0,0);
+if($("net").checked){g.lineWidth=.9*px;g.strokeStyle="#d7993f";g.beginPath();for(let [a,b] of D.wire[k]){g.moveTo((a[0]-u0)*w/(u1-u0),(v1-a[1])*h/(v1-v0));g.lineTo((b[0]-u0)*w/(u1-u0),(v1-b[1])*h/(v1-v0))}g.stroke()}
+g.strokeStyle="#fcdb5f";g.lineWidth=1.4*px;const x=col/(nx-1)*w,y=(1-row/(ny-1))*h;g.beginPath();g.moveTo(0,y);g.lineTo(w,y);g.stroke();
+g.beginPath();g.fillStyle="#ffdf64";g.arc(x,y,4*px,0,Math.PI*2);g.fill();g.strokeStyle="#132530";g.stroke();
+const val=mode==="normal"?D.angles[k][row*nx+col]:diff(k,col,row);$(id==="left"?"ma":"mb").textContent=val==null?"N/A":mode==="normal"?val.toFixed(3)+"°":(val>0?"+":"")+val.toFixed(3)+" mm"}
+function chart(){const [w,h,g,dpr]=size($("curve"));const l=56*dpr,b=w-14*dpr,mid=(h-13*dpr)/2,half=h/2-29*dpr;
+const lim=heatLimit<1?Math.ceil(heatLimit*10)/10:Math.ceil(heatLimit);
+let fx=i=>l+(b-l)*i/(nx-1), fy=v=>mid-half*v/lim;
+g.font=12*dpr+"px Consolas,monospace";g.textAlign="right";g.textBaseline="middle";
+for(let v of [-lim,-lim/2,0,lim/2,lim]){g.fillStyle="#65747a";g.fillText(Number(v.toFixed(3)).toString(),l-9*dpr,fy(v));g.strokeStyle=v===0?"#93a6aa":"#e3e9e8";g.lineWidth=dpr;g.beginPath();g.moveTo(l,fy(v));g.lineTo(b,fy(v));g.stroke()}
+for(let [k,ink] of [[old,"#b45d29"],["body","#007a71"]]){g.strokeStyle=ink;g.lineWidth=2.4*dpr;g.beginPath();let start=true;
+for(let i=0;i<nx;i++){let v=diff(k,i,row);if(v==null){start=true;continue}if(start)g.moveTo(fx(i),fy(v));else g.lineTo(fx(i),fy(v));start=false}g.stroke()}
+g.textAlign="center";for(let j=0;j<=4;j++){let u=j/4;g.fillStyle="#65747a";g.fillText(Math.round(u0+(u1-u0)*u),Math.min(w-20*dpr,fx(u*(nx-1))),h-9*dpr)}
+g.strokeStyle="#8c979c";g.lineWidth=dpr;g.setLineDash([4*dpr,3*dpr]);g.beginPath();g.moveTo(fx(col),fy(-lim));g.lineTo(fx(col),fy(lim));g.stroke()}
+function draw(){render("left",old);render("right","body");chart();
+$("probe").textContent="U "+(u0+col*dx).toFixed(1)+" mm";$("location").textContent="V "+(v0+row*dy).toFixed(1)+" mm";
+$("degrees").textContent=$("light").value+"°";$("light").disabled=["error","normal"].includes(mode);
+$("legend").textContent=(mode==="normal"?"밝을수록 기준 대비 법선 변화가 크다. 두 화면은 0 ~ "+slopeLimit.toFixed(3)+"° 범위를 공유한다. 인접한 네 점으로 추정한 현재 변화의 95백분위는 "+(D.scores.body.normal_p95_deg==null?"측정 불가":D.scores.body.normal_p95_deg.toFixed(3)+"°")+"다. 빗금은 측정에서 제외했다.":mode==="error"?"주황은 기준보다 가까운 곳, 파랑은 먼 곳이다. 두 화면에 같은 색 범위 ±"+heatLimit.toFixed(2)+" mm를 적용한다.":"조명 각도를 바꾸면 곡면의 기울기가 급변하는 위치를 확인할 수 있다.")+"  화면을 누르면 해당 단면의 값이 표시된다."}
+let queued=false;function refresh(){if(!queued){queued=true;requestAnimationFrame(()=>{queued=false;draw()})}}
+for(const b of document.querySelectorAll("button[data-mode]"))b.onclick=()=>{mode=b.dataset.mode;for(const k of document.querySelectorAll("button[data-mode]"))k.setAttribute("aria-pressed",String(k===b));refresh()};
+$("light").oninput=$("net").onchange=refresh;$("level").oninput=e=>{row=+e.target.value;refresh()};
+for(const id of ["left","right"])$(id).onclick=e=>{const r=e.target.getBoundingClientRect();row=Math.round((1-(e.clientY-r.top)/r.height)*(ny-1));col=Math.round((e.clientX-r.left)/r.width*(nx-1));$("level").value=row;refresh()};
+window.addEventListener("resize",refresh);draw();
+</script></html>

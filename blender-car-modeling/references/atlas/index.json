@@ -1,0 +1,815 @@
+[
+  {
+    "id": "body",
+    "title": "차체 기본망",
+    "keywords": [
+      "전체 차체",
+      "베이스메쉬",
+      "기본망",
+      "블록아웃",
+      "base mesh",
+      "body shell",
+      "blockout"
+    ],
+    "decision": "한 줄을 움직였을 때 어느 덩어리가 따라와야 하는가?",
+    "move": "먼저 바퀴 중심·카울·루프 정점·리어 끝을 맞춘다. 문손잡이와 그릴을 가린 뒤 단면으로 볼륨을 결정한다.",
+    "obs": "Ebal의 1단계에서는 옆유리 자리와 아치가 이미 비어 있고 측면에 긴 행이 남는다. 다음 단계는 같은 차의 반사를 보여 준다. Alias 예시에서도 후드와 측면의 행 방향이 다르다.",
+    "risk": "차량 전후가 함께 부풀면 국소 오차를 고치기 전에 평면도 폭 변화를 다시 본다.",
+    "verify": "섭디 전과 후에 같은 앞·옆·뒤 사선으로 보고, 실루엣이 맞아도 도어 중앙 반사띠가 역전되면 단면을 수정한다.",
+    "refs": [
+      "design",
+      "sheets",
+      "cage"
+    ],
+    "note": "민트색은 검토할 행이다. 선 간격과 개수는 실측값이 아니다.",
+    "images": [
+      {
+        "label": "Ebal Studios · Base mesh",
+        "page": "https://www.ebalstudios.com/blog/modeling-cars-polygons",
+        "src": "https://images.squarespace-cdn.com/content/v1/586b5c5b29687fbf8b601a98/1484124247531-FFIPZUUH4J21TYIWB4JR/Base%2BMesh"
+      },
+      {
+        "label": "Ebal Studios · Subdivision / reflection",
+        "page": "https://www.ebalstudios.com/blog/modeling-cars-polygons",
+        "src": "https://images.squarespace-cdn.com/content/v1/586b5c5b29687fbf8b601a98/1484124309391-6AKFH5E8SWZT6DHC5VF0/Subdivided%2BMesh"
+      },
+      {
+        "label": "Alias Sub-D · Behance",
+        "page": "https://www.behance.net/gallery/241179567/ALIAS-SUB-D-MODELING",
+        "src": "https://mir-s3-cdn-cf.behance.net/project_modules/1400_webp/a6e74f241179567.6950efb358857.jpg"
+      }
+    ],
+    "legend": [
+      "긴 행은 큰 면을 조절한다",
+      "기본망과 반사 검사는 한 쌍이다"
+    ]
+  },
+  {
+    "id": "arch",
+    "title": "휠 아치와 펜더",
+    "keywords": [
+      "휠아치",
+      "휠하우스",
+      "휀더",
+      "펜더",
+      "머드가드",
+      "fender",
+      "wheel arch",
+      "wheel well",
+      "arch lip",
+      "앞 휠 아치",
+      "뒷 휠 아치",
+      "휠 아치 립",
+      "후륜 펜더"
+    ],
+    "decision": "관찰한 선은 개구부인가, 플레어의 정점인가, 별도 몰딩인가?",
+    "move": "립의 안쪽·바깥쪽과 플레어 정점을 서로 다른 단면점으로 둔다. 아치 꼭대기와 양 끝을 먼저 고정하고, 정면에서는 돌출 폭을 따로 확인한다.",
+    "obs": "GT-R 앞 펜더에서는 아치 위를 따르던 행이 뒤쪽 사선과 만난다. Mini 제작 과정은 바퀴 둘레에서 도어 방향으로 이어 가는 중간 단계를 보여 준다.",
+    "risk": "아치 전체를 동심원으로 밀면 도어 쪽 행이 한 점에 몰린다. 뒤쪽의 평탄한 띠에서 전환하거나 몰딩을 분리한다.",
+    "verify": "바퀴를 가리고 전사선과 낮은 측면에서 립이 끊기는지 확인한다. 아치 정점 위 폴은 한 행 옮긴 안과 반사를 비교한다.",
+    "refs": [
+      "topology",
+      "making",
+      "parts"
+    ],
+    "note": "윗부분은 전환을 보기 위한 단순 패치다. 실제 펜더의 코너 각도는 사진으로 정한다.",
+    "images": [
+      {
+        "label": "AaronAnnuscheit · GT-R R35 / WIP",
+        "page": "https://blenderartists.org/t/nissan-gt-r-r35/571719?page=4",
+        "src": "https://blenderartists.org/uploads/default/original/4X/8/d/9/8d94edb789797bc2e6f93d4dbd63cbc2904968ce.png"
+      },
+      {
+        "label": "serdialCGI · Mini One First / WIP",
+        "page": "https://polycount.com/discussion/201557/wip-car-mini-one-first-modeling-and-texturing-for-videogames",
+        "src": "https://us.v-cdn.net/5021068/uploads/editor/j5/0rqnt4yr97w6.jpg"
+      },
+      {
+        "label": "TurboSmooth Pro · panel study",
+        "page": "https://www.scriptspot.com/3ds-max/scripts/turbosmooth-pro?page=1",
+        "src": "https://mariussilaghi.com/images/turbosmooth-pro-05.jpg"
+      }
+    ],
+    "legend": [
+      "안쪽 행은 개구부를 따른다",
+      "바깥쪽 행은 펜더로 풀린다"
+    ]
+  },
+  {
+    "id": "door",
+    "title": "도어 파팅라인",
+    "keywords": [
+      "도어",
+      "문짝",
+      "파팅라인",
+      "패널갭",
+      "단차",
+      "도어틈",
+      "door gap",
+      "shut line",
+      "panel gap",
+      "door",
+      "seam"
+    ],
+    "decision": "같은 장력의 외판이 갈라지는가, 실제 단차가 있는가?",
+    "move": "같은 외판이면 먼저 분할 전 면을 보관한다. 가로 특성선 교점과 갭 양쪽의 대응점을 묶고 립·벽은 각 파트로 돌린다.",
+    "obs": "Ebal의 측면 확대에서 세로 틈 양쪽으로 긴 가로 흐름이 보인다. M3 후사선에서는 뒤 도어와 아치가 가까워도 별도 윤곽이 읽힌다.",
+    "risk": "틈을 따라 긴 골이 생기면 선의 깊이와 외판의 깊이가 뒤섞였는지 본다. 실제 면 단차가 보이면 양쪽 법선을 억지로 통일하지 않는다.",
+    "verify": "절단 전후 같은 단면을 겹친다. 갭 중앙이 아닌 양쪽 접선 바깥에서 반사를 비교하고, 끝에서만 폭이 변하는지도 본다.",
+    "refs": [
+      "live",
+      "cutting",
+      "topology"
+    ],
+    "note": "좌우 두 조각과 열려 있는 틈만 표현했다. 실제 벽과 플랜지는 포함하지 않았다.",
+    "images": [
+      {
+        "label": "Ebal Studios · Base mesh",
+        "page": "https://www.ebalstudios.com/blog/modeling-cars-polygons",
+        "src": "https://images.squarespace-cdn.com/content/v1/586b5c5b29687fbf8b601a98/1484124247531-FFIPZUUH4J21TYIWB4JR/Base%2BMesh"
+      },
+      {
+        "label": "Ebal Studios · Fender & bumper",
+        "page": "https://www.ebalstudios.com/blog/modeling-cars-polygons",
+        "src": "https://images.squarespace-cdn.com/content/v1/586b5c5b29687fbf8b601a98/1484124355675-1LAHXEH7TYNS7T56RB9P/Final%2BMesh%2BWire"
+      },
+      {
+        "label": "BMW M3 Sedan · Superhive",
+        "page": "https://superhivemarket.com/products/car---bmw-m3-sedan-2025",
+        "src": "https://assets.superhivemarket.com/store/productimage/733241/image/cbb6cf5ca72df5d5afe6238b003a8cfe.png"
+      }
+    ],
+    "legend": [
+      "서로 공유하지 않는 두 경계",
+      "가로 행의 높이를 대응시킨다"
+    ]
+  },
+  {
+    "id": "handle",
+    "title": "손잡이와 오목한 컵",
+    "keywords": [
+      "손잡이",
+      "도어캐치",
+      "핸들컵",
+      "리세스",
+      "door handle",
+      "handle cup",
+      "recess",
+      "handle",
+      "도어 손잡이",
+      "문손잡이",
+      "도어 핸들",
+      "플러시 핸들"
+    ],
+    "decision": "그립 아래가 실제로 파였는가, 매립형 덮개만 있는가?",
+    "move": "외판을 먼저 확정한다. 바깥선·가장 낮은 단면·복귀선을 구분하고 깊이를 옆 사선에서 읽는다. 그립은 별도 부품으로 남긴다.",
+    "obs": "Ebal 손잡이 확대에서는 타원형 컵 외곽과 별도 그립에 밀도가 집중된다. 911의 위쪽 시점에서는 손잡이 위치가 창 하단과 뒤쪽 볼륨 사이에 놓인다.",
+    "risk": "손잡이의 촘촘한 줄을 문 전체로 연장하지 않는다. 매립식이면 닫힌 상태의 이음선부터 맞추고 근거 없는 컵을 만들지 않는다.",
+    "verify": "그립을 숨긴 상태에서 반사띠를 가로로 움직인다. 움푹 팬 영역 밖까지 고리가 남으면 바깥 복귀 행을 조정한다.",
+    "refs": [
+      "parts",
+      "live",
+      "gloss"
+    ],
+    "note": "연습망은 컵의 입구와 안쪽 벽까지만 표현한다. 그립과 바닥이 빠진 단면 예시다.",
+    "images": [
+      {
+        "label": "Ebal Studios · Door handle",
+        "page": "https://www.ebalstudios.com/blog/modeling-cars-polygons",
+        "src": "https://images.squarespace-cdn.com/content/v1/586b5c5b29687fbf8b601a98/1484124405735-Z3BMKJL42SGNO4PMLJY1/Final%2BMesh%2BDoor%2BHandle"
+      },
+      {
+        "label": "Creator 3D · Carrera 4S",
+        "page": "https://www.renderhub.com/creator-3d/porsche-911-carrera-4s-coupe-991-2016",
+        "src": "https://www.renderhub.com/creator-3d/porsche-911-carrera-4s-coupe-991-2016/porsche-911-carrera-4s-coupe-991-2016-17.jpg"
+      }
+    ],
+    "legend": [
+      "국부 컵 주변에만 행을 더한다",
+      "복귀 행 바깥의 반사를 확인한다"
+    ]
+  },
+  {
+    "id": "glass",
+    "title": "유리와 필러",
+    "keywords": [
+      "옆유리",
+      "측창",
+      "유리",
+      "윈도우",
+      "필러",
+      "에이필러",
+      "비필러",
+      "씨필러",
+      "창틀",
+      "DLO",
+      "greenhouse",
+      "glass",
+      "window",
+      "pillar",
+      "weatherstrip",
+      "A필러",
+      "B필러",
+      "C필러",
+      "D필러",
+      "사이드 윈도우",
+      "A pillar",
+      "B pillar",
+      "C pillar",
+      "D pillar"
+    ],
+    "decision": "검은 영역은 투명 유리인가, 프릿인가, 차체를 덮은 장식인가?",
+    "move": "옆유리 개구부와 실제 투명부를 따로 잰다. 폭이 좁아지는 쪽은 긴 띠를 모서리에서 나누고, 양쪽 경계의 굽는 위치를 맞춘다.",
+    "obs": "R8의 앞 사선에서 지붕과 앞유리의 줄이 구분된다. 911의 긴 후방 창 아치와 M3의 분할된 옆유리는 뒤쪽 창 끝을 서로 다르게 처리한다.",
+    "risk": "뾰족한 창 끝으로 모든 행을 수렴시키면 음영이 접힌다. 작은 끝단 면을 만들거나 프레임 안에서 행 수를 줄인다.",
+    "verify": "유리만 숨겨 개구부를 확인한다. 정면에서 좌우 기울기, 위에서 유리와 루프 레일의 간격, 사선에서 창 끝 두께를 본다.",
+    "refs": [
+      "design",
+      "dress",
+      "topology"
+    ],
+    "note": "이 패치는 개구부만 보여 준다. 유리와 실은 별도의 조립 부품이다.",
+    "images": [
+      {
+        "label": "Pauline Mariotti · Audi R8 / front",
+        "page": "https://www.behance.net/gallery/51469743/Audi-R8-Maya-model",
+        "src": "https://mir-s3-cdn-cf.behance.net/project_modules/max_1200/5bf8b051469743.590dabf24dd53.jpg"
+      },
+      {
+        "label": "Creator 3D · Carrera 4S",
+        "page": "https://www.renderhub.com/creator-3d/porsche-911-carrera-4s-coupe-991-2016",
+        "src": "https://www.renderhub.com/creator-3d/porsche-911-carrera-4s-coupe-991-2016/porsche-911-carrera-4s-coupe-991-2016-17.jpg"
+      },
+      {
+        "label": "BMW M3 Sedan · Superhive",
+        "page": "https://superhivemarket.com/products/car---bmw-m3-sedan-2025",
+        "src": "https://assets.superhivemarket.com/store/productimage/733241/image/cbb6cf5ca72df5d5afe6238b003a8cfe.png"
+      }
+    ],
+    "legend": [
+      "개구부의 바깥 테두리",
+      "유리와 프레임을 구분한다"
+    ]
+  },
+  {
+    "id": "roof",
+    "title": "루프와 뒷유리",
+    "keywords": [
+      "루프",
+      "지붕",
+      "루프레일",
+      "뒷유리",
+      "앞유리",
+      "윈드실드",
+      "카울",
+      "roof",
+      "windshield",
+      "windscreen",
+      "backlight",
+      "cowl"
+    ],
+    "decision": "중앙 크라운이 납작한가, 카메라 높이 때문에 낮아 보이는가?",
+    "move": "중앙·루프 레일·유리 상단을 앞뒤로 연결한 뒤 앞·중간·뒤 횡단면의 높이를 확인한다. 레일과 스포일러는 본체 크라운을 확정한 뒤 다룬다.",
+    "obs": "높은 후사선의 911에서 루프가 뒷유리 가장자리까지 길게 이어진다. Ebal의 베이스는 지붕 중앙이 성기고 R8 후사선은 유리 외곽을 별도의 선으로 읽을 수 있다.",
+    "risk": "중앙 미러 이음이 솟으면 중앙과 첫 옆 행의 기울기부터 확인한다. 스포일러 끝을 지붕 단면으로 쓰지 않는다.",
+    "verify": "전면과 상부에서 중심 반사띠가 V자로 꺾이는지 본다. 사선의 유리 위 경계까지 원래 실루엣이 유지돼야 한다.",
+    "refs": [
+      "first-pass",
+      "sheets",
+      "design"
+    ],
+    "note": "민트색은 검토할 행이다. 선 간격과 개수는 실측값이 아니다.",
+    "images": [
+      {
+        "label": "Creator 3D · Carrera 4S",
+        "page": "https://www.renderhub.com/creator-3d/porsche-911-carrera-4s-coupe-991-2016",
+        "src": "https://www.renderhub.com/creator-3d/porsche-911-carrera-4s-coupe-991-2016/porsche-911-carrera-4s-coupe-991-2016-17.jpg"
+      },
+      {
+        "label": "Ebal Studios · Base mesh",
+        "page": "https://www.ebalstudios.com/blog/modeling-cars-polygons",
+        "src": "https://images.squarespace-cdn.com/content/v1/586b5c5b29687fbf8b601a98/1484124247531-FFIPZUUH4J21TYIWB4JR/Base%2BMesh"
+      },
+      {
+        "label": "Audi R8 2008 · TurboSquid",
+        "page": "https://www.turbosquid.com/3d-models/3d-audi-r8-2008-model-1895301",
+        "src": "https://p.turbosquid.com/ts-thumb/8l/RsHOnb/T3/w2/jpg/1652116956/1920x1080/fit_q87/e256a472c4e50f28fefc436786b226e20ddadf0f/w2.jpg"
+      }
+    ],
+    "legend": [
+      "중심선을 길게 유지한다",
+      "레일로 갈수록 단면을 확인한다"
+    ]
+  },
+  {
+    "id": "crease",
+    "title": "숄더와 캐릭터라인",
+    "keywords": [
+      "캐릭터라인",
+      "숄더",
+      "어깨선",
+      "벨트라인",
+      "주름",
+      "접힘선",
+      "언더컷",
+      "crease",
+      "shoulder",
+      "beltline",
+      "character line",
+      "undercut",
+      "fade"
+    ],
+    "decision": "선이 사라지는가, 가장 강한 꺾임이 다른 면으로 넘어가는가?",
+    "move": "정점과 바로 아래 뿌리를 구분한다. 시작·최대·소멸점의 세 단면을 먼저 맞춘다. 강도가 줄어도 필요한 행은 보통 행으로 이어 간다.",
+    "obs": "Ebal의 앞 펜더 확대에서 가로선 주위로 행 방향이 달라진다. SL 65 작업 화면에는 측면의 긴 줄이 강조돼 있고 머스탱에서는 앞뒤 펜더와 문 중간의 굴곡이 다르다.",
+    "risk": "하이라이트 한 줄만 보고 날을 세우지 않는다. 두 시점에서 위치가 움직이면 굽은 면의 반사일 수 있다.",
+    "verify": "같은 각도의 조명에서 선의 시작과 끝에 점 모양 딤플이 없는지 본다. 반사 폭과 꺾이는 방향을 별도로 비교한다.",
+    "refs": [
+      "design",
+      "strokes",
+      "live"
+    ],
+    "note": "민트색은 검토할 행이다. 선 간격과 개수는 실측값이 아니다.",
+    "images": [
+      {
+        "label": "Ebal Studios · Fender & bumper",
+        "page": "https://www.ebalstudios.com/blog/modeling-cars-polygons",
+        "src": "https://images.squarespace-cdn.com/content/v1/586b5c5b29687fbf8b601a98/1484124355675-1LAHXEH7TYNS7T56RB9P/Final%2BMesh%2BWire"
+      },
+      {
+        "label": "niebieski · SL 65 AMG / WIP",
+        "page": "https://blenderartists.org/t/sl-65-amg-black-series-a/606722",
+        "src": "https://blenderartists.org/uploads/default/original/4X/c/1/4/c14f33a78b7d8592acdef316e6a86f1dc91f690a.jpg"
+      },
+      {
+        "label": "podshyvalov · Mustang GT",
+        "page": "https://www.renderhub.com/podshyvalov/ford-mustang-gt-2015",
+        "src": "https://www.renderhub.com/podshyvalov/ford-mustang-gt-2015/ford-mustang-gt-2015-09.jpg"
+      }
+    ],
+    "legend": [
+      "정점과 뿌리를 구분한다",
+      "행을 유지하며 강도만 줄인다"
+    ]
+  },
+  {
+    "id": "lamp",
+    "title": "전조등과 렌즈",
+    "keywords": [
+      "램프",
+      "헤드램프",
+      "헤드라이트",
+      "전조등",
+      "렌즈",
+      "DRL",
+      "headlamp",
+      "headlight",
+      "lamp",
+      "lens",
+      "헤드라이트 코너",
+      "전면 램프"
+    ],
+    "decision": "외곽이 닫힌 포켓인가, 아래 덕트와 연결된 한 개구부인가?",
+    "move": "렌즈와 도장면이 만나는 윤곽을 먼저 잰다. 닫힌 경우 둘레 행을 배치하고, 열린 경우 덕트와 공유하는 코너를 먼저 정한다.",
+    "obs": "911 GT3 RS에는 둥근 렌즈를 감싸는 행이 보인다. Artura는 아래쪽으로 열린 비대칭 형태이고 R8은 가는 사각형과 흡기구가 맞닿는다.",
+    "risk": "발광 그래픽을 도장면의 경계로 쓰면 외곽이 줄어든다. 렌즈·실·하우징의 깊이를 별도 단면에서 결정한다.",
+    "verify": "불을 끈 상태의 정면과 사선에서 렌즈 외곽과 범퍼 립의 앞뒤 순서를 확인한다. 내부 LED는 그 뒤에 추가한다.",
+    "refs": [
+      "strokes",
+      "parts",
+      "designs"
+    ],
+    "note": "민트색은 검토할 행이다. 선 간격과 개수는 실측값이 아니다.",
+    "images": [
+      {
+        "label": "SQUIR · 911 GT3 RS",
+        "page": "https://www.renderhub.com/squir/porsche-911-gt3rs-2023-lowpoly",
+        "src": "https://cdn.renderhub.com/squir/porsche-911-gt3rs-2023-lowpoly/porsche-911-gt3rs-2023-lowpoly-34.jpg"
+      },
+      {
+        "label": "SQUIR · McLaren Artura",
+        "page": "https://www.renderhub.com/squir/mclaren-artura-2022-lowpoly",
+        "src": "https://www.renderhub.com/squir/mclaren-artura-2022-lowpoly/mclaren-artura-2022-lowpoly-34.jpg"
+      },
+      {
+        "label": "ArchVisions · R8 V10 Plus",
+        "page": "https://blenderartists.org/t/finished-audi-r8-v10-plus-render/1385052",
+        "src": "https://blenderartists.org/uploads/default/optimized/4X/0/b/6/0b6e8f2a4967d561cdaa38780cab43294e47d235_2_690x388.jpeg"
+      }
+    ],
+    "legend": [
+      "도장면과 렌즈의 접선",
+      "안쪽 행은 하우징으로 돌아간다"
+    ]
+  },
+  {
+    "id": "intake",
+    "title": "그릴과 흡기 덕트",
+    "keywords": [
+      "공기흡입구",
+      "흡기구",
+      "덕트",
+      "그릴",
+      "에어인테이크",
+      "범퍼",
+      "grille",
+      "grill",
+      "duct",
+      "bumper",
+      "intake",
+      "air vent"
+    ],
+    "decision": "검은 부분은 막힌 장식판인가, 뒤쪽 벽을 볼 수 있는 통로인가?",
+    "move": "입구 립과 뒤 단면을 독립적으로 계획한다. 외판 격자는 립을 돌아가게 하고 망·핀은 다른 부품으로 둔다. 안쪽 벽의 방향은 낮은 사선으로 결정한다.",
+    "obs": "Ebal 범퍼 확대에는 개구부 주변을 돌아가는 줄이 보인다. Aston Martin Valor는 가로 선반 아래로 깊은 입구가 있고 R8 후면은 외곽과 작은 망 패턴이 겹친다.",
+    "risk": "사선 모서리 하나에 그릴 셀까지 맞추면 범퍼가 당겨진다. 망을 잠시 제거하고 입구부터 읽는다.",
+    "verify": "낮은 각도에서 립 뒤가 막히거나 바닥을 뚫지 않는지 확인한다. 노출을 올려 벽의 실제 깊이를 본다.",
+    "refs": [
+      "parts",
+      "making",
+      "corner-review"
+    ],
+    "note": "민트색은 검토할 행이다. 선 간격과 개수는 실측값이 아니다.",
+    "images": [
+      {
+        "label": "Ebal Studios · Fender & bumper",
+        "page": "https://www.ebalstudios.com/blog/modeling-cars-polygons",
+        "src": "https://images.squarespace-cdn.com/content/v1/586b5c5b29687fbf8b601a98/1484124355675-1LAHXEH7TYNS7T56RB9P/Final%2BMesh%2BWire"
+      },
+      {
+        "label": "SQUIR · Aston Martin Valor",
+        "page": "https://www.renderhub.com/squir/aston-martin-valor-2024-low-poly",
+        "src": "https://www.renderhub.com/squir/aston-martin-valor-2024-low-poly/aston-martin-valor-2024-low-poly-31.jpg"
+      },
+      {
+        "label": "Elle Gee · R8 / class project",
+        "page": "https://www.behance.net/gallery/73023413/Hard-Surface-Modeling-Class-Audi-R8",
+        "src": "https://mir-s3-cdn-cf.behance.net/project_modules/hd_webp/a2ad1473023413.5bfc1d64a087c.jpg"
+      }
+    ],
+    "legend": [
+      "입구의 코너를 먼저 놓는다",
+      "셀 패턴은 외판과 분리한다"
+    ]
+  },
+  {
+    "id": "tail",
+    "title": "테일램프와 트렁크",
+    "keywords": [
+      "후미등",
+      "테일램프",
+      "테일게이트",
+      "트렁크",
+      "리어범퍼",
+      "뒤범퍼",
+      "후면",
+      "리어램프",
+      "tail lamp",
+      "taillight",
+      "tailgate",
+      "trunk",
+      "rear bumper",
+      "decklid",
+      "테일 라이트",
+      "리어 램프",
+      "후면 램프",
+      "tail light"
+    ],
+    "decision": "등의 그래픽 끝과 패널이 실제로 끝나는 곳이 같은가?",
+    "move": "후면 정투상에서 높이와 좌우 위치를 맞추고 상부·후사선에서 깊이를 정한다. 코너 전후에 단면을 두고 가로 띠와 범퍼 하단을 따로 연결한다.",
+    "obs": "911 후면은 긴 램프와 하단 배기 포켓의 밀도가 다르다. 머스탱은 뒤 펜더로 넘어가는 행과 가로 램프가 보이고 R8은 덕트가 모서리를 감싼다.",
+    "risk": "정후면에서 수평으로 보이는 선만으로 깊이를 정하지 않는다. 리플렉터나 배기구의 밀도를 테일게이트까지 올리지 않는다.",
+    "verify": "후사선에서 램프 외곽이 차체로 들어가는 지점과 갭의 연속성을 확인한다. 하단 포켓은 아래쪽에서 한 번 더 본다.",
+    "refs": [
+      "designs",
+      "strokes",
+      "cutting"
+    ],
+    "note": "민트색은 검토할 행이다. 선 간격과 개수는 실측값이 아니다.",
+    "images": [
+      {
+        "label": "W modeling studio · 911 Turbo S",
+        "page": "https://www.renderhub.com/w-modeling-studio/porsche-911-carrera-turbo-s-aero-hq-2026-3d-model",
+        "src": "https://cdn.renderhub.com/w-modeling-studio/porsche-911-carrera-turbo-s-aero-hq-2026-3d-model/porsche-911-carrera-turbo-s-aero-hq-2026-3d-model-42.jpg?v=2"
+      },
+      {
+        "label": "podshyvalov · Mustang / rear",
+        "page": "https://www.renderhub.com/podshyvalov/ford-mustang-2015",
+        "src": "https://www.renderhub.com/podshyvalov/ford-mustang-2015/ford-mustang-2015-10.jpg"
+      },
+      {
+        "label": "Pauline Mariotti · Audi R8 / rear",
+        "page": "https://www.behance.net/gallery/51469743/Audi-R8-Maya-model",
+        "src": "https://mir-s3-cdn-cf.behance.net/project_modules/max_1200/3f1ed751469743.590dabf1ab2f2.jpg"
+      }
+    ],
+    "legend": [
+      "긴 가로 띠를 먼저 정렬한다",
+      "코너 이후의 깊이는 사선으로 확인한다"
+    ]
+  },
+  {
+    "id": "fuel",
+    "title": "주유구와 충전구",
+    "keywords": [
+      "주유구",
+      "충전구",
+      "주유구커버",
+      "견인고리",
+      "원형덮개",
+      "fuel door",
+      "charge port",
+      "charging flap",
+      "tow cover",
+      "inset",
+      "충전 포트",
+      "charging port",
+      "fuel flap"
+    ],
+    "decision": "한쪽에만 있는 도장 덮개인가, 반대편에도 같은 구멍이 있는가?",
+    "move": "원래 곡률을 저장하고 외부 블록 둘레와 안쪽 루프의 정점 수를 먼저 맞춘다. 힌지와 립이 필요하면 독립 부품으로 둔다.",
+    "obs": "911 전사선에서 원형 덮개가 앞 펜더 주 볼륨 안에 놓인다. Ebal의 손잡이 확대는 짧은 폐곡선 근처와 주변 외판의 밀도 차이를 비교하기 좋다. 덮개 내부 망은 사진으로 확정할 수 없다.",
+    "risk": "점 수를 맞추려고 가는 살을 중심 한 점에 모으지 않는다. 반대편 형상은 확인한 경우에만 복제한다.",
+    "verify": "비껴 보는 반사에서 덮개 둘레 밖에 도넛 형태 굴곡이 없는지, 닫았을 때 단차와 틈 폭이 맞는지 본다.",
+    "refs": [
+      "wire",
+      "live",
+      "asset"
+    ],
+    "note": "민트색은 검토할 행이다. 선 간격과 개수는 실측값이 아니다.",
+    "images": [
+      {
+        "label": "911 Carrera S · polygon modeling",
+        "page": "https://www.behance.net/gallery/98213507/Porsche-911-Carrera-S-Polygon-modeling-%282019%29",
+        "src": "https://mir-s3-cdn-cf.behance.net/project_modules/max_1200/c293f098213507.5ed7306506d72.png"
+      },
+      {
+        "label": "Ebal Studios · Door handle",
+        "page": "https://www.ebalstudios.com/blog/modeling-cars-polygons",
+        "src": "https://images.squarespace-cdn.com/content/v1/586b5c5b29687fbf8b601a98/1484124405735-Z3BMKJL42SGNO4PMLJY1/Final%2BMesh%2BDoor%2BHandle"
+      }
+    ],
+    "legend": [
+      "사각 블록에서 원형으로 전환",
+      "안쪽 뚜껑은 독립 부품이다"
+    ]
+  },
+  {
+    "id": "hood",
+    "title": "보닛과 파워돔",
+    "keywords": [
+      "후드",
+      "보닛",
+      "본넷",
+      "파워돔",
+      "보닛벤트",
+      "hood",
+      "bonnet",
+      "power dome",
+      "hood vent"
+    ],
+    "decision": "능선이 봉우리인가, 눌린 단차인가, 실제 구멍인가?",
+    "move": "앞끝·바퀴 중심 위·카울의 횡단면에서 봉우리와 골을 짝지어 본다. 측면에서 폭과 소멸 길이를 확인하고 루버 구멍은 나중에 낸다.",
+    "obs": "R8의 전면은 후드에 긴 줄이 뻗는다. 911은 루버 둘레가 국소적으로 달라지고 머스탱은 넓은 중앙과 양쪽 능선이 구분된다.",
+    "risk": "평면도에서 평행해도 실제 단차가 같다는 뜻은 아니다. 후드 전체에 촘촘한 지지선을 복제하지 않는다.",
+    "verify": "정중앙과 사선에서 반사띠가 양쪽 능선을 넘는 순서를 본다. 루버를 숨겨도 원래 볼륨이 남아야 한다.",
+    "refs": [
+      "sheets",
+      "corner-review",
+      "live"
+    ],
+    "note": "민트색은 검토할 행이다. 선 간격과 개수는 실측값이 아니다.",
+    "images": [
+      {
+        "label": "Elle Gee · R8 / class project",
+        "page": "https://www.behance.net/gallery/73023413/Hard-Surface-Modeling-Class-Audi-R8",
+        "src": "https://mir-s3-cdn-cf.behance.net/project_modules/hd_webp/acc22f73023413.5bfc1d64a22d4.jpg"
+      },
+      {
+        "label": "SQUIR · 911 GT3 RS",
+        "page": "https://www.renderhub.com/squir/porsche-911-gt3rs-2023-lowpoly",
+        "src": "https://cdn.renderhub.com/squir/porsche-911-gt3rs-2023-lowpoly/porsche-911-gt3rs-2023-lowpoly-34.jpg"
+      },
+      {
+        "label": "Mustang GT 2024 · TurboSquid",
+        "page": "https://www.turbosquid.com/3d-models/ford-mustang-gt-2024-3d-model-1980996",
+        "src": "https://p.turbosquid.com/ts-thumb/zd/7Y1TqP/DJ/fmgt_2023_26/jpg/1667217094/1920x1080/fit_q87/5ea6844810412c61a689adf49c886bc18d15d350/fmgt_2023_26.jpg"
+      }
+    ],
+    "legend": [
+      "중앙 폭과 양쪽 능선을 구분한다",
+      "카울로 향하는 강도를 살핀다"
+    ]
+  },
+  {
+    "id": "pole",
+    "title": "폴과 밀도 전환",
+    "keywords": [
+      "폴배치",
+      "폴",
+      "핀칭",
+      "울렁임",
+      "밀도전환",
+      "별점",
+      "정점가수",
+      "pole",
+      "pinching",
+      "pinch",
+      "edge flow",
+      "valence",
+      "5-pole",
+      "3-pole",
+      "폴 위치",
+      "극점",
+      "폴대",
+      "핀치",
+      "edge termination"
+    ],
+    "decision": "문제는 폴 자체인가, 급격한 간격 변화나 잘못된 단면인가?",
+    "move": "경계가 아닌 정점에서 연결 엣지를 센다. 3·5 전환 후보를 저곡률 구간으로 한 행 옮긴 안과 원안을 같은 세분화 단계로 비교한다.",
+    "obs": "Ebal은 큰 면에서 국소 형상으로 넘어갈 때 행이 방향을 바꾼다. Blender Artists의 보닛 사례는 코너 음영 문제를, Frank Polygon은 곡면 안의 개구부를 단계별로 보여 준다. 후자는 일반 하드서피스 예시다.",
+    "risk": "모든 폴을 없애려고 광택이 긴 면을 가로질러 줄을 추가하지 않는다. 폴 수만으로 품질을 판정하지 않는다.",
+    "verify": "와이어를 끈 상태에서 반사띠를 두 방향으로 움직여 점 모양 찌그러짐을 찾는다. 아래 도해는 독립적으로 계산한 연결 예시다.",
+    "refs": [
+      "topology",
+      "polish",
+      "gloss"
+    ],
+    "note": "오렌지색 숫자는 경계를 제외한 차수다. 3과 5가 각각 두 개다.",
+    "images": [
+      {
+        "label": "Ebal Studios · Fender & bumper",
+        "page": "https://www.ebalstudios.com/blog/modeling-cars-polygons",
+        "src": "https://images.squarespace-cdn.com/content/v1/586b5c5b29687fbf8b601a98/1484124355675-1LAHXEH7TYNS7T56RB9P/Final%2BMesh%2BWire"
+      },
+      {
+        "label": "Blender Artists · pole shading discussion",
+        "page": "https://blenderartists.org/t/topology-poles-bad/689315",
+        "src": "https://blenderartists.org/uploads/default/original/4X/2/6/f/26f6d24d2b2f8ab4b8df6ec96b123504d7f2f3ba.jpg"
+      },
+      {
+        "label": "Frank Polygon · opening study",
+        "page": "https://polycount.com/discussion/221392/sketchbook-frank-polygon/p2",
+        "src": "https://us.v-cdn.net/5021068/uploads/SS23O2DDQ9KC/front.jpg"
+      }
+    ],
+    "legend": [
+      "주황 점의 숫자는 내부 정점 차수다",
+      "밀도 전환의 위치를 비교한다"
+    ]
+  },
+  {
+    "id": "sill",
+    "title": "사이드실과 사이드 블레이드",
+    "keywords": [
+      "로커패널",
+      "사이드실",
+      "사이드스커트",
+      "스커트",
+      "사이드블레이드",
+      "클래딩",
+      "몰딩",
+      "rocker",
+      "sill",
+      "skirt",
+      "side blade",
+      "moulding",
+      "cladding",
+      "사이드 스텝",
+      "사이드 씰"
+    ],
+    "decision": "아래쪽의 검은 선이 돌출된 커버인가, 외판이 안으로 접힌 그림자인가?",
+    "move": "윗선과 아랫선의 국소 폭을 재고, 하단 말림과 노출 면을 별도 행으로 잡는다. 다른 재질이면 경계를 공유하는 별도 조각으로 둔다.",
+    "obs": "두 R8 사례에서 도어 뒤 블레이드가 아래쪽 띠와 만난다. 머스탱에는 차체 하부를 가로지르는 길고 좁은 띠가 보인다.",
+    "risk": "폭이 일정한 트림의 양쪽을 독립적으로 추적하면 물결이 생긴다. 한쪽을 기준으로 두고 실측한 구간에서만 폭을 바꾼다.",
+    "verify": "낮은 사선에서 전후 단부가 아치 립과 닿는지 확인한다. 길쭉한 쿼드의 종횡비는 단면과 반사도 함께 보고 판단한다.",
+    "refs": [
+      "live",
+      "making",
+      "parts"
+    ],
+    "note": "민트색은 검토할 행이다. 선 간격과 개수는 실측값이 아니다.",
+    "images": [
+      {
+        "label": "Pauline Mariotti · Audi R8 / front",
+        "page": "https://www.behance.net/gallery/51469743/Audi-R8-Maya-model",
+        "src": "https://mir-s3-cdn-cf.behance.net/project_modules/max_1200/5bf8b051469743.590dabf24dd53.jpg"
+      },
+      {
+        "label": "ArchVisions · R8 V10 Plus",
+        "page": "https://blenderartists.org/t/finished-audi-r8-v10-plus-render/1385052",
+        "src": "https://blenderartists.org/uploads/default/optimized/4X/0/b/6/0b6e8f2a4967d561cdaa38780cab43294e47d235_2_690x388.jpeg"
+      },
+      {
+        "label": "podshyvalov · Mustang GT",
+        "page": "https://www.renderhub.com/podshyvalov/ford-mustang-gt-2015",
+        "src": "https://www.renderhub.com/podshyvalov/ford-mustang-gt-2015/ford-mustang-gt-2015-09.jpg"
+      }
+    ],
+    "legend": [
+      "긴 띠는 양쪽의 대응을 유지한다",
+      "단부에서만 폭을 바꾼다"
+    ]
+  },
+  {
+    "id": "wheel",
+    "title": "휠과 스포크",
+    "keywords": [
+      "휠",
+      "스포크",
+      "림",
+      "휠캡",
+      "허브",
+      "바퀴",
+      "타이어",
+      "wheel",
+      "rim",
+      "spoke",
+      "hub",
+      "tyre",
+      "tire",
+      "휠 스포크",
+      "바퀴 림"
+    ],
+    "decision": "몇 개의 독립된 팔이 반복되며 갈림은 허브에 가까운가, 림에 가까운가?",
+    "move": "제원으로 축과 타이어 단면을 맞춘 뒤 한 반복 구간에서 루트·갈림·림 연결부를 만든다. 반복 경계의 정점 수와 각도를 맞춘 다음 복제한다.",
+    "obs": "BBS LM-R 자료는 베이스 메시로 표시돼 있고, RE-V7은 허브 쪽으로 갈라지는 팔이 보인다. Volk Rays 와이어에서는 림의 원주 방향과 배럴 깊이 방향이 구분된다.",
+    "risk": "원주 세그먼트를 볼트 구멍까지 그대로 흘려 넣지 않는다. 림과 타이어의 회전축이 같은지 확인한다.",
+    "verify": "정면에서 이음새를 점검하고 비스듬히 돌려 배럴과 캘리퍼가 겹치지 않는지 본다. 도해는 한 구간의 배치를 나타낸다.",
+    "refs": [
+      "parts",
+      "asset",
+      "photos"
+    ],
+    "note": "림·허브와 스포크는 구조 설명용으로 분리한 상태다. 일체형 주조 휠은 반복 경계와 접합부를 다시 설계한다.",
+    "images": [
+      {
+        "label": "BBS LM-R · base mesh",
+        "page": "https://www.cgtrader.com/3d-models/car/sport-car/bbs-lm-r-rim-3d-model",
+        "src": "https://img-new.cgtrader.com/items/4206495/54d406b17c/bbs-lm-r-rim-3d-model-3d-model-54d406b17c.jpg"
+      },
+      {
+        "label": "BBS RE-V7 · Superhive",
+        "page": "https://superhivemarket.com/products/bbs-re-v7-forged-wheel",
+        "src": "https://assets.superhivemarket.com/store/productimage/888334/image/xlarge-60c0c76a8e375402078cad53e392f049.jpg"
+      },
+      {
+        "label": "impulse99 · Volk Rays 21A",
+        "page": "https://www.renderhub.com/impulse99/volk-rays-21a",
+        "src": "https://cdn.renderhub.com/impulse99/volk-rays-21a/volk-rays-21a-12.jpg"
+      }
+    ],
+    "legend": [
+      "반복 구간 끝의 정점을 대응시킨다",
+      "림과 허브 사이의 연결을 확인한다"
+    ]
+  },
+  {
+    "id": "mirror",
+    "title": "사이드미러",
+    "keywords": [
+      "사이드미러",
+      "백미러",
+      "미러하우징",
+      "거울",
+      "mirror housing",
+      "side mirror",
+      "wing mirror",
+      "mirror",
+      "사이드 미러",
+      "미러 스템"
+    ],
+    "decision": "유리 둘레와 뒷덮개 분할선이 같은 선인가?",
+    "move": "유리를 바라보는 각도에서 개구부를 정하고 위에서 셸 깊이를 잡는다. 스템의 단면 수는 셸 둘레와 별도로 정한다.",
+    "obs": "같은 미러의 앞·뒤 와이어를 보면 유리 테두리 안에는 넓은 격자가 있고 뒤 셸은 목 부분으로 좁아진다. ViperJr3D 예시는 프레임과 스템의 분리를 보여 준다.",
+    "risk": "유리 쪽의 가는 지지 루프를 스템까지 연장하면 목이 꺾인다. 조립 경계가 있으면 나누고 일체형이면 완만한 면에서 전환한다.",
+    "verify": "정면과 후면에서 실루엣을 뒤집어 확인한다. 접힘축과 유리 가장자리 틈이 보이는 낮은 시점을 추가한다.",
+    "refs": [
+      "parts",
+      "wire",
+      "making"
+    ],
+    "note": "예제는 개구부 패치만 포함한다. 스템 형상은 원작 앞뒤 이미지를 대조한다.",
+    "images": [
+      {
+        "label": "Passenger mirror · face",
+        "page": "https://www.turbosquid.com/3d-models/3d-car-passenger-side-mirror-black-1969602",
+        "src": "https://p.turbosquid.com/ts-thumb/lr/EMHact/wo/car_passenger_side_mirror_black_361/jpg/1665143815/1920x1080/turn_fit_q99/62d20c90c544ef34079bf2d5ee52a9ad96213450/car_passenger_side_mirror_black_361-1.jpg"
+      },
+      {
+        "label": "Passenger mirror · shell",
+        "page": "https://www.turbosquid.com/3d-models/3d-car-passenger-side-mirror-black-1969602",
+        "src": "https://p.turbosquid.com/ts-thumb/lr/EMHact/Y4/carpassengersidemirrorblackvray3dmodel025/jpg/1665144101/1920x1080/fit_q87/b2e6b70741c22f849edd0e9dd79a5d7960dd7581/carpassengersidemirrorblackvray3dmodel025.jpg"
+      },
+      {
+        "label": "ViperJr3D · Mirror 04",
+        "page": "https://www.renderhub.com/viperjr3d/car-mirror-04",
+        "src": "https://cdn.renderhub.com/viperjr3d/car-mirror-04/car-mirror-04-04.jpg"
+      }
+    ],
+    "legend": [
+      "유리 테두리에서 지지선을 닫는다",
+      "스템은 별도 단면으로 연결한다"
+    ]
+  }
+]

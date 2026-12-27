@@ -739,13 +739,6 @@ def run(src, dst):
     told = {}
     for _ in range(2):
         D, cams, miss = solve(P0, W0, bend, cams, sizes, marks, rows=pulled(D, cams), soft=4.0, D=D, told=told, **common)
-    said = {}
-    for v, M in marks.items():
-        s = max(0.0025 * sizes[v][0], 2.5 * float(np.median(miss[v])))
-        for m, e in zip(M, miss[v]):
-            if e > 2.5 * s:
-                flag(issues, "MARK_CONTRADICTS", f"{names[m[0]]}@{v}", "The other marks and photos say this place lies elsewhere. Look again: another corner, the other side of the car, or a slip.", "REVIEW", px=round(e, 1), at=[round(m[2]), round(m[3])])
-        said[v] = dict(px=round(float(np.median(miss[v])), 1), marks=len(M), eye_m=[round(float(x), 2) for x in cams[v][3:6]], lens_px=round(float(np.exp(cams[v][6]) * sizes[v][0])))
     # and now the lines themselves
     found = {}
     if spec.get("edges", True):
@@ -765,7 +758,22 @@ def run(src, dst):
             C[n][:, 1] = 0
     nodes = {n: P[i] for i, n in enumerate(names)}
     C, nodes = knit(C, nodes, all_panels, bend.round)
+    # Report the saved solution after the edge pass and node reconciliation.
+    # The solver residuals below still drive its uncertainty estimate.
+    said = {}
+    P = np.round(np.asarray([nodes[n] for n in names]), 3)
+    for v, M in marks.items():
+        X = np.asarray([P[m[0]] * [1, -1 if m[1] else 1, 1] for m in M])
+        err = np.linalg.norm(shoot(cams[v], X, sizes[v]) - np.array([m[2:4] for m in M]), axis=1)
+        s = max(0.0025 * sizes[v][0], 2.5 * float(np.median(err)))
+        for m, e in zip(M, err):
+            if e > 2.5 * s:
+                flag(issues, "MARK_CONTRADICTS", f"{names[m[0]]}@{v}", "Recheck the final camera, point and side against the marked photo.", "REVIEW", px=round(float(e), 1), at=[round(m[2]), round(m[3])])
+        said[v] = dict(px=round(float(np.median(err)), 1), p95_px=round(float(np.percentile(err, 95)), 1),
+                       marks=len(M), eye_m=[round(float(x), 2) for x in cams[v][3:6]],
+                       lens_px=round(float(np.exp(cams[v][6]) * sizes[v][0])))
     dst.mkdir(parents=True, exist_ok=True)
+    write(dst / "landmarks.json", {n: p.tolist() for n, p in zip(names, P)})
     # the photos say well where a line runs in the picture and less well how deep it lies. There the calm sheet knows better
     live["surface"] = {k: x for k, x in (live.get("surface") or {}).items() if k not in ("fixed", "fixed_mm")}
     live["surface"]["certain"] = "certain.json"

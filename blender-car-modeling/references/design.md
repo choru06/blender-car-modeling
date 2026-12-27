@@ -1,18 +1,16 @@
 # Read the car before drawing it
 
-A line is not a coordinate. It is there to hold a volume, to make a wheel look strong or to hide height. An agent that copies coordinates without reading them joins lines that belong to different surfaces, spreads polygons over flat panels and smooths away the one ridge that makes the car recognisable. Do this step after looking at the photos and before drawing lines. It takes a few minutes and saves the rebuild.
+Start with a working hypothesis about the volume. Test it from a second angle before investing in trim. For direct modelling, take just the relevant row below. For a formal cage plan use
 
 ~~~powershell
 python -B $T design design.json read --blend Draft.blend
 ~~~
 
-Run it once without --blend to check the text, then again on every draft. `cage` refuses to build without it. Show the user reading.txt together with the lines. A wrong reading is easier to correct in one sentence than in a mesh.
+Run without --blend to check the plan, then check the draft. The frozen `cage` path requires it. Use reading.txt to explain decisions on that path.
 
 ## Look in this order
 
-Never start with details. Each level must be right before the next one means anything.
-
-1. **Proportion.** Wheels first. Measure the wheelbase, overhangs and height in wheel diameters in a clean side photo. Compact cars sit near 3 to 3.25 wheels, large sedans near 3.75, and cars with recent large wheels can differ. Then the distance from the front axle to the base of the windscreen: short on front-wheel drive, long on rear-wheel drive. Then how much of the body side is glass.
+1. **Proportion.** Measure wheelbase, overhangs, cowl position, roof peak and the share of glass in a rectified side view. Estimate tyre outer diameter as rim inches × 25.4 + 2 × section width × aspect ratio / 100. Keep loaded hub height, actual rim lip and nominal diameter distinct. Check the A-pillar foot separately from the centre of the cowl. Drive layout alone cannot locate either.
 2. **Stance.** Where the wheels stand in the body, how far the glass leans in (tumblehome), whether the sides tuck under. Leaning glass looks sporty, upright glass looks roomy.
 3. **Volumes.** Name the big masses: lower body, glasshouse, fenders, haunches, bumpers. Say which one sits on or grows out of which. Where two volumes meet there is a ledge, an undercut or a soft blend. That is where edge loops belong.
 4. **Graphic.** The side window outline is the strongest graphic of the side. Next the lamps, the grille and what is painted black to disappear.
@@ -32,18 +30,23 @@ Never start with details. Each level must be right before the next one means any
 | silhouette | Outer contour | Centre profile or section. It moves with the camera and is no edge on the car. |
 | opening | Wheel opening, duct | A free border with its own ring of quads |
 
-**Lines end.** Decide for each shaping line whether it runs into another line, wraps around a corner or fades. A fade needs length: the angle of the ridge shrinks to zero over 200 to 500 mm while the chain itself continues as an ordinary loop. A crease that simply stops leaves a pinch.
+**Lines end.** Decide whether the ridge meets another line, wraps around a corner or fades. At a fade, reduce the included change of slope over several observed sections. Continue its rows through the calm region and check whether a narrow support row leaves a scar. Fit the length to the car.
 
-**Lines hand over.** When one ridge dies while the next one starts, as a shoulder does before a haunch, they are two surfaces overlapping for a short distance. They must not cross in the side view at different depths. LINES_MISS_IN_DEPTH finds this before it becomes a dent. Shorten the weaker line or move its depth. Do not let the mesh average them.
+**Lines hand over.** At a shoulder flowing into a rising haunch, compare the ridge height and the section's widest point separately. If two lines should meet, check depth at the joint. A projected crossing can also be an occlusion, a reflection, an overhang or a separate part. Examine that possibility before welding anything flagged by LINES_MISS_IN_DEPTH.
 
 ## What a panel wants
 
-- Skin on a car is stretched. Large panels are slightly convex in both directions, even roofs and doors that look flat. A panel that caves in by accident looks like a repaired accident.
-- A curve that turns evenly looks like a pipe. Real sections turn slowly over most of their length and faster near one end. Keep loops where the curvature changes, not at equal distances.
-- Seen from above, both ends of the body narrow toward the bumpers. Lamps and bumper corners sit on that turn and are never in one flat plane.
-- Glass bends mostly one way. Side glass leans in and belongs to one large barrel.
-- Highlights show the truth. A stripe along the body side should run from lamp to lamp without a wobble, bend at declared ridges and nowhere else.
-- Two surfaces first, then the radius between them. Extend both as if the edge were sharp, look at that intersection line, then round it. This is why lines are set sharp first in `cage`.
+| Ambiguous feature | Plausible first pass | What would change it |
+|---|---|---|
+| Broad skin | Start with a low crown. Inspect transverse cuts ahead of, on and behind both axles and at the pillars. | A repeated hollow or reverse curve on independent sections warrants an inflection. Preserve it through the door cut. |
+| Corner tuck | In plan, compare the width of the sill, shoulder, hood shut and lamp at matching X stations. Wrap each at its own rate. | A square van or a planar lamp insert can hold width longer. Test the far corner in a near-frontal view. |
+| Glasshouse | Approximate the side glass with a common sweep. At each pillar estimate inward lean from the Y difference divided by the Z rise. Model aperture, frit and visible glass separately. | A black pillar can hide a split or a change of curvature. Check a high view and seal returns. Front and rear glass may curve in two directions. |
+| Floating mass | Read the lower body's painted edge, rocker and shadow separately. Compare arch-to-tyre clearance at the crown, leading and trailing edges. | Trim can make the opening look larger. Ride height and steered wheels can differ between references. Use the loaded stance in the target view. |
+| Fascia or stamped ridge | Extend the primary surfaces to their theoretical intersection. Control the radius afterwards. Check two moving stripe directions. | A reflection that walks across features between views needs lighting tests. A diagonal press can change slope over the entire door. |
+
+For a hidden span, try two plausible sections on copies. With [Shots](artist.md) project both into the least similar unused view. Look where they differ most, such as the far lamp, the outside of the A-pillar or the shoulder above the rear arch. Keep the uncertainty if both agree within image noise. [infer](infer.md) can transfer a measured section between rails.
+
+Example. For the early IONIQ 5 the [manufacturer's description](https://www.hyundai.com/content/hyundai/worldwide/en/newsroom/detail/hyundai-ioniq-5-redefines-electric-mobility-lifestyle-0000000551.html) and [brochure](https://www.hyundai.com/sg/static/fo-brand/assets/etc/IONIQ5_SG_Brochure_R3.pdf#page=3) help identify the long wheelbase, full-width hood and pixel lamps. A 3,000 mm wheelbase and provisional 235/55 R19 yield 4.05 tyre diameters. Preserve that spacing. Trace the hood return past the lamp and test both planes of the door stamping across the seam. Check the specific bumper, wheel and mirror option from the supplied images.
 
 ## design.json
 
@@ -77,4 +80,4 @@ Names accept patterns. The longest match wins. forms uses the panel names of the
 
 ## Sources
 
-[Volumes and proportions](https://www.hagerty.com/media/?p=191742), [wheelbase and overhangs](https://www.hagerty.com/media/?p=188075), [dash to axle](https://www.hagerty.com/media/?p=181035), [stance](https://www.cardesignnews.com/cars/car-design-essentials-part-1-bones/482965), [surface character](https://www.cardesignnews.com/cars/car-design-essentials-part-2-muscles/499812), [design glossary](https://www.cardesignnews.com/designers/a-is-fora-comprehensive-glossary-of-automotive-design-terms/506932), [theoretical intersections](https://help.autodesk.com/cloudhelp/2014/ENU/Alias/files/GUID-FDDA71B2-ABC0-4906-8832-A40FB9751E94.htm). The fade lengths, the mesh column and the panel rules are working rules of this skill, not quotations.
+[Volumes and proportions](https://www.hagerty.com/media/?p=191742), [wheelbase and overhangs](https://www.hagerty.com/media/?p=188075), [dash to axle](https://www.hagerty.com/media/?p=181035), [stance](https://www.cardesignnews.com/cars/car-design-essentials-part-1-bones/482965), [surface character](https://www.cardesignnews.com/cars/car-design-essentials-part-2-muscles/499812), [design glossary](https://www.cardesignnews.com/designers/a-is-fora-comprehensive-glossary-of-automotive-design-terms/506932), [theoretical intersections](https://help.autodesk.com/cloudhelp/2014/ENU/Alias/files/GUID-FDDA71B2-ABC0-4906-8832-A40FB9751E94.htm). Mesh decisions are working suggestions.

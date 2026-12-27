@@ -5,17 +5,16 @@ mirror, corner of the windscreen) are roughly known before anything is measured.
 because it shares points with the others. All photos are solved together. The result starts `trace`, which then refines on whole edges."""
 
 import re
-from pathlib import Path
 import cv2 as cv
 import numpy as np
 from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
-from quality import check, flag, projection, project, read, result, write
-from tracer import pack, unpack
+from quality import check, flag, read, result, write
+from tracer import unpack
 
 FIELDS = {"images", "car", "clicks", "views", "points", "hold", "click_px"}
 CAR = {"length", "width", "height", "wheelbase", "front_overhang", "track_front", "track_rear", "tyre", "tyre_front", "tyre_rear"}
-VIEW = {"f_px", "cropped", "seen_from"}
+VIEW = {"f_px", "cropped", "seen_from", "exif_crop", "rims"}
 FROM = {"front": 0, "front right": 45, "right": 90, "rear right": 135, "rear": 180, "rear left": 225, "left": 270, "front left": 315}
 CLICK = 2.0  # px of a 1000 px wide picture that a careful click may be off
 SOFT = 2.5  # beyond this many sigma a click counts less and less
@@ -93,6 +92,21 @@ TURNS = np.array([aimed(*g) for g in GRID])
 LENS = np.geomspace(0.45, 7.0, 13)
 
 
+def crop_prior(file, size):
+    """35 mm equivalent focal length refers to diagonal field, including the pre-crop area."""
+    from PIL import Image
+    with Image.open(file) as im:
+        exif = im.getexif()
+        tags = exif.get_ifd(34665)
+        w, h, mm = (tags.get(k) for k in (40962, 40963, 41989))
+        check(w and h and mm and 5 < mm < 2000, "exif_crop requires original pixel dimensions and 35 mm equivalent focal length")
+        if exif.get(274, 1) in (5, 6, 7, 8):
+            w, h = h, w
+    check(w >= size[0] and h >= size[1], "exif_crop cannot describe a resized image")
+    scale = max(size)
+    return float(mm * np.hypot(w, h) / np.hypot(36, 24) / scale), (np.array([w, h]) - size) / (2 * scale)
+
+
 class Photo:
     def __init__(self, name, file, hint):
         im = cv.imdecode(np.fromfile(file, np.uint8), cv.IMREAD_COLOR)
@@ -105,6 +119,10 @@ class Photo:
         self.px = self.w / 1000
         self.f = float(hint["f_px"]) / self.w if hint.get("f_px") else None
         self.pp = 0.16 if hint.get("cropped") else 0.0 if self.f and hint.get("cropped") is False else 0.025
+        self.meta = None
+        if hint.get("exif_crop"):
+            check(self.f is None and hint["exif_crop"] is True, "exif_crop requires a native unscaled crop and no f_px")
+            self.meta = crop_prior(file, self.size)
         self.who, self.uv, self.c, self.names, self.half = [], np.empty((0, 2)), None, [], 0.9
 
     def beside(self):
@@ -123,6 +141,37 @@ def shoot(c, photo, X):
     Y = Rotation.from_rotvec(c[:3]).apply(X) + c[3:6] * 1000
     z = np.maximum(Y[:, 2], 50.0)
     return Y[:, :2] / z[:, None] * np.exp(c[6]) * photo.w + photo.middle(c), Y[:, 2]
+
+
+def rim_for(photo):
+    """Optional visible lip extents. An observed rim is centred on a fitted hub plus a named outset."""
+    boxes = photo.hint.get("rims") or {}
+    edges = []
+    for row, (i, side) in enumerate(photo.who):
+        name = photo.names[i]
+        if not side or name not in ("hub_front", "hub_rear"):
+            continue
+        key = name[4:] + (" right" if side > 0 else " left")
+        if key not in boxes:
+            continue
+        b = boxes[key]
+        check(isinstance(b, dict) and set(b) <= {"box_px", "radius_mm", "outset_mm", "sigma_px"} and
+              {"box_px", "radius_mm"} <= set(b), "rims: supply box_px, radius_mm, optional outset_mm and sigma_px")
+        box = np.asarray(b["box_px"], float)
+        radius = float(b["radius_mm"])
+        sigma = float(b.get("sigma_px", max(1., 2 * photo.px)))
+        outset = float(b.get("outset_mm", 0))
+        check(box.shape == (4,) and np.isfinite(box).all() and (box[2:] > box[:2]).all()
+              and 0 < radius < 700 and 0 < sigma < 1000 and abs(outset) < 200, f"Invalid rim dimensions for {key}")
+        t = np.arange(96) * (2*np.pi / 96)
+        ring = np.c_[radius*np.cos(t), np.full(len(t), side*outset), radius*np.sin(t)]
+        edges.append((row, key, ring, box, sigma))
+    return edges
+
+
+def rim_box(c, photo, centre, ring):
+    xy, _ = shoot(c, photo, ring + centre)
+    return np.r_[xy.min(0), xy.max(0)]
 
 
 def tame(d, s):
@@ -184,10 +233,18 @@ def own(photo, c):
     r = []
     if photo.f:
         r.append((c[6] - np.log(photo.f)) / 0.01)
+    elif photo.meta is not None:
+        r.append((c[6] - np.log(photo.meta[0])) / 0.06)
     else:
         r.append((c[6] - np.log(1.6)) / 1.1)
     s = max(photo.pp, 1e-4)
-    r += [c[7] / s, c[8] / s]
+    if photo.meta is None:
+        r += [c[7] / s, c[8] / s]
+    else:
+        # Soft prior: the unknown crop centre can move at most half the discarded pixels.
+        # Allow a small native optical offset even when there was no crop.
+        off, limit = c[7:9], photo.meta[1]
+        r.extend(off / (limit + 0.01) + np.sign(off) * np.maximum(np.abs(off) - limit, 0) / 0.008)
     M = Rotation.from_rotvec(c[:3]).as_matrix()
     r.append(M[0, 2] / np.radians(7))  # people hold cameras roughly level
     eye = -M.T @ c[3:6]
@@ -227,6 +284,9 @@ class Rig:
         self.names, self.mean, self.sigma, self.mid = [], [], [], []
         extra = spec.get("points") or {}
         rows, held = self.parse(spec["clicks"]), self.parse(spec.get("hold") or {})
+        overlap = {(v, n, s) for v, n, s, _ in rows} & {(v, n, s) for v, n, s, _ in held}
+        check(not overlap, f"hold and clicks must be disjoint. Repeated photo, landmark and side: {sorted(overlap)[:3]}")
+        check(np.isfinite(self.click) and self.click > 0, "click_px must be positive")
         for n in dict.fromkeys([r[1] for r in rows + held]):
             known = self.car.place(n)
             d = extra.get(n, {})
@@ -251,6 +311,8 @@ class Rig:
             p.who = [(self.names.index(n), s) for _, n, s, _ in mine]
             p.uv = np.array([r[3] for r in mine], float).reshape(-1, 2)
             p.names, p.half = self.names, self.car.W / 2000
+            check(len(rim_for(p)) == len(p.hint.get("rims") or {}),
+                  f"{v}: every rim needs a matching hub click. Use front left, front right, rear left or rear right.")
 
     def parse(self, table):
         rows = []
@@ -259,7 +321,8 @@ class Rig:
             for key, uv in d.items():
                 n, _, side = key.partition(" ")
                 check(side in ("left", "right", "middle"), f"{v}, {key}: say which side of the car, as its driver sees it: left, right or middle")
-                check(len(uv) == 2, f"{v}, {key}: one click is [x, y]")
+                check(isinstance(uv, list) and len(uv) == 2 and all(isinstance(x, (int, float)) and np.isfinite(x) for x in uv),
+                      f"{v}, {key}: one click is a finite [x, y]")
                 rows.append((v, n, {"left": -1, "right": 1, "middle": 0}[side], uv))
         return rows
 
@@ -279,6 +342,7 @@ class Rig:
         z0 = np.concatenate([p.c for p in V] + [self.X[ids].ravel() / 100])
         n9 = 9 * len(V)
         look = [(p, np.array([at[i] for i, _ in p.who]), np.array([[1, s or 1, 1] for _, s in p.who], float)) for p in V]
+        rims = {p.name: rim_for(p) for p in V}
         M, S = self.mean[ids], self.sigma[ids]
 
         def f(z):
@@ -288,6 +352,9 @@ class Rig:
             for c, (p, i, s) in zip(C, look):
                 q, z_ = shoot(c, p, X[i] * s)
                 r += [tame(q - p.uv, np.full(len(q), self.click * p.px)).ravel(), own(p, c), 5 * np.minimum(z_ / 1000 - 0.4, 0)]
+                for row, _, ring, box, sigma in rims[p.name]:
+                    diff = rim_box(c, p, X[i[row]]*s[row], ring) - box
+                    r.append(tame(diff.reshape(2, 2), np.full(2, sigma)).ravel())
             return np.concatenate(r)
 
         # which unknown touches which residual
@@ -300,6 +367,9 @@ class Rig:
             for j in i:
                 rows += [cam + [n9 + 3 * j, n9 + 3 * j + 1, n9 + 3 * j + 2]] * 2
             rows += [cam] * 6 + [cam + [n9 + 3 * j, n9 + 3 * j + 1, n9 + 3 * j + 2] for j in i]
+            for row, *_ in rims[p.name]:
+                j = i[row]
+                rows += [cam + [n9 + 3*j, n9 + 3*j + 1, n9 + 3*j + 2]] * 4
         from scipy.sparse import lil_matrix
 
         J = lil_matrix((len(rows), len(z0)), dtype=int)
@@ -512,7 +582,7 @@ def swapped(rig):
 
 
 def left_out(rig, v):
-    """Each click is predicted by a camera that never saw it. The honest error of a photo"""
+    """Conditional camera sensitivity. The joint 3D points still depend on the omitted click."""
     p = rig.photos[v]
     if len(p.who) < 6:
         return None
@@ -569,6 +639,23 @@ def draw(rig, p, issues):
     return im
 
 
+def depth_support(rig, cameras):
+    """Per landmark, count real rays on the same side. Symmetry is never another exposure."""
+    rays, out = {}, {}
+    for v, cam in cameras.items():
+        eye = np.asarray(cam["matrix_world"])[:3, 3] * 1000
+        for i, side in rig.photos[v].who:
+            d = eye - rig.X[i] * [1, side or 1, 1]
+            rays.setdefault((i, side), []).append(d / max(np.linalg.norm(d), 1e-9))
+    for (i, side), group in rays.items():
+        D = np.array(group)
+        angle = float(np.degrees(np.arccos(np.clip(np.min(np.abs(D @ D.T)), 0, 1)))) if len(D) > 1 else 0.0
+        name = rig.names[i] + " " + {-1: "left", 1: "right", 0: "middle"}[side]
+        out[name] = dict(photos=len(D), crossing_deg=round(angle, 2), sigma_mm=rig.loose[i].round(1).tolist(),
+                         estimated=len(D) < 2 or angle < 8.0)
+    return out
+
+
 def run(src, dst):
     spec = read(src)
     rig = Rig(spec, src.parent)
@@ -582,10 +669,20 @@ def run(src, dst):
     wrong = misread(rig, done)
     rig.together(done, 80, cov=True)
     held = {}
+    errors = []
+    solved = {i for v in done for i, _ in rig.photos[v].who}
     for v, i, s, uv in rig.held:
         if v in done:
             p = rig.photos[v]
-            held.setdefault(v, []).append(float(np.linalg.norm(shoot(p.c, p, (rig.X[i] * [1, s or 1, 1])[None])[0][0] - uv) / p.px))
+            if i not in solved:
+                flag(issues, "HOLD_UNOBSERVED", v, f"{rig.names[i]} has no fitted 3D point. Do not score a generic prior.", "REVIEW")
+                continue
+            predicted = shoot(p.c, p, (rig.X[i] * [1, s or 1, 1])[None])[0][0]
+            error = float(np.linalg.norm(predicted - uv) / p.px)
+            held.setdefault(v, []).append(error)
+            errors.append(dict(view=v, point=rig.names[i], side=s, clicked=uv, expected=predicted.round(2).tolist(), px_per_1000=round(error, 2)))
+            if error > 6:
+                flag(issues, "HOLD_DISAGREES", v, f"Check held {rig.names[i]} against an independent view.", "REVIEW", px_per_1000=round(error, 2))
     views, cams = {}, {}
     body = np.vstack([rig.car.box() * [0.9, 0.9, 0.85] + [0, 0, 100], [[x, y, 0.45 * rig.car.H] for x in np.linspace(-0.45, 0.45, 5) * rig.car.L for y in (-0.45 * rig.car.W, 0.45 * rig.car.W)]])
     for v in done:
@@ -607,6 +704,20 @@ def run(src, dst):
                         seen_from_deg=round(float(np.degrees(np.arctan2(eye[1], -eye[0])) % 360)), eye_height_mm=round(float(eye[2] * 1000)), distance_m=round(float(np.linalg.norm(eye)), 1),
                         lens_mm_on_full_frame=round(float(np.exp(c[6]) * 36)), lens_unsure_percent=round(lens, 1), width_of_view_deg=round(fov, 1), optical_centre_off_percent=(100 * c[7:9]).round(1).tolist())  # fmt: skip
         cams[v] = unpack(c, p.size)
+        if p.hint.get("rims"):
+            checks = {}
+            for row, name, ring, box, sigma in rim_for(p):
+                predicted = rim_box(c, p, rig.seen(p)[row], ring)
+                miss = float(np.abs(predicted - box).max())
+                checks[name] = dict(expected_px=predicted.round(2).tolist(), max_px=round(miss,2), sigma_px=sigma)
+                if miss > 3*sigma:
+                    flag(issues, "RIM_DISAGREES", v + " " + name, "Inspect steering angle, occlusion and the visible lip radius.", "REVIEW")
+            if len(checks) != len(p.hint["rims"]):
+                flag(issues, "RIM_UNUSED", v, "A hub was removed or swapped. Recheck rim and hub labels.", "REVIEW")
+            views[v]["rim_checks"] = checks
+        if p.meta is not None:
+            views[v]["exif_prior_px"] = round(p.meta[0] * p.w, 1)
+            views[v]["crop_range_px"] = (p.meta[1] * p.w).tolist()
         gone = sum(r["view"] == v for r in wrong)
         if v in turned_:
             flag(issues, "SIDES_SWAPPED", v, "Left and right of the car were exchanged in this photo, only then does it fit the others. Left is the driver's left, not the left of the picture. Correct the names in clicks.", "REVIEW")
@@ -648,10 +759,23 @@ def run(src, dst):
     for v in done:
         files.append(f"aim-{v}.jpg")
         cv.imencode(".jpg", draw(rig, rig.photos[v], issues), [1, 88])[1].tofile(str(dst / files[-1]))
-    worst = sorted(done, key=lambda v: -(views[v]["left_out_px_per_1000"] or 99))
+    worst = sorted(done, key=lambda v: -(views[v]["left_out_px_per_1000"] if views[v]["left_out_px_per_1000"] is not None else 99))
+    sensitivities = [row["left_out_px_per_1000"] for row in views.values() if row["left_out_px_per_1000"] is not None]
     report = dict(status=result(issues), scope="Camera and lens of every photo from named points. Good enough to start trace, not to judge shape", issues=issues, views=views, points_mm=X, misread=wrong,
                   brief=dict(photos=len(done), without_camera=lost, points=len(rig.names), median_px_per_1000=round(float(np.median([views[v]["fits_px_per_1000"] for v in done])), 2),
-                             left_out_px_per_1000=round(float(np.median([views[v]["left_out_px_per_1000"] for v in done if views[v]["left_out_px_per_1000"] is not None] or [0])), 2), misread=len(wrong),
+                             left_out_px_per_1000=round(float(np.median(sensitivities)), 2) if sensitivities else None, misread=len(wrong),
                              first=[f"{v}: {views[v]['left_out_px_per_1000']} px per 1000 left out" for v in worst[:3]], look_at=[f"aim-{v}.jpg" for v in worst[:3]], next="Fill lines and clicks into trace-start.json and run trace"))  # fmt: skip
+    report["held_checks"] = errors
+    report["depth_support"] = support = depth_support(rig, cams)
+    report["brief"]["weak_depth"] = sum(s["estimated"] for s in support.values())
+    if support and all(s["estimated"] for s in support.values()):
+        flag(issues, "WEAK_BASELINE", "cameras", "Add an oblique view of the same landmarks from another direction.", "REVIEW")
+        report["status"] = result(issues)
+    report["left_out_basis"] = "Conditional camera refit with shared 3D points. Use held_checks for excluded observations."
+    report["brief"]["held"] = len(errors)
+    if errors:
+        report["brief"]["held_worst_px_per_1000"] = max(r["px_per_1000"] for r in errors)
+    if issues:
+        report["brief"]["next"] = "Check the flagged photos and weak depths before using the camera solution."
     write(dst / "report.json", report)
     return report

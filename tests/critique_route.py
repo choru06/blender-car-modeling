@@ -5,7 +5,7 @@ from pathlib import Path
 import cv2 as cv
 import numpy as np
 
-work = Path(sys.argv[1])
+work = Path(sys.argv[1]).resolve()
 work.mkdir(parents=True)
 code = Path(__file__).resolve().parents[1] / "blender-car-modeling/scripts"
 exe = os.environ.get("BLENDER_EXE", "blender")
@@ -73,4 +73,11 @@ need(bad["verdict"]["say"] == "undo", bad["verdict"])
 back = tool("critique", dict(ask, body="true", before="seen-low/report.json", car="true/Live.blend", samples=6), "seen-back")["brief"]
 need(back["verdict"]["say"] == "keep" and back["score"]["parts"] < 6, "the way back is kept", back)
 tool("zoom", dict(images=ask["images"], cameras="cams.json", body="true", cuts=[dict(photo="P2", box=[250, 150, 450, 300])]), "zoomed")
+for i, v in enumerate(cams):
+    cv.imwrite(str(work / f"blank-{v}.png"), np.full((H,W,3), 90 + i, np.uint8))
+none = tool("critique", dict(ask, body="true", before="seen-low/report.json",
+                             images={v: f"blank-{v}.png" for v in cams}), "blank", (2,))
+need(not none["brief"]["finished"] and not none["brief"]["verdict"]["keep"] and "NO_IMAGE_DETAIL" in none["codes"], none)
+part = tool("critique", dict(ask, body="true", before="seen-low/report.json", views=["P1", "P2"]), "fewer", (2,))
+need(part["brief"]["verdict"]["say"] == "not comparable" and not part["brief"]["change"], part)
 print("Critique route passed")

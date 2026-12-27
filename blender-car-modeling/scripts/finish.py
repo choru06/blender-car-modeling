@@ -750,7 +750,7 @@ def beside_lines(X, g, quads, edges, turn):
         for k in range(4):
             two[tuple(sorted((q[k], q[(k + 1) % 4])))].append((f, k, q[k]))
     out = []
-    for e, (a, b) in turn.items():
+    for e, (a, b, *direction) in turn.items():
         if len(two[e]) != 2:
             continue
         (f1, k1, v1), (f2, k2, v2) = two[e]
@@ -759,10 +759,10 @@ def beside_lines(X, g, quads, edges, turn):
         x = x if v1 == e[0] else x[::-1]
         d = np.linalg.norm(np.diff(X[one[0]], axis=0), axis=1)
         piece = np.r_[d[0] / 2, (d[1:] + d[:-1]) / 2, d[-1] / 2]
-        out.append((one[0], one[1], other, a * (1 - x) + b * x, piece))
+        out.append((one[0], one[1], other, a * (1 - x) + b * x, piece, np.full(len(x), direction[0] if direction else 0)))
     if not out:
         return []
-    return [tuple(np.concatenate([o[i] for o in out]) for i in range(5))]
+    return [tuple(np.concatenate([o[i] for o in out]) for i in range(6))]
 
 
 def skin(plan, lines, look, level=3, calm=True, flush=(), pockets=None, rounds=(), seats=None):
@@ -902,7 +902,21 @@ def skin(plan, lines, look, level=3, calm=True, flush=(), pockets=None, rounds=(
         firm[lone] *= 14  # a rim with nothing beside it is an outline, and outlines are well seen
         firm[pane] *= 0.05
         firm[beside_glass] = 40.0 * length  # the pane ends where the metal ends that it meets at an angle
-        turn = {e: (plan["turn_deg"][i][0], plan["turn_deg"][i][1]) for e, i in both(plan["turn_edge"])} if "turn_edge" in plan else {}
+        turn = {}
+        if "turn_edge" in plan:
+            signs = plan.get("turn_sign", np.zeros(len(plan["turn_edge"]), np.int8))
+            if signs.shape != (len(plan["turn_edge"]),) or not np.isin(signs, (-1, 0, 1)).all():
+                raise ValueError("Invalid turn_sign in control plan")
+            for e, i in both(plan["turn_edge"]):
+                prior = turn.get(e)
+                if prior is not None and prior[2] * signs[i] < 0:
+                    raise ValueError(f"Opposite signed creases share edge {e}. Split the line.")
+                if prior is None or signs[i] or not prior[2]:
+                    # both() sorts the original and mirrored vertex ids independently.
+                    # Keep each angle on its own endpoint, including at the centre seam.
+                    first = new[plan["turn_edge"][i][0]]
+                    a, b = plan["turn_deg"][i]
+                    turn[e] = (a, b, signs[i]) if e[0] in (first, twin[first]) else (b, a, signs[i])
         was = iron.waves(net.X, fine, cut)
         shut = np.zeros(len(net.X), bool)
         shut[rail(net.g, small_q, {e for e, c in count.items() if c == 1} | set(part))] = True
@@ -950,7 +964,7 @@ def skin(plan, lines, look, level=3, calm=True, flush=(), pockets=None, rounds=(
                 else:
                     X0 = iron.straighten(net.X, fine, fixed | mid)[0]
                     level_out(X0)
-                    asks = [(*a[:4], a[4] * insist_[a[0]]) for a in beside_lines(X0, net.g, small_q, on, turn)]
+                    asks = [(*a[:4], a[4] * insist_[a[0]], *a[5:]) for a in beside_lines(X0, net.g, small_q, on, turn)]
                     X, _, turns_ = iron.press(X0, fine, cut, same, firm=firm_, hold=hold_, most=most, runs=stiff, pairs=list(pairs.values()), turns=asks, start=start)
                 then, blot_ = iron.waves(X, fine, cut), iron.rings(X, fine, cut)
                 # each place is judged for itself: where it came out worse it stays as it was

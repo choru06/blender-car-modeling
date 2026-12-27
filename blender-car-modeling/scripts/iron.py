@@ -466,7 +466,7 @@ def press(X, q, cut, same=None, reach=REACH, most=6.0, firm=None, hold=None, tur
     same: (point, its mirror image) across the middle.
     runs: (points in order along each line, how stiff), so a line that gives way stays one calm curve. An edge the eye sees against a dark gap is stiffer than a crease.
     pairs: (point on the rim of one part, two points on the rim of its neighbour, share of the first): both rims go together.
-    turns: (points on a line, their neighbours on one side, on the other, the degrees the sheet should turn there, mm of line each stands for). A character line is as
+    turns: (points on a line, their neighbours on one side, on the other, signed degrees, mm of line each stands for[, direction]). A character line is as
     strong as the angle its two sheets meet at, so the sheets lean towards the line until they do. Farther off they stay where the photos have them.
     start: where the points were before an earlier round. hold, firm, runs and most count from there, so rounds come closer to the answer and do not drift"""
     n = len(X)
@@ -526,12 +526,23 @@ def press(X, q, cut, same=None, reach=REACH, most=6.0, firm=None, hold=None, tur
         S = csr_matrix((np.r_[np.ones(len(v)), -x, x - 1], (np.tile(np.arange(len(v)), 3), np.r_[v, a, b])), (len(v), n))
         also(S, np.full(len(v), 2e5 / reach**6), np.zeros(len(v)))
     told, rows_ = dict(before=[], asked=[], after=[]), []
-    for v, one, two, goal, piece in turns:
+    for v, one, two, goal, piece, *direction in turns:
         da, db = X[one] - X[v], X[two] - X[v]
         ha, hb = np.linalg.norm(da, axis=1), np.linalg.norm(db, axis=1)
         up = unit(N[one] + N[two])
         now = -(np.arcsin(np.clip((da * up).sum(1) / ha, -1, 1)) + np.arcsin(np.clip((db * up).sum(1) / hb, -1, 1)))  # a ridge turns more than 0, a hollow less
+        # Native goals are signed. A separate ridge/hollow sign applies to the
+        # magnitude only, even when a caller has already signed the profile.
         want = np.broadcast_to(np.radians(goal), now.shape)
+        if not np.isfinite(want).all():
+            raise ValueError("Nonfinite turn_deg in turn constraint")
+        if direction:
+            sign = np.broadcast_to(direction[0], now.shape)
+            if len(direction) != 1 or not np.isin(sign, (-1, 0, 1)).all():
+                raise ValueError("Invalid turn_sign in turn constraint")
+            if ((sign > 0) & (want < 0)).any():
+                raise ValueError("Negative turn_deg conflicts with a ridge")
+            want = np.where(sign, sign * np.abs(want), want)
         W = 60.0 * piece / r[one] ** 3
         S = csr_matrix((np.r_[1 / ha, 1 / hb, -1 / ha - 1 / hb], (np.tile(row_(v), 3), np.r_[one, two, v])), (len(v), n))
         rows_.append((also(S, W, now - want), now, want))
@@ -912,28 +923,29 @@ def _melt(X, q, wall, line, was, at, apart, most=4.0, reach=(18.0, 27.0, 36.0)):
     first = np.zeros(n, bool)
     first[q[S[1][here]]] = first[q[S[2][here]]] = True
     best, away = (0.4 * now.sum(), None), cKDTree(at).query(X)[0]
-    for far, rows_ in [(r, k) for r in reach for k in range(5)]:
-        zone = first.copy() if not rows_ else zone
-        zone |= ((A @ zone.astype(float)) > 0) & (away < far)
-        free = np.flatnonzero(zone & ~wall)
-        if not len(free):
-            continue
-        rows, kept = np.zeros(n, bool), np.ones(n, bool)
-        rows[free], kept[free] = True, False
-        rows |= ((A @ rows.astype(float)) > 0) & ~wall
-        fixed = np.flatnonzero(kept)
-        M, eps = L[np.flatnonzero(rows)], 1e-9 * identity(len(free))
-        Mf, Y, Z = M[:, free], X.copy(), X.copy()
-        Y[free] = splu((Mf.T @ Mf + eps).tocsc()).solve(-(Mf.T @ (M[:, fixed] @ X[fixed])))
-        G = A[free]
-        Z[free] = splu((diags(deg[free]) - G[:, free] + eps).tocsc()).solve(G[:, fixed] @ X[fixed])
-        Z[free] = on_to(Z[free], Y, q[rows[q].any(1)])[0]
-        for W in (Y, Z):
-            then = nicks(W, q, line, S).sum()
-            if then < best[0] and on_to(W[free], was, q)[1].max() < most:
-                best = (then, W)
-        if best[1] is not None and best[0] <= 0.05 * now.sum():
-            break
+    for far in reach:
+        zone = first.copy()
+        for _ in range(5):
+            zone |= ((A @ zone.astype(float)) > 0) & (away < far)
+            free = np.flatnonzero(zone & ~wall)
+            if not len(free):
+                continue
+            rows, kept = np.zeros(n, bool), np.ones(n, bool)
+            rows[free], kept[free] = True, False
+            rows |= ((A @ rows.astype(float)) > 0) & ~wall
+            fixed = np.flatnonzero(kept)
+            M, eps = L[np.flatnonzero(rows)], 1e-9 * identity(len(free))
+            Mf, Y, Z = M[:, free], X.copy(), X.copy()
+            Y[free] = splu((Mf.T @ Mf + eps).tocsc()).solve(-(Mf.T @ (M[:, fixed] @ X[fixed])))
+            G = A[free]
+            Z[free] = splu((diags(deg[free]) - G[:, free] + eps).tocsc()).solve(G[:, fixed] @ X[fixed])
+            Z[free] = on_to(Z[free], Y, q[rows[q].any(1)])[0]
+            for W in (Y, Z):
+                then = nicks(W, q, line, S).sum()
+                if then < best[0] and on_to(W[free], was, q)[1].max() < most:
+                    best = (then, W)
+            if best[1] is not None and best[0] <= 0.05 * now.sum():
+                return best[1]
     return best[1]
 
 

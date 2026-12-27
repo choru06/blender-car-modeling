@@ -62,6 +62,15 @@ need(car("structure", "bare", dict(body="nowhere"), (1,))["status"] == "ERROR", 
 r = car("parts", "fitted", dict(body="body", parts=[dict(type="structure", name="Structure", **{"from": "whole"})]), (0, 2))
 groups = json.loads((work / "whole/groups.json").read_text(encoding="utf8"))
 r = car("asset", "asset", dict(car="fitted/Car.blend", name="Demo", groups=groups, formats=["glb"], levels=[0]), (0, 2))
+checks = json.loads((work / "asset/roundtrip.json").read_text(encoding="utf8"))
+need(len(checks["files"]) == 2, checks["issues"])
+for row in checks["files"]:
+    need("HINGE_ANGLE_LOST" not in row["codes"] and "HINGE_AXIS_CHANGED" not in row["codes"], row["codes"])
+    for side in ("left", "right"):
+        key = "Door_front_" + side
+        need(row["pivots"][key][1] * (1 if side == "right" else -1) > 0, row["pivots"])
+        sequence = row["motion"][key]
+        need(len(sequence) == 7 and sequence[-1]["deg"] == row["hinges"][key]["angle"], key)
 (work / "swing.py").write_text(f"""
 import bpy, math, json
 import numpy as np

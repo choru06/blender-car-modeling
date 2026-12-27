@@ -17,13 +17,20 @@ ROOM = 2.0  # mm that must stay free on the way. Rivian asks for 2 between door 
 SHELL = 12.0  # mm, how deep the edge flange of a fixed panel goes
 
 
-def groups(roles, touch):
+def groups(roles, touch, follows=None):
     """closure -> its panels. Whatever is fixed to a door more than to anything that stays goes with it"""
     out = {r: {p for p, q in roles.items() if q == r} for r in anatomy.MOVING if r in roles.values()}
     of = {p: r for r, ps in out.items() for p in ps}
+    if follows is not None and not isinstance(follows, dict):
+        raise ValueError("follows maps panel names to a closure role or fixed")
+    for panel, parent in (follows or {}).items():
+        if panel not in roles or panel in of or not isinstance(parent, str) or (parent != "fixed" and parent not in out):
+            raise ValueError(f"follows.{panel}: choose an attachment and an existing closure or fixed")
+        if parent != "fixed":
+            of[panel] = parent
     for _ in range(6):
         for p, role in roles.items():
-            if p in of:
+            if p in of or p in (follows or {}):
                 continue
             hold, stay = defaultdict(float), 0.0
             for a, b, kind, mm in touch:
@@ -142,11 +149,11 @@ def hinge(role, M, F, S):
     return max(out, key=lambda r: r[0])
 
 
-def run(body, roles, touch):
+def run(body, roles, touch, follows=None):
     """body: points, quads, kind, panel of finished.npz -> rows, one per part that opens"""
     body = dict(body, deep=depth(body))
     own = np.array([anatomy.base(p) for p in body["panel"]])
-    sets, out = groups(roles, touch), {}
+    sets, out = groups(roles, touch, follows), {}
     for role, moving in sets.items():
         fixed = {p for p in roles if p not in moving and not (role == "rear_door" and roles[p] == "front_door") and p not in (sets.get("rear_door", ()) if role == "front_door" else ())}
         if role == "rear_door":

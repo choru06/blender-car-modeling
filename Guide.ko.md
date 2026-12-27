@@ -1,4 +1,68 @@
-# Blender 자동차 모델링 스킬 2.30
+# Blender 자동차 모델링 스킬
+
+## 차체부터 맞추는 기본 경로
+
+사진 보정이 끝나 있고 에이전트가 직접 Python으로 모델링한다면 [대응점과 대칭](blender-car-modeling/references/photo-guides.md), [배열 미리보기와 저장](blender-car-modeling/references/mesh-study.md)부터 본다. `Guides`가 해상도와 좌표계를 맞추고 `Study`가 이미 작성한 정점과 쿼드를 그대로 받는다. 사진 겹침과 와이어, 불량 면 위치를 작업 중에 확인하고 `save_blend`로 새 편집 파일을 저장한다. 동일한 기능을 위해 임시 변환 스크립트와 별도 렌더러를 다시 만들 필요가 없다.
+
+큰 외형을 맞춘 뒤에도 램프와 범퍼가 달라 보이면 소등 상태에서 검은 띠의 끝점, 번호판 윗면과 아랫면, 슬롯 두께를 확인한다. 사진에서 지정한 센서나 몰딩 위치는 `Guides.pick(view, pixels, sheet)`으로 선택한 외판에 옮겨 본다. 빗나간 점을 가장자리로 밀어 넣지 않는다. 다른 각도에서도 같은 부품에 놓이는지 확인하고, 좌우가 다른 충전구와 덮개처럼 움직이는 곳은 장식까지 붙인 뒤 다시 열어 본다.
+
+앞뒤 아치나 유리선만 다듬을 때는 [RailResidual](blender-car-modeling/references/rail-residual.md)에 직접 고른 선을 넣는다. 바퀴 중심과 아치 양끝을 고정하고 꼭대기 높이, 어깨 폭 등 소수의 변수만 조절한다. 실제 시험에서 작업용 사진이 한 장인 앞 아치는 그 사진과 가까워졌지만 별도 시점의 P95가 2.22에서 2.83px로 늘었다. 두 각도로 작업한 뒤 아치는 다른 두 장의 P95가 8.57에서 7.73px로 줄었다. 단위는 사진 폭 1,000px 기준이며 이 수치는 외곽선 일부만 측정한 사례다. 작업용 사진 한 장의 개선만으로 폭과 깊이를 함께 바꾸지 않는다.
+
+`Study.diagnose(2)`는 전체 가이드 점수와 먼저 살펴볼 두 지점을 돌려준다. 부품명, 소유 그룹, 입력 패치 내부의 정점 번호, 화면상 수정 방향을 확인한다. 개별 샘플이 필요할 때만 `samples=True`를 추가한다. 좌표계를 다시 짜거나 판정용 렌더를 매번 띄우지 않아도 된다.
+
+### 반복 수정에서 시간을 아끼는 방법
+
+- 보닛과 테두리만 손본다면 `p = study.probe("Hood", "Rim")`으로 고정된 나머지 차체의 투영을 한 번 계산한다. 패치 이름은 작업자가 붙인 이름을 쓴다. `p.points.copy()`에서 허용한 위치만 바꾸고 `p.residuals(points)`로 가이드 오차를 반복 측정한다. 교차점이 없을 때의 NaN은 누락이다. 마지막에는 `candidate, report = p.review(points)`로 전체 가이드와 수정한 패치의 접힘을 다시 검사한다. 원래 모델은 바뀌지 않는다.
+- 선의 방향을 직접 정할 수 있으면 `RailResidual.propose()`에 허용한 변형과 이동 한도를 준다. 독립적인 작업 시점이 부족하거나 각도별 제안이 충돌하면 입력 선을 유지한다. 수동으로 그린 선은 관측이 약해도 그대로 둘 수 있다.
+- `shape --previous`는 같은 기준점의 누락, 회복, 오차 증가를 구분한다. 전체 중앙값이나 P95가 낮아져도 `FORM_REGRESSION`이 있으면 해당 지점과 원인 부품을 먼저 확인한다. `blocked_controls`는 외형 제한 때문에 일부 수정에서 제외된 제어점이다. 다른 부위를 수정할 수 있어도 원래 치수 위반은 유지된다.
+- `pull`과 `converge`의 `--compact` 결과에서 `unread`와 `never_read`를 확인한다. 반복 횟수를 늘리기 전에 그 선이 실제 틈인지 프레스 굴곡인지 여러 사진에서 다시 판독한다.
+
+처음부터 상세한 메시를 만들면 잘못 잡은 유리와 펜더를 수정할 때 부품 전부를 다시 작업하게 된다. [사진과 차체 경로](blender-car-modeling/references/shape.md)를 먼저 쓴다. 기존 자산은 `shape --blend` 검사부터 바로 시작할 수 있다.
+
+1. 세대와 시장, 휠 규격, 윤거와 오버행을 확정한다. `references`의 `search.json`은 부족한 시점의 검색어를 제시한다. 웹에서 사진을 골라 출처와 이용 조건을 확인한다. 명시한 Commons 파일만 `--fetch`로 가져올 수 있다. `check` 사진은 따로 보관하고 깊이 추정 입력에서 뺀다.
+2. 휠 중심과 여러 각도에서 공통으로 보이는 지점을 확인한다. 앞이 −X이고 우측이 +Y다. 차축 사이 중앙을 원점으로 쓴다. `aim`이 만든 전장 중심 카메라는 `camera_frame:"bounds"`로 변환한다. 전장 중심의 메시에는 `geometry_frame:"bounds"`를 별도로 지정한다. 두 축 기준을 섞으면 이 사례에서 27.5 mm가 어긋난다.
+3. 보닛과 앞유리 접점, 창 상단과 하단, 지붕 정점, 필러, 앞뒤 단면, 아치 외곽을 따로 그린다. `mark`의 색상 표시를 원본과 대조하고 모호한 표시는 수동으로 결정한다. 같은 지점인지 확실할 때만 여러 각도에서 교차 측정한다.
+4. 직접 만든 외판이나 `Sketch`를 `shape`로 검사한다. 검증용 각도는 보정식에 넣지 않는다. 전체 윤곽이 한 방향으로 밀리면 카메라와 원점을 먼저 점검한다. `moves`는 제안일 뿐이다. 원본을 유지하고 다음 각도에서 나빠진 영역을 확인한다.
+5. [설계 판단](blender-car-modeling/references/form-decisions.md)에 따라 주름, 창문, 게이트와 차체에 걸친 램프를 구분하고 [접합 경계](blender-car-modeling/references/shape-joints.md)를 검사한다. 문을 연 실차 사진에서 따라 움직이는 곳을 확인한다. 틈, 리턴과 씰, 탑승 공간, 하부, 충전구와 유리 구조를 따로 만든다.
+
+검증용 사진에서 문제를 발견해 모양을 바꾸면 이미 작업자가 확인한 각도다. 독립적인 검증에는 새 사진을 쓴다. 깊이와 여기서 계산한 법선은 서로 독립적인 근거가 아니다. 같은 단면에서 서로 다른 모델의 판단이 엇갈리면 단차 방향을 미정으로 두고 두 가설을 원본에서 비교한다.
+
+## 실제 형상 재검사
+
+- 사진 일치도가 좋아져도 외판이 실제 차폭을 넘을 수 있다. `envelope`에 대상 부품과 허용치를 지정한다. 앞뒤 타이어가 다르면 `rear_diameter`, `rear_section`, `rear_hub_height`를 분리한다.
+- `audit`에서 `"evaluated":true,"uv":"shared"`를 지정하면 렌더 설정에 맞춘 메시의 잘못된 사각형과 면적이 0인 UV 삼각형을 검사한다. 원본 제어점에서 문제가 없어도 Solidify와 Subdivision 뒤를 다시 본다. UV 중첩과 텍셀 밀도는 별도 항목이다.
+
+- 사진을 맞춘 뒤 `fit`의 마지막 카메라와 `landmarks.json`을 함께 확인한다. `pull`이 `PULL_LAYOUT`을 보고하면 해당 끝점과 이어지는 패널부터 확인한다.
+- `folds` 안에서 양각은 `"turn_kind": "ridge"`, 음각은 `"turn_kind": "hollow"`로 쓴다. 이때 `turn_deg`는 0 이상의 크기다. 부호 각도도 지원한다. `turn_kind` 없이 `"turn_deg": -7`을 쓰면 7도 음각이다. `auto`는 최초 케이지의 휨을 참고한다. `strength`가 보류한 방향은 다른 각도와 부위 단면을 보고 직접 판단한다. 완성한 뒤 `signed_sections`에서 반대 방향으로 찍혔는지 점검한다.
+- `live`의 `SHEET_CROSS`는 도장 외판의 서로 관통하는 삼각형을 찾은 것이다. `report.json`의 `crossings.locations`에서 패널과 Body 면 번호를 확인한다. 분할 해상도에 따라 쌍 수가 달라진다.
+- 해치백의 뒤 유리가 게이트와 함께 움직이는 경우 `structure`에 `"follows": {"RearGlass":"gate"}`를 지정한다. 실차 구조에 맞춰 선택한다. 기존 좌우 이름을 사용하는 리그는 차량 우측이 +Y인지 확인한다.
+- 조립과 내보내기에서 구조 실패가 유지된다. 명시적 힌지를 사용하면 기본적으로 다시 불러와 회전 검사를 한다. `asset`의 `"verify": true`로 직접 요청할 수도 있다. 중간 각도와 안쪽 프레임을 확인한다. 실패한 파일은 진단용으로만 쓴다. [검사 범위와 한계](blender-car-modeling/references/verification.md)를 참고한다.
+
+## 먼저 필요한 도구만 고른다
+
+에이전트가 차의 특징과 부위별 단면을 판단하고, 모델링 방법을 고른다. 도구는 작업 중 생기는 질문에 답한다. 한 부품을 점검하는데 차량 전체를 다시 만들 필요는 없다.
+
+| 지금 궁금한 것 | 바로 쓸 도구 |
+|---|---|
+| 홈인가, 솟은 비드인가 | [relief](blender-car-modeling/references/relief.md)로 원래 곡면과 비교한다. 매끈한 도장면은 카메라를 맞춘 뒤 반사 패턴도 비교한다. `relief_key`의 −1, 0, +1로 형태를 미리 보고 세분화 결과를 검사한다. |
+| 이미지가 많거나 깊이 관계가 모호한가 | [cues](blender-car-modeling/references/cues.md)로 각도와 렌즈를 확인한 뒤 후보 사진을 고른다. 뎁스는 앞뒤 순서, 유도 노말은 큰 면의 방향을 추정하는 데 쓴다. 원본 색과 사진별 대응점을 보존한다. |
+| 사진 두 장의 모서리가 3D 어디에 있나 | [aim](blender-car-modeling/references/aim.md)으로 카메라를 구한 뒤 [Shots.tie](blender-car-modeling/references/artist.md)를 쓴다. 한 장만 보이면 가정한 평면에 투영하고 추정으로 남긴다. |
+| 휠 아치와 도어의 줄을 어디서 정리하나 | [부위별 선택](blender-car-modeling/references/routing.md)과 [작업 사례](blender-car-modeling/references/wire-studies.md)를 참조한다. 직접 만든 메시도 `focus`에 넘길 수 있다. |
+| 펜더 아래쪽이 접히거나 옆판에 틈이 생기나 | [arch_rows](blender-car-modeling/references/artist.md#route-a-wheel-opening)로 아치에서 앞·위·뒤로 줄을 배분한다. 두 부위가 한 장의 철판이면 [stitch](blender-car-modeling/references/artist.md#share-only-intended-boundaries)에 지정한 경계를 공유시킨다. `level=(1,2)`로 뷰포트 비용을 낮추고 렌더 단계에서 다시 본다. |
+| 어느 모서리가 반사를 망치나 | `focus`로 원본 케이지, 평가된 형상, 반사띠를 함께 본다. 해당 오브젝트와 면 번호를 먼저 확인한다. |
+| 저장한 파일에 미세한 틈이나 UV 겹침이 있나 | [audit](blender-car-modeling/references/production.md#inspect-a-saved-scene)으로 분리된 근접 정점, 평가 후 극소 삼각형, 활성 UV의 겹침을 검사한다. 겹쳐도 되는 좌우 대칭과 반복 부품은 따로 판단한다. |
+| 도어 틈을 바꾼 뒤 철판이 울었나 | [기존 곡면 위에 틈 배치](blender-car-modeling/references/infer.md) 후 [delta](blender-car-modeling/references/production.md)로 깊이와 법선 변화를 비교한다. 직접 작업한 모델도 `focus.npz` 두 개로 비교할 수 있다. |
+| 이미 만든 범퍼에 트림을 어떻게 맞추나 | [Skin](blender-car-modeling/references/artist.md#put-a-loop-on-an-existing-panel)에 원본 메시와 방향을 주면 실제 곡면에 맞춰 새 루프를 만든다. 원본을 그대로 두고 메시에 원하는 폭과 단차를 지정할 수 있다. |
+| 다시 계산해야 하나 | 채팅에는 `--compact`를 쓴다. `live --cage-only`는 Blender를 띄우지 않는다. 동일한 예측은 `--previous`로 재사용한다. 최종 형상은 전체 실행에서 확인한다. |
+| 다른 툴에서 열어도 되나 | [asset](blender-car-modeling/references/asset.md)의 `verify`를 켜서 형식별로 다시 읽고, 실제 사용 툴에서 UV, 재질과 움직임도 본다. |
+
+~~~powershell
+$T = "$HOME/.codex/skills/blender-car-modeling/scripts/car.py"
+python -B $T atlas "도어 손잡이" --compact
+python -B $T study ./quarter-test --compact
+~~~
+
+예제의 측정 대상은 합성 외판이다. `PASS`는 해당 항목만 통과했다는 뜻이다. `REVIEW`는 추가 관찰이 필요하다. `finished=false`인 상태로 도구 검사가 성공할 수 있다. 실패한 검증 사진을 빼거나 한계를 완화해서 좋은 결과로 보고하지 않는다.
 
 ## 사용법
 

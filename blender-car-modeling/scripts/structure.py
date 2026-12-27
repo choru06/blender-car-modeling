@@ -145,7 +145,7 @@ def opened(body, mat, names, own, sets, hinges, pieces, share):
 
 def run(src, dst):
     spec = read(src)
-    check(set(spec) <= {"body", "inner", "open", "sections", "half_mm"} and spec.get("body"), "structure.json holds body, the folder of a finished live body, and if needed inner, open, sections, half_mm")
+    check(set(spec) <= {"body", "inner", "open", "sections", "half_mm", "follows"} and spec.get("body"), "structure.json holds body, the folder of a finished live body, and if needed inner, open, sections, half_mm, follows")
     folder = (src.parent / spec["body"]).resolve(strict=True)
     s = (read(folder / "report.json").get("structure") or {}) if (folder / "report.json").exists() else {}
     check(s.get("roles") and (folder / "finished.npz").exists(), 'This body has no anatomy. Put "anatomy": {} into the plan and run live again: every panel gets its role from its name, and what stays unknown is told')
@@ -168,8 +168,10 @@ def run(src, dst):
         cuts.append(dict(roles=(a, b), a=A, b=B, rows=rows, gap_mm=None if gap is None else round(gap, 1), step_mm=None if step is None else round(step, 1), at_mm=np.round(got[0]).astype(int).tolist()))
     if cuts:
         drawing(cuts, dst / "sections.jpg", half)
-    sets = swing.groups(roles, s["touch"])
-    hinges = swing.run(body, roles, s["touch"])
+    sets = swing.groups(roles, s["touch"], spec.get("follows"))
+    hinges = swing.run(body, roles, s["touch"], spec.get("follows"))
+    for role in sorted(set(sets) - set(hinges)):
+        flag(issues, "HINGE_UNTESTED", TITLE[role], "Too little usable seam geometry. Inspect the group and resolve the hinge.", "REVIEW")
     for r, h in hinges.items():
         if h["least_room_mm"] < swing.ROOM:
             flag(issues, "CANNOT_OPEN" if h["least_room_mm"] < 1 else "OPENS_TIGHT", TITLE[r], f"At its best hinge this part comes within {h['least_room_mm']} mm of the car when it is {h['at_deg']} degrees open. {swing.ROOM:.0f} mm must stay free. Look at the cut through that place: mostly one of the two edges leans over the other, or its line bends too far out for a straight hinge.",
@@ -190,5 +192,6 @@ def run(src, dst):
     write(dst / "groups.json", groups)
     report = dict(status=result(issues), scope="How the parts of this body meet and move. Nothing of its skin is changed.", issues=issues, joints=[{k: v for k, v in c.items() if k not in ("rows", "a", "b")} for c in cuts], opens=hinges, inner=[dict(name=p["name"], quads=len(p["mesh"][1])) for p in pieces],
                   brief=dict(opens={TITLE[r]: f"{h['least_room_mm']} mm free" for r, h in hinges.items()}, sections="sections.jpg", open="open.jpg", inner_parts=len(pieces), next="parts: {\"type\": \"structure\", \"name\": \"Structure\", \"from\": this folder}. asset: groups.json"))  # fmt: skip
+    report["follows"] = spec.get("follows", {})
     write(dst / "report.json", report)
     return json.loads(json.dumps(report))
