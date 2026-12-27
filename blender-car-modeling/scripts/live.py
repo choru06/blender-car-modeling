@@ -3,6 +3,7 @@
 import re
 from collections import defaultdict
 from fnmatch import fnmatchcase
+from glob import escape
 import numpy as np
 from scipy.interpolate import PchipInterpolator
 from scipy.sparse import coo_matrix, diags
@@ -186,9 +187,17 @@ def bind(made, C):
 CRISP = dict(knife=1.5, crisp=4.0, firm=10.0, soft=25.0, gentle=60.0)
 
 
+class _ResolvedFolds(dict):
+    """Keys are literal line names, even when they contain glob characters."""
+
+    def patterns(self):
+        """Pass exact names to solvers that accept plan patterns."""
+        return {escape(n): rule for n, rule in self.items()}
+
+
 def folded(rows, names):
     """Every character line with its own edge: a word, a radius, or radius_mm with hold 0..1 and fade_mm"""
-    out = {}
+    out = _ResolvedFolds()
     for pattern, r in rows.items():
         r = dict(radius_mm=CRISP[r]) if isinstance(r, str) and r in CRISP else dict(radius_mm=float(r)) if isinstance(r, (int, float)) else r
         check(isinstance(r, dict) and set(r) <= {"radius_mm", "fade_mm", "hold", "step_mm", "step_side", "step_wide_mm", "turn_deg", "turn_kind"}, f"folds {pattern}: " + ", ".join(CRISP) + ", a radius in mm, or radius_mm, hold, fade_mm, step_mm with step_side, turn_deg, turn_kind")
@@ -674,7 +683,7 @@ def stand(m, C, on, by, pairs, side, W, forms, fold_spec, middle, given, done, p
         return on_sheets(m, C, on, pairs, side, W, fold_spec, middle, given, done, paint, look, along, folds, surface, tuple((knobs or {}).get("gaps", ())))
     firm = float((knobs or {}).get("trust", {}).get("depth_mm", 3.0))
     W = {v: w + np.eye(3) / firm**2 for v, w in W.items()}
-    made = form.Mold(P, quads, m["owner"], on, W, forms, fold_spec, middle, given).fit() if forms else None
+    made = form.Mold(P, quads, m["owner"], on, W, forms, fold_spec.patterns(), middle, given).fit() if forms else None
     Q, went = direct.place(P, quads, made, pairs, side, C, done, middle)
     held = {v for v, _, _ in pairs}
     on_form = {int(v) for v in made.of} if made else set()
@@ -750,7 +759,7 @@ def on_sheets(m, C, on, pairs, side, W, fold_spec, middle, given, done, paint, l
     ok = {"stiff", "steady", "step_mm", "sheets", "light", "depth_mm", "laid", "photo_mm", "finer", "firm_when_fine", "firm_small", "camera_mm", "sure", "fixed", "fixed_mm", "calm", "cuts", "certain", "metal", "evidence", "whole", "ask", "kinds", "outline", "rim", "crown", "bowls"}
     check(set(surface) <= ok, "surface holds " + ", ".join(sorted(ok)))
     firm = float(surface.get("depth_mm", 7.0))
-    shut = {int(v) for n, seq in on.items() if any(fnmatchcase(n.rstrip("~"), k) for k in gaps) for v in seq} - {int(v) for n, seq in on.items() if any(fnmatchcase(n.rstrip("~"), k) for k in fold_spec) for v in seq}
+    shut = {int(v) for n, seq in on.items() if any(fnmatchcase(n.rstrip("~"), k) for k in gaps) for v in seq} - {int(v) for n, seq in on.items() if n.rstrip("~") in fold_spec for v in seq}
     loose = float(surface.get("camera_mm", 1.5))  # found cameras are a pixel or two off each other, and all of that lands in the depth
     held = {n for n in C if not n.startswith(("F_", "C_")) and any(fnmatchcase(n, k) for k in surface.get("fixed", ()))} - set(done)  # their place in space is known, so every sheet has to come to them
     known = {int(v) for n, seq in on.items() if n.rstrip("~") in held for v in seq}
@@ -774,7 +783,8 @@ def on_sheets(m, C, on, pairs, side, W, fold_spec, middle, given, done, paint, l
                 continue
             S = np.eye(3) - np.outer(N[v], N[v])
             W[v] = S @ W[v] @ S + np.outer(N[v], N[v]) / sheets.CUT_MM**2
-    made = sheets.Sheets(P, quads, m["owner"], on, W, fold_spec, middle, given, surface)
+    patterns = fold_spec.patterns()
+    made = sheets.Sheets(P, quads, m["owner"], on, W, patterns, middle, given, surface)
     made.fixed, made.weighed = known, set(exact)
     made.along(pairs, side, C)
     if surface.get("ask"):  # only what the sheets are told, before any of them gives way
@@ -784,7 +794,10 @@ def on_sheets(m, C, on, pairs, side, W, fold_spec, middle, given, done, paint, l
     made.fit()
     if wants:
         made.bend = wants
-        m["other_way"] = made.right_way(fold_spec)
+        # The diagnostic uses actual names. The solver dictionary uses escaped patterns.
+        m["other_way"] = made.right_way(patterns)
+        for n in m["other_way"]:
+            fold_spec[n] = patterns[escape(n)]
         m["turn_conflicts"] = made.turn_conflicts
         m["unlike"] = made.unlike
         made.fit()
@@ -804,7 +817,7 @@ def on_sheets(m, C, on, pairs, side, W, fold_spec, middle, given, done, paint, l
         for n in C0:
             C[n] = C0[n].copy()
         Q, went = direct.set_on_sheets(P, quads, made, pairs, side, C, done, middle, slack)
-        turned = direct.Turned(Q, quads, pairs, side, fold_spec, made, middle)
+        turned = direct.Turned(Q, quads, pairs, side, patterns, made, middle)
         Q = turned.corners(Q)
         V = direct.control(Q, quads, folds)
         if surface.get("laid", True):
@@ -890,6 +903,7 @@ def renet(m, n, C, fold_spec, gaps, carve):
     P = lids_down(made, P, n["owner"], quads, C, carve)
     pairs, side = bind(n, C)
     on = strands(P, fairing.line_chains(pairs, C), side, middle)
+    fold_spec = fold_spec.patterns()
     over = made.over(P, quads, n["owner"], on, fold_spec, middle, carve, gaps)
     folds = {tuple(sorted(map(int, e))): float(w) for e, w in zip(n["sharp"], n["steps"])} | {(v,): a for v, a in n["pins"].items()}, n["cut"]
     free = {f"{k}_{i}" for k in carve for i in range(4)}
@@ -968,6 +982,8 @@ def even_out(m, C, strength, middle, cams, paint=None, look=(), done=(), knobs=N
     shift_ = 0.0
     if not lawless:
         return stand(m, C, on, by, pairs, side, W, forms, fold_spec, middle, given, done, paint, look, knobs, along)
+    if isinstance(fold_spec, _ResolvedFolds):
+        fold_spec = fold_spec.patterns()
     folds = {tuple(sorted(map(int, e))): float(w) for e, w in zip(m["sharp"], m["steps"])} | {(v,): a for v, a in m["pins"].items()}, m["cut"]
     start = cage.push(m["topo"], P, 25, photo)[0]
     if paint:
@@ -1566,13 +1582,24 @@ def prepare(spec, base):
 
         authored = spec.get("folds") or {}
         told["ridges"] = ridge.laid(spec, C, corner_, lambda s: anatomy.roles_of(s["panels"], s["anatomy"])[0] if "anatomy" in s else {})
-        requested = folded(authored, [r["line"] for r in told["ridges"]])
+        generated = {r["line"]: spec["folds"][r["line"]] for r in told["ridges"]}
+        requested = folded(authored, generated)
+        # Layout writes literal names into the plan. Restore any same-spelled
+        # authored pattern before putting the generated rule under an escaped key.
+        for name in generated:
+            if name != escape(name):
+                if name in authored:
+                    spec["folds"][name] = authored[name]
+                else:
+                    del spec["folds"][name]
         for row in told["ridges"]:
             name = row["line"]
             # Layout supplies a round edge by default. Keep a turn measured on that
             # line, including its named direction, when the panel is split again.
+            rule = generated[name]
             if turn_profile.degrees(requested.get(name), name) is not None:
-                spec["folds"][name] = {**spec["folds"][name], **requested[name]}
+                rule = {**rule, **requested[name]}
+            spec["folds"][escape(name)] = rule
             parent, child = row["panels"]
             surface = spec.get("surface") or {}
             for key in ("crown", "bowls"):
@@ -1882,7 +1909,7 @@ HOLLOW = 2.0  # mm. Less is within what a pressing springs back
 def finish_folds(rules, C):
     """Use the same taper for the finished edges, joint checks and section audit.
     An authored profile already describes both ends. Preserve its signs verbatim."""
-    out = dict(rules)
+    out = _ResolvedFolds(rules)
     for n, rule in rules.items():
         if n not in C or rule.get("fade_mm") is None or rule.get("turn_deg") is None or rule.get("step_mm"):
             continue
@@ -1895,7 +1922,7 @@ def finish_folds(rules, C):
 
 def turn_breaks(lines, rules):
     """Compare the signed angles used for finishing across each panel joint."""
-    signed = {n: dict(turn_deg=deg) for n, rule in rules.items() if (deg := turn_profile.degrees(rule, n)) is not None}
+    signed = {escape(n): dict(turn_deg=deg) for n, rule in rules.items() if (deg := turn_profile.degrees(rule, n)) is not None}
     return law.turn_breaks(lines, signed)
 
 
@@ -1906,7 +1933,9 @@ def edge_book(m, carve=(), pairs=(), folds=None):
     rows = [(int(e[0]), int(e[1]), index[n]) for e, found in m["on_line"].items() for n in sorted(found)]
     edges, share, r, _ = m["roll"]
     at, turn, sense = {(v, n): t for v, n, t in pairs}, [], []
-    rules = folded(folds or {}, names)
+    # Direct callers may still supply raw plan globs. A built model has already
+    # expanded those patterns and may have corrected an individual line's sign.
+    rules = dict(folds) if isinstance(folds, _ResolvedFolds) else folded(folds or {}, names)
     resolve_auto(m, rules)
     profiles = {n: turn_profile.degrees(rule, n) for n, rule in rules.items()}
     for e, found in m["on_line"].items():  # how hard the line shall break the light at both ends of each edge, where folds says so

@@ -6,6 +6,7 @@ where two calm sheets cross. All sheets and all lines are solved together in one
 
 from collections import Counter, defaultdict
 from fnmatch import fnmatchcase
+from glob import escape
 import numpy as np
 from scipy.linalg import LinAlgError, cho_factor, cho_solve
 from scipy.sparse import csc_matrix
@@ -547,9 +548,11 @@ class Sheets:
                     continue
                 out[n] = round(own, 1)
                 corrected = np.abs(profile) * np.sign(own)
-                folds.pop(n, None)
-                folds[n] = dict(rule, turn_deg=corrected.tolist() if np.ndim(rule["turn_deg"]) else float(corrected[0]))
-                folds[n].pop("turn_kind", None)
+                # A literal line name must never become a wildcard for the next line.
+                pattern = escape(n)
+                folds.pop(pattern, None)
+                folds[pattern] = dict(rule, turn_deg=corrected.tolist() if np.ndim(rule["turn_deg"]) else float(corrected[0]))
+                folds[pattern].pop("turn_kind", None)
                 for v in self.bend:
                     if n in self.real[v]:
                         self.bend[v] = (*self.bend[v][:5], -self.bend[v][5])
