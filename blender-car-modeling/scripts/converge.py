@@ -23,7 +23,7 @@ from quality import check, file_id, flag, read, result, write
 
 MOVES = [["pull", "strength"], ["pull"], ["strength"]]
 FACES = ("SHEET_HOLLOW", "SHEET_WAVY", "SHEET_BLOTCHED", "SHEET_NICKED", "NET_FOLDED", "LIP_NIBBLED")
-LOCAL = FACES + ("SHEET_CROSS", "TURN_REVERSED", "GAP_NOT_CUT", "LINE_LOST", "CREASE_ELSEWHERE",
+LOCAL = FACES + ("SHEET_CROSS", "TURN_REVERSED", "TURN_HELD", "TURN_UNSEEN", "GAP_NOT_CUT", "LINE_LOST", "CREASE_ELSEWHERE",
                  "CANNOT_OPEN", "HINGE_UNTESTED", "OPENS_TIGHT")
 GAIN = 0.97  # a round has to take away 3 percent of what is wrong
 SCALE = dict(joints_mm=1.5, joints_far_mm=6.0, outline_mm=3.0, outline_far_mm=9.0, crease_deg=6.0, edges_mm=3.0, edges_far_mm=12.0, creases_mm=6.0, lines_avg_mm=3.0)  # what each of them may be on a good first body: there each counts one
@@ -264,16 +264,20 @@ def won(new, old, spots=(), least=0.7, near=60.0):
 
 
 def calmer(new, old):
-    """Creases whose turn came nearer to what the light asks for"""
-    lack = []
-    for b in (new, old):
-        table = {}
-        for r in read(b["strength"] / "turns.json") if b.get("strength") else []:
-            d = [(abs(p["lacks_deg"]), 1 / max(p["unsure_deg"], 1.0)) for p in r["pieces"] if p["photos"] > 1]
-            if d and not r["crowded"]:
-                table[r["line"]] = float(np.average([x for x, _ in d], weights=[w for _, w in d]))
-        lack.append(table)
-    return {n for n in lack[0].keys() & lack[1].keys() if lack[0][n] < lack[1][n] - 1.5}
+    """Sift turns on the same supported sections and original weights as judge()."""
+    now, was = new["is"], old["is"]
+    lost = {k[1] for k in was.checks - now.checks if k[0] in ("turn", "turn_pair")}
+    gain, weights = defaultdict(float), defaultdict(float)
+    for key, (before, weight) in was.samples.items():
+        metric, line, _ = key
+        if metric != "crease_deg":
+            continue
+        if key not in now.samples or now.photos[key] < was.photos[key]:
+            lost.add(line)
+            continue
+        gain[line] += (before - now.samples[key][0]) * weight
+        weights[line] += weight
+    return {n for n in gain if n not in lost and gain[n] > 1.5 * weights[n]}
 
 
 def crowns(new, old):
@@ -388,7 +392,7 @@ def _scores(samples):
     return {k: round(v, 2) if isinstance(v, float) else v for k, v in out.items()}
 
 
-def measured(body, seen, strong=None, room=None):
+def measured(body, seen, strong=None, room=None, *, piece_mm=110):
     """Keep the line, station, photo and opening identities behind each summary."""
     live, said = read(body / "report.json"), read(seen / "report.json")
     check(isinstance(said.get("lines"), list), "witness line observations missing")
@@ -427,16 +431,34 @@ def measured(body, seen, strong=None, room=None):
     out.checks.update(("photo", v) for v in asked.get("images", {}))
     if strong:
         out.checks.add(("report", "strength"))
-        if (strong / "report.json").is_file():
-            reports.append(read(strong / "report.json"))
+        report = read(strong / "report.json") if (strong / "report.json").is_file() else {}
+        reports.append(report)
+        held = {i.get("where") for i in report.get("issues", []) if i["code"] in ("TURN_HELD", "TURN_UNSEEN")}
+        piece_mm = float(piece_mm)
+        check(math.isfinite(piece_mm) and piece_mm > 0, "piece_mm must be positive")
         for r in read(strong / "turns.json"):
-            if r["crowded"]:
+            n = r["line"]
+            if n in held:
                 continue
+            if r.get("held") or r["crowded"]:
+                flag(out.problems, "TURN_HELD", n, r.get("held") or "nearby fold", "REVIEW")
+                continue
+            before = len(out.samples)
             for i, p in enumerate(r["pieces"]):
-                if p["photos"] > 1:
-                    at = p.get("at_mm", i)
-                    sample("crease_deg", r["line"], p["lacks_deg"], at, 1 / max(p["unsure_deg"], 1.0), p["photos"])
-                    out.checks.update(("turn", r["line"], at, v) for v in p.get("views", {}))
+                if p["photos"] < 2:
+                    continue
+                views = p.get("views", {})
+                pairs = {tuple(sorted((a, b))) for a, b in p.get("view_pairs") or [] if a != b and a in views and b in views}
+                if "view_pairs" in p and not pairs:  # older reports have only photo counts
+                    continue
+                # bite omits unseen sections and centres the last one on its clipped span.
+                section = math.floor(p["at_mm"] / piece_mm) if "at_mm" in p else i
+                check(("crease_deg", n, section) not in out.samples, f"duplicate strength section on {n}")
+                sample("crease_deg", n, p["lacks_deg"], section, 1 / max(p["unsure_deg"], 1.0), p["photos"])
+                out.checks.update(("turn", n, section, v) for v in views)
+                out.checks.update(("turn_pair", n, section, *pair) for pair in pairs)
+            if len(out.samples) == before:
+                flag(out.problems, "TURN_HELD", n, "No independent section to compare.", "REVIEW")
     if room:
         out.checks.add(("report", "structure"))
         structure = read(room / "report.json")
@@ -457,6 +479,53 @@ def measured(body, seen, strong=None, room=None):
         out["fails"] += failures
         out.problems.extend(i for i in issues if i["severity"] == "FAIL" or i["code"] in LOCAL)
     return out
+
+
+def _plan_files(path):
+    """Inputs opened by live.prepare and pull, relative to the retained plan."""
+    plan, base = read(path), path.parent
+    yield path
+    for key in ("lines", "cameras", "held", "design"):
+        if isinstance(plan.get(key), str):
+            yield base / plan[key]
+    if plan.get("layout"):
+        layout = base / plan["layout"]
+        if not layout.is_file():
+            layout = Path(__file__).resolve().parents[1] / "references/layouts" / (plan["layout"].removesuffix(".json") + ".json")
+        yield layout
+    for key in ("details", "net"):
+        names = plan.get(key) or []
+        for name in [names] if isinstance(names, str) else names:
+            if not isinstance(name, str):
+                continue
+            source = (base / name).resolve(strict=True)
+            if key == "net" and source.is_file():
+                yield source
+                continue
+            yield source if key == "details" else source / "net.npz"
+            report = (source.parent if key == "details" else source) / "report.json"
+            if report.is_file():
+                yield report
+    if plan.get("project_gaps"):
+        yield base / plan["project_gaps"]["master"] / "skin.npz"
+    surface = plan.get("surface")
+    if isinstance(surface, dict):
+        for key in ("certain", "metal", "rim"):
+            if isinstance(surface.get(key), str):
+                yield base / surface[key]
+    paint = plan.get("paint") or {}
+    if paint.get("cameras"):
+        yield base / paint["cameras"]
+    images, folder = paint.get("images", {}), base
+    if isinstance(images, str):
+        request = (base / images).resolve(strict=True)
+        yield request
+        folder, data = request.parent, read(request)
+        images = data.get("images", data)
+    yield from (folder / name for name in images.values())
+    if isinstance(paint.get("hold_out"), dict):
+        yield from (base / name for name in paint["hold_out"].values())
+    yield from (base / row["image"] for row in (paint.get("drawings") or {}).values())
 
 
 def run(src, dst, tool):
@@ -481,10 +550,25 @@ def run(src, dst, tool):
     check(type(rounds) is int and rounds >= 0, "rounds must be a nonnegative integer")
     check(type(minutes) in (int, float) and 0 <= minutes < float("inf"), "Use a nonnegative minute budget")
     limit = 60 * minutes
+    # Never carry a digest cache across resumes. Accepted rounds often share large nets and photos.
+    digests = {}
+
+    def digest(path):
+        path = Path(path)
+        stat = path.stat()
+        key = path, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino
+        if key not in digests:
+            digests[key] = file_id(path)
+        return digests[key]
+
+    def sources(plan):
+        return {str(p): digest(p) for p in (f.resolve(strict=True) for f in _plan_files(plan))}
+
     # Compare measurements made on the same photos and settings. Store no photo copies.
-    evidence = dict(images={v: file_id(f) for v, f in images.items()}, pictures=spec.get("pictures", True),
+    evidence = dict(images={v: digest(f) for v, f in images.items()}, pictures=spec.get("pictures", True),
                     strength=spec.get("strength", {}), witness=spec.get("witness", {}),
                     measure_strength=any("strength" in move for move in moves), paint=spec.get("paint"))
+    piece_mm = evidence["strength"].get("piece_mm", 110)
     table, issues, still, ridges = [], [], [], {}  # still: rounds in which the lines stayed and only the outlines went on to the sheets
     never = None
 
@@ -504,7 +588,7 @@ def run(src, dst, tool):
         if (read(body / "report.json").get("structure") or {}).get("roles"):
             tool("structure", {"body": str(body)}, folder / "structure")
             out["structure"] = folder / "structure"
-        out["is"] = measured(body, out["witness"], out.get("strength"), out.get("structure"))
+        out["is"] = measured(body, out["witness"], out.get("strength"), out.get("structure"), piece_mm=piece_mm)
         return out
 
     def note(name, did, now, kept, why):
@@ -525,8 +609,8 @@ def run(src, dst, tool):
         if evidence["pictures"]:
             pictures = b["witness"].parent / "pictures"
             files.extend([pictures / "shots.json", *pictures.glob("model-*.png")])
-        return dict(evidence, cameras=file_id(b["cams"]), camera_path=str(b["cams"]), image_paths=images,
-                    artifacts={str(f): file_id(f) for f in files if f.is_file()})
+        return dict(evidence, cameras=digest(b["cams"]), camera_path=str(b["cams"]), image_paths=images,
+                    artifacts={str(f): digest(f) for f in files if f.is_file()})
 
     def reusable(b, earlier):
         if "witness" not in b or (evidence["measure_strength"] and "strength" not in b):
@@ -537,26 +621,35 @@ def run(src, dst, tool):
             return None
         return record if record == observations(b) else None
 
-    def keep(b, record=None):
-        """Where to go on if this run is cut off"""
+    def keep(b, record=None, inputs=None):
+        """Keep plan provenance with the body even if the observation record is lost."""
+        paths = {k: str(b[k]) for k in ("body", "plan", "cams", "witness", "strength", "structure") if k in b}
+        paths["plan_sources"] = inputs or sources(b["plan"])
         checkpoint("observations.json", record or observations(b))
-        checkpoint("best.json", {k: str(b[k]) for k in ("body", "plan", "cams", "witness", "strength", "structure") if k in b})
+        checkpoint("best.json", paths)
 
     first = dst / "round0"
     first.mkdir()
-    record = None
+    record, inputs, reason = None, None, "the start"
     if spec.get("from"):
         earlier = there(spec["from"])
-        best = {k: Path(v) for k, v in read(earlier / "best.json").items() if k in ("body", "plan", "cams", "witness", "strength", "structure")}
+        saved = read(earlier / "best.json")
+        best = {k: Path(v) for k, v in saved.items() if k in ("body", "plan", "cams", "witness", "strength", "structure")}
         if spec.get("plan"):  # the lines as they were put right by hand since then
             best["plan"] = there(spec["plan"])
         if spec.get("cameras"):
             best["cams"] = there(spec["cameras"])
         check(all(k in best and best[k].exists() for k in ("plan", "body", "cams")) and (best["body"] / "report.json").is_file(),
               "converge: retained plan, body or cameras missing. Give plan, cameras and body instead")
-        record = reusable(best, earlier)
+        inputs = sources(best["plan"])
+        if inputs != saved.get("plan_sources"):
+            reason = "rebuilt the starting body: plan or sources changed or unverified"
+            best["body"] = first / "body"
+            tool("live", best["plan"], best["body"])
+        else:
+            record = reusable(best, earlier)
         if record:
-            best["is"] = measured(best["body"], best["witness"], best.get("strength"), best.get("structure"))
+            best["is"] = measured(best["body"], best["witness"], best.get("strength"), best.get("structure"), piece_mm=piece_mm)
         else:
             best = dict(look(best["body"], best["cams"], first), plan=best["plan"])
     else:
@@ -569,8 +662,8 @@ def run(src, dst, tool):
             tool("live", plan, body)
         best = dict(look(body, cams, first), plan=plan)
     start = best
-    keep(best, record)
-    note("0", "as it came", best["is"], True, "the start")
+    keep(best, record, inputs)
+    note("0", "as it came", best["is"], True, reason)
 
     def propose(steps, folder, share):
         """The next plan from what the photos say about the best body"""
