@@ -67,6 +67,12 @@ def light(photo):
     return (g @ np.array([0.0722, 0.7152, 0.2126], np.float32)).astype(np.float32)
 
 
+def tones(photo):
+    """The same light in its three colours"""
+    g = photo[..., :3].astype(np.float32) / 255
+    return np.where(g <= 0.04045, g / 12.92, ((g + 0.055) / 1.055) ** 2.4).astype(np.float32)
+
+
 def twin(file):
     """The picture of the model, and what in it tells where the model ends. A picture without a background knows that exactly, with its rails and mirrors. Against a painted
     background a dark pillar before a dark wall would have no end"""
@@ -90,7 +96,7 @@ class Look:
         f = np.where(self.e.ids >= 0, np.linalg.norm(self.e.mid - self.e.eye, axis=1)[np.maximum(self.e.ids, 0)], 1e9)
         self.depth = cv.erode(f.astype(np.float32), np.ones((3, 3), np.uint8))
         self.far = f.astype(np.float32)
-        self.name, self.lin = name, light(photo)
+        self.name, self.lin, self.tones = name, light(photo), tones(photo)
 
     def sees(self, P):
         p = shoot(self.e.c, self.e.size, P) * self.e.k
@@ -157,6 +163,47 @@ def weigh(u, F, mm, dark=DARK, width=np.arange(0, 15.01, 0.25), place=np.arange(
     return [dict(mm=float(w), at=float(x), sides=(float(p), float(q)), step=float(abs(p - q) / t)) for (w, x, p, q), t in zip(out, top)]
 
 
+def opens(v, F, at, side=None, said=None):
+    """A joint that opens into a hollow, like the lower edge of a tailgate over the place for the number plate: the dark no longer has the width of a gap, and its middle is a place in the hollow.
+    There the line is the edge that goes on from where the joint is a joint. v: mm across, F: one profile for every 60 mm, at: where its middle was looked for, side: which edge it is, 0 or 1, if that is known already,
+    said: a list that takes what this photo votes for -> mm to add to each"""
+    more = np.zeros(len(F))
+    if len(F) < 4:
+        return more
+    E = np.full((len(F), 2), np.nan)
+    for i, f in enumerate(F):
+        near = np.flatnonzero(np.abs(v) <= 4)
+        k = near[np.argmin(f[near])]
+        for s, way in enumerate((-1, 1)):
+            g, x = f[k::way] if way > 0 else f[k::-1], v[k::way] if way > 0 else v[k::-1]
+            top = float(g.max())
+            if top < 1.5 * g[0] + 0.01:  # dark as far as one looks
+                continue
+            half = 0.5 * (top + g[0])
+            j = int(np.argmax(g > half))
+            E[i, s] = x[j - 1] + (x[j] - x[j - 1]) * (half - g[j - 1]) / max(g[j] - g[j - 1], 1e-9) if j else x[0]
+    W = np.where(np.isfinite(E).all(1), E[:, 1] - E[:, 0], 1e3)
+    usual = float(np.maximum(W[1:], W[:-1]).min())  # two neighbours are that narrow
+    wide = W > max(1.6 * usual, usual + 4.5, 12.0)  # no gap on a car is that wide
+    if usual > 14 or not wide.any():
+        return more
+    here = E + np.asarray(at, float)[:, None]
+    runs = np.flatnonzero(np.diff(np.r_[False, wide, False].astype(int)))
+    for a, b in zip(runs[::2], runs[1::2]):
+        beside = [(i, j) for i, j in ((a, a - 1), (b - 1, b)) if 0 <= j < len(F) and not wide[j]]
+        if b - a < 2 or not beside or (~wide).sum() < 2:  # one leaf, one shadow
+            continue
+        gap = [np.mean([abs(here[i, s] - way * usual / 2 - here[j].mean()) for i, j in beside]) for s, way in enumerate((-1, 1))]
+        gap = [g if np.isfinite(g) else 30.0 for g in gap]
+        if said is not None:
+            said.append(((b - a) * min(gap[1], 15.0), (b - a) * min(gap[0], 15.0)))  # the farther the other edge jumps away, the surer
+        s = int(np.argmin(gap)) if side is None else side
+        ok = np.isfinite(E[a:b, s])
+        if ok.any() and (side is not None or (gap[s] < 6 and gap[1 - s] > gap[s] + 1.5 and ok.all())):
+            more[a:b][ok] = (E[a:b, s] + (usual / 2 if s == 0 else -usual / 2))[ok]
+    return more
+
+
 def ridge(I, u, a):
     """Darker than both sides, as a part of their light"""
     j = max(1, int(round(a / STEP)))
@@ -176,16 +223,19 @@ def step(J, a):
     return r
 
 
-def jump(J, u, m):
-    """Where the light jumps for good, brighter or darker: the edge of a ledge or a bevel, the border of two materials. -> mm beside the line, how clear it is"""
-    window, best = np.abs(u) <= REACH, (0.0, 0.0)
+def jump(J, u, m, like=0):
+    """Where the light jumps for good, brighter or darker: the edge of a ledge or a bevel, the border of two materials. -> mm beside the line, how clear it is, and which way it jumps.
+    like: the way it jumps there on the model, in the picture through the same camera. A bumper step has four edges within 15 mm, bright, dark, bright and dark again.
+    The strongest may be another one, so an edge that jumps the right way is taken as long as it is not much weaker"""
+    window, best = np.abs(u) <= REACH, {}
     for sign in (1, -1):
         R = sign * step(J, max(4.0, 1.6 * m))[:, window]
-        way = track(R, u[window])
-        much = float(np.median(R[np.arange(len(R)), way]))
-        if much > best[1]:
-            best = float(np.mean(np.abs(u[window][way]))), much
-    return best
+        way = track(R, u[window], 5.0 if sign == like else 11.0)  # of two that jump the same way the nearer one is meant
+        best[sign] = float(np.mean(np.abs(u[window][way]))), max(0.0, float(np.median(R[np.arange(len(R)), way])))
+    sign = 1 if best[1][1] >= best[-1][1] else -1
+    if like and best[like][1] > max(0.12, 0.35 * best[sign][1]):
+        sign = like
+    return *best[sign], sign
 
 
 def pressed(folder):
@@ -195,8 +245,9 @@ def pressed(folder):
     return {r["line"] for r in rows if 0 < float(r.get("asked_radius_mm") or 0) <= TIGHT and float(r.get("turn_deg") or 0) >= 8}
 
 
-def ask(eye, P, sides, dark=DARK):
-    """What one photo says about one line"""
+def ask(eye, P, sides, dark=DARK, side=None, like=0):
+    """What one photo says about one line. side: the edge that goes on where the joint opens into a hollow, see opens, like: see jump"""
+    said = []
     u = np.arange(-HALF, HALF + STEP / 2, STEP)
     I, mm, ok = strip(eye, P, sides, u)
     if ok.sum() * ALONG < 80:
@@ -221,16 +272,20 @@ def ask(eye, P, sides, dark=DARK):
                 f = np.median([np.interp(x + v, u, y) for x, y in zip(at[k], I[k])], 0)
                 pieces.append(f if sign > 0 else 2 * np.median(f) - f)
                 places.append(dict(at_line=float(np.median(at[k])), first=int(ok_[k][0])))
+        more = opens(v, np.array(pieces), [p["at_line"] for p in places], side, said) if pieces and sign > 0 else np.zeros(len(places))
         pieces = [dict(p, **q) for p, q in zip(weigh(v, np.array(pieces), m, dark), places)] if pieces else []
+        for p, x in zip(pieces, more):
+            if x:  # its middle is no place on the line, and how wide the hollow is says nothing about the gap
+                p.update(at=float(x), mm=float(np.median([q["mm"] for q, y in zip(pieces, more) if not y])))
         seen[tag] = pieces
     got = seen["dark"]
     if not got:
         return None
     w, other = np.array([p["mm"] for p in got]), np.array([p["mm"] for p in seen["bright"]])
-    edge, clear = jump(J, u, m)
+    edge, clear, sign_ = jump(J, u, m, like)
     tone = float(np.median([np.mean(p["sides"]) for p in got]))
     return dict(photo=eye.name, mm_per_px=round(m, 2), length=round(float(ok.sum() * ALONG)), gap=round(float(np.median(w)), 2), spread=round(float(np.percentile(w, 75) - np.percentile(w, 25)) / 2, 2), found=round(float((w > 0.45).mean()), 2),
-                noise=round(float(np.median(other)), 2), off=round(float(np.median([p["at_line"] + p["at"] for p in got])), 1), beside=round(float(np.mean([abs(p["at_line"] + p["at"]) for p in got])), 1), step=round(float(np.median([p["step"] for p in got])), 2), tone=round(tone, 3), jump=round(clear, 2), jump_mm=round(edge, 1), pieces=[[p["first"], round(p["mm"], 2)] for p in got])  # fmt: skip
+                noise=round(float(np.median(other)), 2), off=round(float(np.median([p["at_line"] + p["at"] for p in got])), 1), beside=round(float(np.mean([abs(p["at_line"] + p["at"]) for p in got])), 1), step=round(float(np.median([p["step"] for p in got])), 2), tone=round(tone, 3), jump=round(clear, 2), jump_mm=round(edge, 1), jump_way=sign_, pieces=[[p["first"], round(p["mm"], 2)] for p in got], **({"hollow": np.sum(said, 0).round(1).tolist()} if said else {}))  # fmt: skip
 
 
 def verdict(rows):
@@ -346,7 +401,7 @@ def run(src, dst):
             files[v].append(m)
     plan, sharp = {r["line"]: r["mm"] for r in read(folder / "gaps.json")}, pressed(folder)
     want = spec.get("lines") or ["*"]
-    out, issues, frames = [], [], {}
+    out, issues, frames, course = [], [], {}, {}
     for name, P in lines_of(folder).items():
         if name.startswith(("F_", "C_")) or not any(fnmatchcase(name, w) for w in want) or ALONG * len(P) < 80:
             continue
@@ -358,22 +413,31 @@ def run(src, dst):
             _, sides = frame(Q, C, N, tree)
             frames[name, side] = Q, sides
             for e in eyes:
-                r = ask(e, Q, sides)
-                if not r:
-                    continue
-                rows.append(dict(r, side="left" if side < 0 else "right"))
+                m = None
                 if e.name in twins:
                     keep, e.lin = e.lin, twins[e.name]
                     m = ask(e, Q, sides)
                     e.lin = keep
-                    if m:
-                        rows[-1]["model"] = m["gap"]
-                        same.append((m["gap"] - plan.get(name, 0), r["length"] / r["mm_per_px"] ** 2))
+                like = m["jump_way"] if m and m["jump"] > 0.12 and m["jump_mm"] < 4 else 0
+                r = ask(e, Q, sides, like=like)
+                if not r:
+                    continue
+                rows.append(dict(r, side="left" if side < 0 else "right", like=like))
+                if m:
+                    rows[-1]["model"] = m["gap"]
+                    same.append((m["gap"] - plan.get(name, 0), r["length"] / r["mm_per_px"] ** 2))
+        votes = np.sum([r["hollow"] if r["side"] == "right" else r["hollow"][::-1] for r in rows if "hollow" in r] or [[0, 0]], 0)
+        if votes.max() > 1.3 * votes.min():  # it is the same edge in every photo. The two halves of the car count the other way round
+            lead = int(np.argmax(votes))
+            for r in rows:
+                if "hollow" in r:
+                    Q, sides = frames[name, 1 if r["side"] == "right" else -1]
+                    r.update(ask(next(e for e in eyes if e.name == r["photo"]), Q, sides, side=lead if r["side"] == "right" else 1 - lead, like=r["like"]))
         rows.sort(key=lambda r: r["mm_per_px"] / np.sqrt(r["length"]))
         row = dict(line=name, planned_mm=plan.get(name), length_mm=round(ALONG * (len(P) - 1)), at_mm=P[len(P) // 2].round().astype(int).tolist(), **verdict(rows))
         good = [r for r in rows if r["found"] >= 0.6 and r["mm_per_px"] < 7]
         row["off_mm"] = round(middle([r["beside"] for r in good], [r["length"] / r["mm_per_px"] ** 2 for r in good]), 1) if good else None
-        clear = [r for r in rows if r["jump"] > 0.12 and r["tone"] > 0.012 and r["mm_per_px"] < 7]
+        clear = [r for r in rows if r["jump"] > 0.12 and r["tone"] > 0.012 and r["mm_per_px"] < 7 and (r["like"] or r["photo"] not in twins)]  # where the model shows no edge itself, black on black, that of the photo is another one
         row["edge_mm"] = round(middle([r["jump_mm"] for r in clear], [r["length"] / r["mm_per_px"] ** 2 for r in clear]), 1) if name in sharp and len(clear) > 2 else None
         if row["says"] == "joint":
             edge = middle(*zip(*same)) if same and plan.get(name) else EDGE  # what this eye makes of a gap that is known
@@ -383,6 +447,9 @@ def run(src, dst):
         row["along_mm"] = along(rows, len(P))
         row["changes"] = changes(row["along_mm"]) if row["says"] == "joint" else None
         out.append(dict(row, rows=rows))
+        course[name] = P
+    borrowed(out, course)
+    for row in out:
         told(row, issues)
     issues.sort(key=lambda i: -float(i.get("mm") or 20))
     show = spec.get("strips") or list(dict.fromkeys(i["where"] for i in issues))[:14]
@@ -399,20 +466,42 @@ def run(src, dst):
         sheet += [head] + [x for f in files[e.name] for x in (unrolled(e, f, Q, sides), np.full((3, 1150, 3), 255, np.uint8))]
     if sheet:
         cv.imwrite(str(dst / "strips.jpg"), np.vstack(sheet), [cv.IMWRITE_JPEG_QUALITY, 90])
-    rows = brink.run(eyes, ends, X[:, 2].min() + LOW * np.ptp(X[:, 2]))
-    brink.told(rows, issues)
+    with np.load(folder / "finished.npz", allow_pickle=False) as z:
+        skin = C, N, np.array([str(p).split("~")[0].split(".")[0] for p in z["panel"][z["kind"] == 0]])
+    rows, stands = brink.run(eyes, ends, X[:, 2].min() + LOW * np.ptp(X[:, 2]), skin)
+    brink.told(rows, issues, stands)
     im = brink.picture(eyes, {v: f[0] for v, f in files.items()}, rows)
     if im is not None:
         cv.imwrite(str(dst / "outline.jpg"), im, [cv.IMWRITE_JPEG_QUALITY, 90])
     seen = [r for r in out if r["photos"]]
     report = dict(status=result(issues), issues=issues, lines=out, asked=dict(body=str(folder), cameras=str((base / spec["cameras"]).resolve()), images={v: str(f) for v, f in photos.items()}, model={v: str(f) for v, f in model.items()}),
                                     brief=dict(lines=len(out), shown=len(seen), joints_confirmed=sum(1 for r in seen if r["planned_mm"] and r["says"] == "joint"), joints_planned=sum(1 for r in seen if r["planned_mm"]),
-                                               off_mm=round(float(np.median([r["off_mm"] for r in seen if r["off_mm"] is not None and r["planned_mm"] and r["says"] == "joint"] or [0])), 1) if seen else None, outline_off_mm=round(float(np.median([r["off_mm"] for r in rows if r["off_mm"] is not None] or [0])), 1), strips="strips.jpg", next="pull"), outline=[dict(r, places=[{k: v for k, v in x.items() if k != "px"} for x in r["places"]]) for r in rows])  # fmt: skip
+                                               off_mm=round(float(np.median([r["off_mm"] for r in seen if r["off_mm"] is not None and r["planned_mm"] and r["says"] == "joint"] or [0])), 1) if seen else None, outline_off_mm=round(float(np.median([r["off_mm"] for r in rows if r["off_mm"] is not None] or [0])), 1), strips="strips.jpg", next="pull"), outline=[dict(r, places=[{k: v for k, v in x.items() if k != "px"} for x in r["places"]]) for r in rows], stands=stands)  # fmt: skip
     write(dst / "report.json", report)
     return report
 
 
+def borrowed(rows, course):
+    """Two joints run side by side, as above and below a chrome strip, and one of them cannot be seen because dark glass follows on it. Then the eye finds the other one, as far off as the strip
+    is wide, and says it with great certainty. Such a reading belongs to the neighbour and says nothing about this line"""
+    sure = {r["line"]: r["off_mm"] for r in rows if r["says"] == "joint" and r["photos"] and r["off_mm"] is not None}
+    trees = {n: cKDTree(course[n]) for n in sure}
+    for r in rows:
+        off = sure.get(r["line"])
+        if off is None or off < 5 or not r["planned_mm"]:
+            continue
+        for n, tree in trees.items():
+            if n == r["line"] or sure[n] > 0.5 * off:
+                continue
+            d = tree.query(course[r["line"]])[0]
+            if np.mean(np.abs(d - off) < max(3.5, 0.35 * off)) > 0.6:
+                r["says"], r["belongs_to"] = "joint of another", n
+                break
+
+
 def told(r, issues):
+    if r.get("belongs_to"):
+        return flag(issues, "JOINT_OF_ANOTHER", r["line"], f"The joint seen {r['off_mm']} mm beside this line is that of {r['belongs_to']}. The photos do not show this one: glass or black plastic hides it. Its place comes from the lines around it, not from pull.", "REVIEW", at_mm=r["at_mm"])
     n, p, at = r["line"], r["planned_mm"], dict(at_mm=r["at_mm"])
     if p and r["says"] in ("no joint", "border") and r["photos"] >= 2:
         flag(issues, "JOINT_NOT_THERE", n, f"The plan opens a joint here, {r['photos']} photos show none. Look at strips.jpg. If it is really not there, take the line out of gaps; two materials may still meet there.", "REVIEW", **at)

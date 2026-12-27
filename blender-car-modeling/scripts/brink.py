@@ -7,6 +7,7 @@ import cv2 as cv
 import numpy as np
 import witness
 from quality import flag
+from scipy.spatial import cKDTree
 from tracer import shoot
 
 ALONG, HALF, REACH = 5.0, 34.0, 18.0  # mm: along the outline, how far to each side it is looked at, how far beside the model it may lie
@@ -91,7 +92,7 @@ def edge(lin, r, far):
 
     u = np.arange(-HALF, HALF + witness.STEP / 2, witness.STEP)
     X = r["p"][:, None] + r["n"][:, None] * (u[None, :, None] / r["mm"][:, None, None])
-    I = cv.remap(lin, X[..., 0].astype(np.float32), X[..., 1].astype(np.float32), cv.INTER_CUBIC, borderMode=cv.BORDER_REPLICATE)
+    I = cv.remap(lin, X[..., 0].astype(np.float32), X[..., 1].astype(np.float32), cv.INTER_CUBIC, borderMode=cv.BORDER_REPLICATE).reshape(*X.shape[:2], -1)
     off, much = np.full(len(r["p"]), np.nan), np.zeros(len(r["p"]))
     turn = np.flatnonzero(np.diff(np.r_[False, r["ok"], False].astype(int)))
     near = np.abs(u) <= far
@@ -99,8 +100,9 @@ def edge(lin, r, far):
         if (b - a) * ALONG < 2 * LONG:
             continue
         m = float(np.median(r["mm"][a:b]))
-        J = cv.GaussianBlur(I[a:b], (0, 0), sigmaX=1e-3 + 0.35 * m / witness.STEP, sigmaY=12 / ALONG)
-        R = np.abs(step(J, max(3.0, 1.4 * m)))[:, near]
+        # a brown lamp before a blue wall is as light as the wall. Its colour is not
+        J = [cv.GaussianBlur(I[a:b, :, c], (0, 0), sigmaX=1e-3 + 0.35 * m / witness.STEP, sigmaY=12 / ALONG) for c in range(I.shape[2])]
+        R = np.max([np.abs(step(x, max(3.0, 1.4 * m))) for x in J], 0)[:, near]
         want = outermost(R, u[near])
         beside = np.abs(u[near][None] - np.nan_to_num(want)[:, None]) > 4.0
         top = R >= cv.dilate(R.astype(np.float32), np.ones((1, 5), np.uint8)) - 1e-6  # the flank of a stronger edge beside it is no edge
@@ -111,11 +113,10 @@ def edge(lin, r, far):
     return off, much
 
 
-def ask(eye, low, twin=None):
-    """Stretches where photo and model end in different places"""
-    out, seen, long = [], [], 0.0
+def looked(eye, low, twin=None):
+    """Every outline of the car in one photo, and how many calm mm the photo ends the car beside the model. nan where nothing can be said"""
     for r in rims(eye, low):
-        off, much = edge(eye.lin, r, REACH)
+        off, much = edge(eye.tones, r, REACH)
         ok = much > 0.12
         if twin is not None:
             own, sure = end_of_model(twin, r, REACH)
@@ -131,6 +132,13 @@ def ask(eye, low, twin=None):
             near = near[ok[near]]
             if len(near) > half:
                 calm[i] = np.median(off[near])
+        yield r, calm, much
+
+
+def ask(eye, low, twin=None, look=None):
+    """Stretches where photo and model end in different places"""
+    out, seen, long = [], [], 0.0
+    for r, calm, much in looked(eye, low, twin) if look is None else look:
         good = np.isfinite(calm)
         seen.append(calm[good])
         long += good.sum() * ALONG
@@ -143,6 +151,70 @@ def ask(eye, low, twin=None):
                     out.append(dict(photo=eye.name, mm=round(float(np.median(calm[m])), 1), most_mm=round(float(calm[m][np.abs(calm[m]).argmax()]), 1), length_mm=round((b - a) * ALONG), panels=names[np.argsort(-count)][:3].tolist(), from_mm=r["at"][a].round().astype(int).tolist(), to_mm=r["at"][b - 1].round().astype(int).tolist(), clear=round(float(np.median(much[m])), 2), px=[r["p"][m][:: max(1, (b - a) // 12)].round(1).tolist(), (r["p"] + r["n"] * (calm / r["mm"])[:, None])[m][:: max(1, (b - a) // 12)].round(1).tolist()]))  # fmt: skip
     every = np.concatenate(seen) if seen else np.zeros(0)
     return dict(photo=eye.name, seen_mm=round(long), off_mm=round(float(np.median(np.abs(every))), 1) if len(every) else None, places=sorted(out, key=lambda x: -abs(x["mm"]) * x["length_mm"]))
+
+
+def crossed(eyes, looks, skin, near=160.0, sure_px=1.6):
+    """Where three photos and more end the car beside the model, their outlines cross in space, and that is where it really ends: a lamp that stands out like a pod, the crown of a pillar.
+    One outline alone is given to the sheet it happens to pass, 15 cm before the part that is meant. A handrail behind the car crosses with nothing.
+    -> [the curve in mm on the right half, how far it stands off the skin there, the panel it belongs to, the photos]"""
+    import stroke
+
+    mid, up, owner = skin
+    tree, rows, out = cKDTree(mid), [], []
+    for e, look in zip(eyes, looks):
+        for r, calm, _ in look:
+            for sign in (1, -1):
+                wide = np.flatnonzero(np.diff(np.r_[False, np.nan_to_num(sign * calm) > OFF, False].astype(int)))
+                for a, b in zip(wide[::2], wide[1::2]):
+                    if (b - a) * ALONG >= 60:
+                        k = np.arange(a, b)
+                        side = 1.0 if r["at"][k, 1].mean() > 0 else -1.0
+                        rows.append(dict(eye=e, side=side, sign=sign, at=r["at"][k] * [1, side, 1], px=(r["p"] + r["n"] * (calm / r["mm"])[:, None])[k], scale=float(np.median(r["mm"][k]))))
+    free = sorted(range(len(rows)), key=lambda i: -len(rows[i]["at"]))
+    while free:
+        i = free.pop(0)
+        a = rows[i]
+        T = cKDTree(a["at"])
+        team = [i] + [j for j in free if rows[j]["sign"] == a["sign"] and rows[j]["eye"] is not a["eye"] and (T.query(rows[j]["at"])[0] < near).sum() * ALONG >= 50]
+        while len({rows[j]["eye"].name for j in team}) >= 3:
+            views = [(stroke.View(rows[j]["eye"].e.cam, rows[j]["side"]), rows[j]["px"]) for j in team]
+            try:
+                P, _, unsure = stroke.solve(views, None, n=30)
+            except (ValueError, np.linalg.LinAlgError):
+                break
+            off = np.array([np.median(cKDTree(v.px(stroke.even(P, 300))).query(p)[0]) for v, p in views])
+            worst = int(off.argmax())
+            if off[worst] <= max(sure_px, 3.0 / rows[team[worst]]["scale"]):
+                d, f = tree.query(P)
+                h = ((P - mid[f]) * up[f]).sum(1)
+                k = (d < 60) & (np.sign(h) == a["sign"]) & (np.abs(h) < 1.6 * REACH)  # round a corner the lines of sight part, and what they still seem to cross in lies in the air
+                if np.median(unsure) < 8 and k.mean() > 0.7:
+                    names, count = np.unique(owner[f[k]], return_counts=True)
+                    out.append(dict(points_mm=P[k].round(1).tolist(), on_mm=mid[f[k]].round(1).tolist(), out=up[f[k]].round(4).tolist(), mm=round(float(np.median(h[k])), 1), each_mm=h[k].round(1).tolist(), panels=[str(n) for n in names[np.argsort(-count)]], owner=[str(o) for o in owner[f[k]]],
+                                    photos=sorted({rows[j]["eye"].name for j in team}), px=round(float(off.max()), 1), length_mm=round(float(np.linalg.norm(np.diff(P[k], axis=0), axis=1).sum()))))  # fmt: skip
+                free = [j for j in free if j not in team]
+                break
+            if worst == 0 and len(team) < 5:
+                break
+            team.pop(worst)
+    sure = []
+    for x in sorted(out, key=lambda x: (-len(x["photos"]), -abs(x["mm"]) * x["length_mm"])):  # where most photos agree the others have looked past the car
+        if not any((cKDTree(y["points_mm"]).query(x["points_mm"])[0] < 80).mean() > 0.5 for y in sure):
+            sure.append(x)
+    return sorted(sure, key=lambda x: -abs(x["mm"]) * x["length_mm"])
+
+
+def given(found, stands, near=120.0):
+    """What stands off the skin goes to the sheet it stands on. The single readings around it, which passed it to a neighbour or spoke against it, are silent"""
+    if not stands:
+        return found
+    T = cKDTree(np.vstack([x["on_mm"] for x in stands]))
+    holds = {o for x in stands for o in x["owner"]}
+    out = [f for f in found if f["panel"] not in holds or T.query(np.abs(np.array(f["at"]) * [0, 1, 0]) + np.array(f["at"]) * [1, 0, 1])[0] > near]
+    for x in stands:
+        for at, way, mm, panel in zip(x["on_mm"], x["out"], x["each_mm"], x["owner"]):
+            out.append(dict(at=at, half=1.0, out=way, mm=mm, sure=0.25, panel=panel, photo="+".join(x["photos"]), round=True, agreed=True))
+    return out
 
 
 def instead(e, at, way, off, panel, panes, skin):
@@ -178,7 +250,7 @@ def readings(eyes, twins, low, lines, panels, panes=None, skin=None, read=()):
     for j, e in enumerate(eyes):
         M = np.asarray(e.e.cam["matrix_world"], float)[:3, :3]
         for r in rims(e, low):
-            off, much = edge(e.lin, r, REACH)
+            off, much = edge(e.tones, r, REACH)
             ok = much > 0.12
             if e.name in twins:
                 own, sure = end_of_model(twins[e.name], r, REACH)
@@ -268,12 +340,17 @@ def agreed(rims, cam, names, near=160.0, alike=6.0):
     return out, told
 
 
-def run(eyes, twins, low):
-    return [ask(e, low, twins.get(e.name)) for e in eyes]
+def run(eyes, twins, low, skin=None):
+    """-> what every photo says about the outline, and what stands off the model where several outlines cross"""
+    looks = [list(looked(e, low, twins.get(e.name))) for e in eyes]
+    return [ask(e, low, look=x) for e, x in zip(eyes, looks)], crossed(eyes, looks, skin) if skin else []
 
 
-def told(rows, issues):
+def told(rows, issues, stands=()):
     """Two photos that see the same panel end elsewhere are a finding, one alone is a question"""
+    for x in stands:
+        flag(issues, "STANDS_PROUD" if x["mm"] > 0 else "STANDS_TOO_FAR", x["panels"][0], f"{len(x['photos'])} photos ({', '.join(x['photos'])}) end the car {abs(x['mm'])} mm {'outside' if x['mm'] > 0 else 'inside'} the model over {x['length_mm']} mm, and their outlines cross in one curve in space to {x['px']} px. That is the shape of the car, not a tree. "
+             "pull gives it to the sheet. If the photo shows an edge there, a lamp that stands out like a pod or the ridge of a pillar, draw it as a line: the curve is in stands of report.json.", "REVIEW", mm=abs(x["mm"]), at_mm=[round(v) for v in x["points_mm"][len(x["points_mm"]) // 2]])  # fmt: skip
     of = {}
     for r in rows:
         for x in r["places"]:

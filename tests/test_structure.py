@@ -36,10 +36,11 @@ def side_of_car(front=lambda z: 0 * z, nx=17, nz=13, step=60.0):
 ROLE = dict(Door="front_door", Fender="fender", Side="side")
 
 
-def finished(m, lines, wide=3.5, stays=(), rounds=()):
+def finished(m, lines, wide=3.5, stays=(), rounds=(), proud=None):
     """The same body with its gaps open, as live makes it. stays: (line, panel whose edge lies on it)"""
     part = {tuple(sorted(e)): 3.5 for E in lines.values() for e in E}
     part, deep, lips, joints, touch = anatomy.shape(m, part, dict.fromkeys(part, 99.0), ROLE, set())
+    lips = live.proud(dict(proud=proud or {}), m, lips)
     P, names, E = m["points"], sorted(lines), list(part)
     where = {tuple(sorted(e)): names.index(n) for n, es in lines.items() for e in es}
     curve = {}
@@ -98,6 +99,26 @@ class Edges(unittest.TestCase):
             far.append((d["Door"], min(d["Side"], d["Fender"])))
         self.assertGreater(far[1][0], far[0][0] + 4)
         self.assertLess(abs((far[1][0] - far[1][1]) - (far[0][0] - far[0][1])), 1.5)  # and the joint is as wide there as before
+
+
+class Proud(unittest.TestCase):
+    def test_a_lens_stands_out_at_one_edge_and_not_at_the_other(self):
+        m, lines = side_of_car()
+        flat, _, _ = finished(m, lines)
+        body, _, _ = finished(m, lines, proud=dict(Door=dict(DoorT=8.0, DoorB=0.0, DoorF=4.0, DoorR=4.0)))
+        y = lambda b, z0, z1, who="Door": np.array([p[1] for p in b["points"][np.unique(b["quads"][(b["kind"] == 0) & (np.array([str(o).split("~")[0].split(".")[0] for o in b["panel"]]) == who)])] if p[1] > 0 and z0 < p[2] < z1])
+        P = m["points"]
+        low, high = (P[[v for e in lines[n] for v in e], 2].mean() for n in ("DoorB", "DoorT"))
+        rise = [np.median(y(body, a, b)) - np.median(y(flat, a, b)) for a, b in ((high - 60, high), (low, low + 60))]
+        self.assertGreater(rise[0], 5.0)
+        self.assertLess(rise[1], 2.5)
+        self.assertAlmostEqual(np.median(y(body, -1e9, 1e9, "Side")), np.median(y(flat, -1e9, 1e9, "Side")), delta=0.05, msg="what it stands in stays")
+
+    def test_nonsense_is_refused(self):
+        m, lines = side_of_car()
+        for how in (dict(Roof=5), dict(Door=40), dict(Door=dict(Nowhere=3))):
+            with self.assertRaises(ValueError):
+                finished(m, lines, proud=how)
 
 
 class Joints(unittest.TestCase):

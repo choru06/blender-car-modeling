@@ -5,7 +5,7 @@ description: Reconstruct vehicles from photos, patent sheets or orthographic dra
 
 # Cars from photos
 
-Version 2.28. Tested with Blender 5.3.1. Entry point: `python -B <skill>/scripts/car.py <tool>`. Run `doctor` once. All commands are in the [command guide](references/tools.md).
+Version 2.29. Tested with Blender 5.3.1. Entry point: `python -B <skill>/scripts/car.py <tool>`. Run `doctor` once. All commands are in the [command guide](references/tools.md).
 
 The goal is a car that other people can use for film, games and product pictures: right proportions, crisp lines, calm sheets, real gaps, parts of their own, an interior behind the glass. Not a draft that looks like one.
 

@@ -798,12 +798,13 @@ def on_to(P, X, q, most=14):
     return K[np.arange(len(P)), j], d[np.arange(len(P)), j]
 
 
-def heal(X, q, hard, line, apart=15.0, reach=75.0):
-    """Lays the sheet anew around every nick, place by place. -> X, degrees of the nicks that are left per edge, the edges, how many edges before and after"""
+def heal(X, q, hard, line, apart=15.0, reach=75.0, rim=None):
+    """Lays the sheet anew around every nick, place by place. rim: of the hard points those that are no crease, like the edge of a panel. With it the places that are left after that are melted, see _melt. -> X, degrees of the nicks that are left per edge, the edges, how many edges before and after"""
     X, S, was = X.copy(), seams(q), X
     now = nicks(X, q, line, S)
     told = [int((now > 0).sum())]
-    for _ in range(3):
+    for turn in range(3 if rim is None else 5):
+        melt = turn > 2 or (rim is not None and turn > 0 and told[-1] == told[-2])
         k = np.flatnonzero(now > 0)
         if not len(k):
             break
@@ -822,12 +823,12 @@ def heal(X, q, hard, line, apart=15.0, reach=75.0):
             e_, count = edges(small, True)
             edge = np.zeros(len(ids), bool)
             edge[e_[count == 1]] = True
-            new = _heal(X[ids], small, hard[ids] | edge, line[ids], was[ids], at, apart, line[ids] & ~edge)
+            new = _melt(X[ids], small, rim[ids] | edge, line[ids], was[ids], at, apart) if melt else _heal(X[ids], small, hard[ids] | edge, line[ids], was[ids], at, apart, line[ids] & ~edge)
             if new is not None:
                 X[ids], moved = new, moved + 1
         now = nicks(X, q, line, S)
         told.append(int((now > 0).sum()))
-        if not moved:
+        if not moved and (rim is None or melt):
             break
     return X, now, S, told
 
@@ -893,6 +894,46 @@ def _heal(X, q, hard, line, was, at, apart, free_line, most=2.5):
                     best = (then, W)
             if best[0] < 0.35 * before:  # the smallest place that does: the crease keeps its roll all around it
                 return best[1]
+    return best[1]
+
+
+def _melt(X, q, wall, line, was, at, apart, most=4.0, reach=(18.0, 27.0, 36.0)):
+    """What is left where creases meet at a slant or one runs out in a corner: three rolls in one place have no room. On a car they melt into each other there. The points of the creases are free
+    here as well, for as few rows as will do and never farther than `reach` mm, or the tip of a ledge would be gone, and one calm sheet goes over the place. Only what no longer has a nick is taken"""
+    n, S = len(X), seams(q)
+    _, A = graph(q, n)
+    A = A.tocsr()
+    deg = np.maximum(np.asarray(A.sum(1)).ravel(), 1)
+    L = (diags(1 / deg) @ A - identity(n)).tocsr()
+    now = nicks(X, q, line, S)
+    here = (now > 0) & (cKDTree(at).query(X[S[0]].mean(1))[0] < apart)
+    if not here.any():
+        return None
+    first = np.zeros(n, bool)
+    first[q[S[1][here]]] = first[q[S[2][here]]] = True
+    best, away = (0.4 * now.sum(), None), cKDTree(at).query(X)[0]
+    for far, rows_ in [(r, k) for r in reach for k in range(5)]:
+        zone = first.copy() if not rows_ else zone
+        zone |= ((A @ zone.astype(float)) > 0) & (away < far)
+        free = np.flatnonzero(zone & ~wall)
+        if not len(free):
+            continue
+        rows, kept = np.zeros(n, bool), np.ones(n, bool)
+        rows[free], kept[free] = True, False
+        rows |= ((A @ rows.astype(float)) > 0) & ~wall
+        fixed = np.flatnonzero(kept)
+        M, eps = L[np.flatnonzero(rows)], 1e-9 * identity(len(free))
+        Mf, Y, Z = M[:, free], X.copy(), X.copy()
+        Y[free] = splu((Mf.T @ Mf + eps).tocsc()).solve(-(Mf.T @ (M[:, fixed] @ X[fixed])))
+        G = A[free]
+        Z[free] = splu((diags(deg[free]) - G[:, free] + eps).tocsc()).solve(G[:, fixed] @ X[fixed])
+        Z[free] = on_to(Z[free], Y, q[rows[q].any(1)])[0]
+        for W in (Y, Z):
+            then = nicks(W, q, line, S).sum()
+            if then < best[0] and on_to(W[free], was, q)[1].max() < most:
+                best = (then, W)
+        if best[1] is not None and best[0] <= 0.05 * now.sum():
+            break
     return best[1]
 
 

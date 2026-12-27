@@ -11,6 +11,7 @@ import cv2 as cv
 import edit
 import law
 import numpy as np
+import ridge
 import witness
 from quality import check, flag, read, result, write
 from scipy.interpolate import CubicSpline
@@ -25,8 +26,8 @@ READ = 3  # photos that have to show a joint before nothing else may say where i
 SURE = dict(line=1.6, pixel=0.7)  # mm of doubt in every reading, and photo pixels
 
 
-def threads(eye, P, sides, reach, kind="dark"):
-    """Where the photo sees the line, for every place of the drawn one: mm across, and how much it is a line. dark: a joint. step: two tones that meet"""
+def threads(eye, P, sides, reach, kind="dark", side=None, said=None):
+    """Where the photo sees the line, for every place of the drawn one: mm across, and how much it is a line. dark: a joint. step: two tones that meet. side, said: see witness.opens"""
     u = np.arange(-reach - 18, reach + 18 + witness.STEP / 2, witness.STEP)
     I, mm, ok = witness.strip(eye, P, sides, u)
     n = len(P)
@@ -51,26 +52,33 @@ def threads(eye, P, sides, reach, kind="dark"):
         d = np.clip((lo - hi) / (2 * (lo - 2 * mid + hi) - 1e-9), -0.5, 0.5)
         at[a:b], much[a:b] = u[i] + d * witness.STEP, mid
         if kind == "dark":
-            at[a:b] += slot(I[a:b], at[a:b], u, m)
-        edge = (np.abs(u[i]) > reach - 1) | (I[a:b].max(1) < 0.012)  # at the end of the search, or in the dark
+            more, hollow = slot(I[a:b], at[a:b], u, m, side, said)
+            at[a:b] += more
+            if hollow.any():  # no dark line there, but the edge of a sheet: how clear it is says the jump of the light beside the place
+                T = np.abs(witness.step(J, max(4.0, 1.6 * m)))
+                much[a:b][hollow] = np.where(np.abs(u - at[a:b, None]) <= 7, T, 0).max(1)[hollow]
+        edge = (np.abs(at[a:b] if kind == "dark" else u[i]) > reach - 1) | (I[a:b].max(1) < 0.012)  # at the end of the search, or in the dark
         much[a:b][edge] = 0
     return at, much
 
 
-def slot(I, at, u, mm):
+def slot(I, at, u, mm, side=None, said=None):
     """Where the darkest line is not the middle of the joint. Beside black glass the gap has only one bright side, and the dark leans over to the other. A slot between two sheets,
-    each with its own tone, is fitted to every 60 mm. -> mm to add"""
+    each with its own tone, is fitted to every 60 mm. -> mm to add, and where the joint opens into a hollow"""
     n, v = max(4, int(witness.EVEN / witness.ALONG)), np.arange(-14 - 2 * mm, 14 + 2 * mm + witness.STEP / 2, witness.STEP)
     v = v[(v + at.min() >= u[0]) & (v + at.max() <= u[-1])]
-    F, where = [], []
+    F, where, mid = [], [], []
     for s in range(0, len(at) - n // 2, n):
         k = np.arange(s, min(s + n, len(at)))
-        F.append(np.median([np.interp(at[j] + v, u, I[j]) for j in k], 0)), where.append(k.mean())
+        F.append(np.median([np.interp(at[j] + v, u, I[j]) for j in k], 0)), where.append(k.mean()), mid.append(float(np.median(at[k])))
     if not F or np.ptp(v) < 16:
-        return np.zeros(len(at))
+        return np.zeros(len(at)), np.zeros(len(at), bool)
     more = [p["at"] if p["mm"] > 0.4 else 0.0 for p in witness.weigh(v, np.array(F), mm, width=np.arange(0, 15.01, 0.5), place=np.arange(-4, 4.01, 0.5))]
     more = np.median([np.r_[more[:1], more[:-1]], more, np.r_[more[1:], more[-1:]]], 0)  # one leaf or one drop does not bend a line
-    return np.interp(np.arange(len(at)), where, more)
+    hollow = witness.opens(v, np.array(F), mid, side, said)
+    more = np.where(hollow != 0, hollow, more)
+    row = np.arange(len(at))
+    return np.interp(row, where, more), np.interp(row, where, (hollow != 0) * 1.0) > 0.5
 
 
 def gather(eyes, lines, kinds, C, N, reach, frames=None):
@@ -83,14 +91,24 @@ def gather(eyes, lines, kinds, C, N, reach, frames=None):
             continue
         _, S = witness.frame(P, C, N, tree)  # always the right half, so both halves speak of the same line
         across, deep = axes(S)
-        for side in (1, -1):
-            if side < 0 and np.abs(P[:, 1]).max() < 1:
-                continue
+        halves = [side for side in (1, -1) if side > 0 or np.abs(P[:, 1]).max() >= 1]
+        seen, votes = {}, []
+        for side in halves:
+            turn = np.array([1, side, 1])
+            for v, e in enumerate(eyes):
+                said = []
+                seen[side, v] = threads(e, P * turn, [(n * turn, b * turn, f) for n, b, f in S], reach, kind, said=said), bool(said)
+                votes += said
+        votes = np.sum(votes or [[0, 0]], 0)
+        lead = int(np.argmax(votes)) if votes.max() > 1.3 * votes.min() else None  # where a joint opens into a hollow the line is the same edge in every photo
+        for side in halves:
             turn = np.array([1, side, 1])
             Q = P * turn
             S2 = [(n * turn, b * turn, f) for n, b, f in S]
             for v, e in enumerate(eyes):
-                at, much = threads(e, Q, S2, reach, kind)
+                (at, much), hollow = seen[side, v]
+                if hollow and lead is not None:
+                    at, much = threads(e, Q, S2, reach, kind, lead)
                 k = np.flatnonzero((much > (0.10 if kind == "dark" else 0.05)) & np.isfinite(at))
                 if len(k) < 10:
                     continue
@@ -107,7 +125,7 @@ def gather(eyes, lines, kinds, C, N, reach, frames=None):
                     cam.append(np.einsum("ij,ij->i", (shoot(c, e.e.size, Q) - p) / d, m))
                 sigma = np.hypot(SURE["pixel"], SURE["line"] * np.abs(Jb)) * (1 if kind == "dark" else 1.8)
                 trust = np.clip((much - (0.08 if kind == "dark" else 0.04)) / 0.25, 0, 1)
-                out.append(dict(line=name, photo=v, side=side, k=k, px=(at * Jb)[k], Jb=Jb[k], Jn=Jn[k], cam=np.stack(cam, 1)[k], w=(trust / sigma)[k], much=much[k], at=at[k]))
+                out.append(dict(line=name, photo=v, side=side, k=k, px=(at * Jb)[k], Jb=Jb[k], Jn=Jn[k], cam=np.stack(cam, 1)[k], w=(trust / sigma)[k], much=much[k], at=at[k], across=across[k], deep=deep[k]))
     return out
 
 
@@ -632,6 +650,30 @@ def owed(drawn, laid, most=8.0):
     return D
 
 
+def sprung(truth, drawn, laid, share=0.8, most=6.0):
+    """A press tool is made wrong on purpose, by as much as the sheet springs back. truth: where a line lies on the car, drawn: how it went into the last body, laid: where the metal then had it.
+    -> the next drawing. It never lies more than `most` beside the truth, or a line the sheet cannot reach would be driven off round after round. Its ends stay, they belong to other lines, too"""
+    truth, drawn, laid = (np.asarray(x, float) for x in (truth, drawn, laid))
+    s = edit.measure(drawn)
+    if len(laid) < 3 or s[-1] < 100:
+        return drawn
+    if np.linalg.norm(laid[0] - drawn[0]) + np.linalg.norm(laid[-1] - drawn[-1]) > np.linalg.norm(laid[0] - drawn[-1]) + np.linalg.norm(laid[-1] - drawn[0]):
+        laid = laid[::-1]
+    if np.linalg.norm(truth[0] - drawn[0]) + np.linalg.norm(truth[-1] - drawn[-1]) > np.linalg.norm(truth[0] - drawn[-1]) + np.linalg.norm(truth[-1] - drawn[0]):
+        truth = truth[::-1]
+    at = lambda X, V: np.stack([np.interp(s / s[-1], (t := edit.measure(X)) / t[-1], c) for c in V.T], 1)
+    far = at(laid, owed(truth, laid, most))
+    ends = np.array([0.0 if abs(drawn[e, 1]) > 0.5 else 1e3 for e in (0, -1)])  # over the middle of the car it goes on
+    far *= np.clip(np.minimum(s + ends[0], s[-1] - s + ends[1]) / 40.0, 0, 1)[:, None]
+    best = at(truth, truth)
+    out = drawn + share * far - best
+    out *= np.minimum(1.0, most / np.maximum(np.linalg.norm(out, axis=1), 1e-9))[:, None]
+    out = best + out
+    out[np.abs(drawn[:, 1]) < 0.5, 1] = 0
+    out[[0, -1]] = np.where(np.abs(drawn[[0, -1], 1:2]) > 0.5, drawn[[0, -1]], out[[0, -1]])
+    return out
+
+
 def bends(P, U, reach=30.0):
     """How many degrees a line turns within 2 x reach mm, everywhere along it, before and after it moved by U. The ends have no say"""
     s = edit.measure(P)
@@ -739,26 +781,151 @@ def steady(new, source, nodes, planned, panels, sure=(), step=8.0, give=1.0, swa
     return out, {k: old[k] + x[corner[k]] if k in corner else X for k, X in nodes.items()}, sorted(calmed, key=lambda c: c["drawn_deg"] - c["read_deg"])
 
 
+def blind(seen, near, D, s, slack):
+    """Would no photo notice if this line lay elsewhere? seen: its readings with what is still off in mm, near: which point of the line each reading belongs to, D: how far each point goes, s: the way along the line.
+    It has to lie as near to the readings as before, as a whole and nowhere along its way worse, a hand's breadth at a time: a bump is short, and the whole line hardly feels it"""
+    w = np.concatenate([o["w"] for o, _ in seen])
+    was = np.concatenate([np.abs(e) for _, e in seen])
+    now = np.concatenate([np.abs(e - across(o, D[near[o["k"]]])) for o, e in seen])
+    order = lambda a, share: float(np.interp(share, np.cumsum(w[i := np.argsort(a)]) / max(w.sum(), 1e-9), a[i]))
+    hand = (s[near[np.concatenate([o["k"] for o, _ in seen])]] // 75).astype(int)
+    total = np.bincount(hand, w)
+    worse = np.bincount(hand, w * (now - was)) / np.maximum(total, 1e-9)
+    return order(now, 0.5) <= order(was, 0.5) + slack and not (worse[total > 0.2 * total.max()] > 2 * slack).any()
+
+
+def across(o, G):
+    """What a photo sees of moves in space, in mm across the line"""
+    return ((G * o["across"]).sum(-1) * o["Jb"] + (G * o["deep"]).sum(-1) * o["Jn"]) / np.where(np.abs(o["Jb"]) > 1e-3, o["Jb"], 1e-3)
+
+
+def plain(new, there, obs, move, cam, lines, skip=(), slack=0.35, most=25.0, corner=5.0):
+    """A line that runs over the middle of the car is its own mirror image, and it is drawn with one sweep: how far it stands out and how high it lies are even curves of few numbers.
+    A photo tells well how high such a line lies and badly how far out, so its depth goes up and down by a centimetre or two without any photo saying so, and the sheet beside it goes with it.
+    The simplest such curve that the photos cannot tell from the line takes its place, and the corner at its end goes along. -> lines, corners, what was made plain"""
+    readings, out, there, told = {}, dict(new), dict(there), []
+    for o, e in zip(obs, left(obs, move, cam)):
+        readings.setdefault(o["line"], []).append((o, e))
+    for n, X in new.items():
+        X, seen = np.asarray(X, float), readings.get(n, [])
+        if n in skip or n.startswith(("F_", "C_")) or len(X) < 8 or len({o["photo"] for o, _ in seen}) < 2 or not (abs(X[0, 1]) < 0.5) ^ (abs(X[-1, 1]) < 0.5):
+            continue
+        s, end = edit.measure(X), -1 if abs(X[0, 1]) < 0.5 else 0
+        step = np.diff(X, axis=0)
+        wide = X[end, 1]
+        if abs(wide) < 200 or (step[:, 1] * np.sign(step[:, 1].sum()) < 0.35 * np.linalg.norm(step, axis=1)).any():  # it turns away from its course, that is no one sweep
+            continue
+        near = cKDTree(X).query(lines[n] + move[n]["xyz"] if move else lines[n])[1]
+        u = X[:, 1] / wide
+        for powers in ((0, 2, 4), (0, 2, 4, 8)):
+            B, k = np.stack([u**p for p in powers], 1), len(powers)
+            A, b = [], []
+            for o, e in seen:
+                i, root = near[o["k"]], np.sqrt(o["w"])[:, None]
+                ax, az = (across(o, np.tile(g, (len(i), 1)))[:, None] * root for g in ([1.0, 0, 0], [0, 0, 1.0]))
+                A.append(np.hstack([ax * B[i], az * B[i]]))
+                b.append(root[:, 0] * e + ax[:, 0] * X[i, 0] + az[:, 0] * X[i, 2])
+            tie = 0.02 * np.sqrt(sum(o["w"].sum() for o, _ in seen) / len(X))  # what the photos leave open stays as near as it can
+            rows, want = np.vstack([*A, tie * np.hstack([B, 0 * B]), 3 * tie * np.hstack([0 * B, B])]), np.concatenate([*b, tie * X[:, 0], 3 * tie * X[:, 2]])
+            for pinned in (False, True):  # its corner belongs to other lines, too: it goes along a little, or not at all
+                pin = 1e3 * np.abs(want).max() * np.kron(np.eye(2), B[end][None]) if pinned else np.zeros((0, 2 * k))
+                R, w = np.vstack([rows, pin]), np.concatenate([want, 1e3 * np.abs(want).max() * X[end][[0, 2]] if pinned else []])
+                say = np.ones(len(w))
+                for _ in range(6):  # a reading that fell for another edge has little to say
+                    c = np.linalg.lstsq(R * say[:, None], w * say, rcond=None)[0]
+                    say = np.r_[1 / np.sqrt(np.sqrt(1 + ((rows @ c - want) / 1.0) ** 2)), np.ones(len(pin))]
+                Y = np.c_[B @ c[:k], X[:, 1], B @ c[k:]]
+                D = Y - X
+                if np.linalg.norm(D[end]) <= corner:
+                    break
+            far = float(np.linalg.norm(D, axis=1).max())
+            if far < 0.5:
+                break
+            if far > most or np.abs(D[:, 2]).max() > 0.4 * most or np.linalg.norm(D[end]) > corner or not blind(seen, near, D, s, slack):
+                continue
+            for name, P in there.items():
+                if not isinstance(P, str) and np.linalg.norm(np.asarray(P, float) - X[end]) < 1.0:
+                    there[name] = np.asarray(P, float) + D[end]
+            out[n] = Y
+            told.append(dict(line=n, mm=round(far, 1), photos=len({o["photo"] for o, _ in seen}), numbers=2 * k))
+            break
+    return out, there, sorted(told, key=lambda t: -t["mm"])
+
+
+def eased(new, obs, move, cam, lines, skip=(), slack=0.35, most=4.0):
+    """The calmest line that the photos cannot tell from this one. A line keeps the bumps it was once drawn with, because no reading is clear enough to ask for so little, and every one of them
+    breaks the light on the finished car. So each line is laid once more without bumps, the long ones first, and looked at in every photo that shows it. If it lies as near to the readings as
+    before, within `slack` mm, it takes the place of the other. Corners stay, see law.calm. What no photo reads is calmed only by what a press cannot make, 1.5 mm. -> lines, what was calmed"""
+    readings, out, told = {}, dict(new), []
+    for o, e in zip(obs, left(obs, move, cam)):
+        readings.setdefault(o["line"], []).append((o, e))
+    for n, X in new.items():
+        X = np.asarray(X, float)
+        if n in skip or n.startswith(("F_", "C_")) or len(X) < 8 or edit.measure(X)[-1] < 150:
+            continue
+        s, seen = edit.measure(X), readings.get(n, [])
+        front = [int(np.searchsorted(s if e == 0 else s[-1] - s[::-1], 150.0)) if abs(X[e, 1]) < 0.5 and np.ptp(X[:, 1]) > 50 else 0 for e in (0, -1)]  # over the middle of the car a line goes on as its own mirror image
+        turn = np.array([1, -1, 1])
+        long = np.vstack([X[1 : front[0] + 1][::-1] * turn, X, X[len(X) - 1 - front[1] : -1][::-1] * turn])
+        if seen:
+            P = lines[n] + move[n]["xyz"] if move else lines[n]
+            near = cKDTree(X).query(P)[1]
+        for cut in (280.0, 180.0, 120.0):
+            Y = law.calm(long, cut)[0][front[0] : front[0] + len(X)]
+            for e in (0, -1):
+                if abs(X[e, 1]) < 0.5:
+                    Y[e, 1] = 0.0
+                else:  # its corners belong to other lines, too
+                    Y += np.outer(np.clip(1 - (s if e == 0 else s[-1] - s) / 120.0, 0, 1), X[e] - Y[e])
+            D = Y - X
+            far = float(np.linalg.norm(D, axis=1).max())
+            if far < 0.3:
+                break
+            if far > (most if seen else 1.5):
+                continue
+            if seen and not blind(seen, near, D, s, slack):
+                continue
+            out[n] = Y
+            told.append(dict(line=n, mm=round(far, 1), photos=len({o["photo"] for o, _ in seen}), cut_mm=round(cut)))
+            break
+    return out, sorted(told, key=lambda t: -t["mm"])
+
+
 def snug(lines, nodes, panels, most=14.0):
     """The drawing as the next build needs it: a corner on the one line that runs through it, and every line that ends in a corner ends exactly there.
     Moving lines, corners and cameras each on their own leaves some of them a few mm apart, and then no net closes. Returns what had to come together"""
     use, out = law.users(panels), []
     fixed = {k: np.asarray(X, float) for k, X in nodes.items() if not isinstance(X, str)}
     end = lambda n, X: min((float(np.linalg.norm(lines[n][e] - X)), e) for e in (0, -1))
+    another = lambda n, d, e: any(np.linalg.norm(lines[n][e] - fixed[j]) < d - 0.05 for j in use if n in use[j] and j in fixed)  # its end is that of a corner nearby, here it passes
     for k, names in use.items():
         names = sorted(n for n in names if n in lines and len(lines[n]) > 1)
         if k not in fixed or not names:
             continue
         X = fixed[k]
-        through = [n for n in names if end(n, X)[0] > 15]
+        through = [n for n in names if end(n, X)[0] > 15 or another(n, *end(n, X))]
         if len(through) == 1:
             foot, d, _ = edit.near(lines[through[0]], X)
             if 0.3 < d < most:
                 out.append(dict(corner=k, onto=through[0], mm=round(d, 1)))
                 fixed[k] = X = foot
+        elif len(through) == 2:  # two lines that cross there have come apart. Each gives way by half, softly to both sides
+            feet = [edit.near(lines[n], X)[0] for n in through]
+            gap = float(np.linalg.norm(feet[0] - feet[1]))
+            if 0.3 < gap < most:
+                X = fixed[k] = 0.5 * (feet[0] + feet[1])
+                for n, foot in zip(through, feet):
+                    P = np.asarray(lines[n], float)
+                    s = edit.measure(P)
+                    at = s[int(np.linalg.norm(P - foot, axis=1).argmin())]
+                    far = np.minimum(np.maximum(np.abs(s - at), 1e-9) / np.where(s < at, min(120.0, max(at, 1.0)), min(120.0, max(s[-1] - at, 1.0))), 1.0)
+                    lines[n] = P + ((1 + np.cos(np.pi * far)) / 2)[:, None] * (X - foot)
+                    if abs(P[0, 1]) < 0.5 or abs(P[-1, 1]) < 0.5:
+                        lines[n][np.abs(P[:, 1]) < 0.5, 1] = 0
+                out.append(dict(corner=k, crossing=through, mm=round(gap, 1)))
         for n in names:
             d, e = end(n, X)
-            if n in through or not 0.05 < d < most + 1 or any(np.linalg.norm(lines[n][e] - fixed[j]) < d - 0.05 for j in use if n in use[j] and j in fixed):
+            if n in through or not 0.05 < d < most + 1 or another(n, d, e):
                 continue
             s = edit.measure(lines[n])[-1]
             lines[n] = edit.pull(lines[n], e, X, min(120.0, 0.6 * s))
@@ -873,7 +1040,7 @@ def run(src, dst):
         body.update({n: source[n] for n in fixed if n in body and n in source and n not in deep})  # what was told to stay stays as it was drawn, not as the metal laid it
     apart = room(plan, source)
     new, there = placed(body, lines, move, meet, apart)
-    calmed = []
+    calmed, smoothed, swept = [], [], []
     squeezed, spots = [], np.array([X for X, places in meet.values() if len(places) > 1] or [[1e9] * 3])
     shared = {}
     for X, places in meet.values():
@@ -921,6 +1088,13 @@ def run(src, dst):
     if not plan.get("edits"):
         new, there = together(new, source, [n for n in kinds if n not in deep], there, plan["nodes"], fixed)
         new, there, calmed = steady(new, source, {**nodes, **there}, plan["nodes"], plan["panels"], fixed)
+        new, there, swept = plain(new, there, obs, move, cam, lines, fixed)
+        new, smoothed = eased(new, obs, move, cam, lines, fixed)
+    held_ = read((where.parent / plan["held"]).resolve(strict=True)) if plan.get("held") else {}
+    held_ = {n: np.asarray(held_.get(n, source[n]), float) for n in fixed if n in new and n in source and n not in deep}
+    if not plan.get("edits"):  # what stays is known. What the metal took from it is given on top the next time
+        metal_ = read(folder / "lines.json")
+        new.update({n: sprung(P, source[n], metal_[n]) for n, P in held_.items() if n in metal_})
     there, joined = snug(new, {k: v if isinstance(v, str) else there[k] for k, v in nodes.items()}, plan["panels"])
     issues = []
     # Joints may be as good as they get while edges, which came later, still have some way to go. One of the two has to come nearer
@@ -931,6 +1105,9 @@ def run(src, dst):
     write(dst / "lines.json", {n: P.round(3).tolist() for n, P in new.items()})
     plan = rebased(plan, where.parent, dst)
     plan["lines"], plan["edits"] = "lines.json", []
+    if held_:
+        write(dst / "held.json", {n: P.round(3).tolist() for n, P in held_.items()})
+        plan["held"] = "held.json"
     plan["nodes"] = {k: v if isinstance(v, str) else np.asarray(v).round(3).tolist() for k, v in there.items()}
     eyes_ = {**cams, **{v: unpack(np.asarray(e.e.c, float) + np.r_[cam[j], 0, 0], e.e.size) for j, (v, e) in enumerate(zip(names, eyes))}}
     whole = rebased(whole, Path(said["asked"]["cameras"]).parent, dst)
@@ -940,13 +1117,16 @@ def run(src, dst):
     reach = None
     if rims:
         found, reach = brink.agreed(rims, cam, names)
+        found = brink.given(found, said.get("stands") or [])
         write(dst / "rim.json", found)
+        if plan.get("ridges"):  # they are laid into the panels when the body is built. What the outlines say about them goes into the plan itself
+            plan["ridges"] = ridge.nearer(plan["ridges"], found, read(folder / "lines.json"))
         if isinstance(plan.get("surface"), dict):
             plan["surface"]["rim"] = "rim.json"
     write(dst / "live.json", plan)
     far = sorted(((float(np.linalg.norm(m["xyz"], axis=1).max()), n) for n, m in move.items()), reverse=True)
     before, after = off(obs, None, none, kinds), off(obs, move, cam, kinds)
-    report = dict(status=result(issues), issues=issues, brief=dict(threads=len(obs), joints_before=before, joints_after=after, borders_before=off(obs, None, none, kinds, "step"), borders_after=off(obs, move, cam, kinds, "step"), outline_before=outside(rims, None, none), outline_after=outside(rims, move, cam), outline_agreed=reach, outline_not_this_sheet=foreign, unseen=unseen, not_used={n: doubt[n] for n in lost}, fell_for_a_neighbour=squeezed, astray=[dict(line=n, before_mm=round(middle[n][0], 1), after_mm=round(middle[n][1], 1)) for n in astray], moved_most=[dict(line=n, mm=round(d, 1)) for d, n in far[:15]], came_together=sorted(joined, key=lambda r: -r["mm"])[:12], calmed=calmed[:12], next="live live.json, then witness again with cameras.json"),
+    report = dict(status=result(issues), issues=issues, brief=dict(threads=len(obs), joints_before=before, joints_after=after, borders_before=off(obs, None, none, kinds, "step"), borders_after=off(obs, move, cam, kinds, "step"), outline_before=outside(rims, None, none), outline_after=outside(rims, move, cam), outline_agreed=reach, outline_not_this_sheet=foreign, unseen=unseen, not_used={n: doubt[n] for n in lost}, fell_for_a_neighbour=squeezed, astray=[dict(line=n, before_mm=round(middle[n][0], 1), after_mm=round(middle[n][1], 1)) for n in astray], moved_most=[dict(line=n, mm=round(d, 1)) for d, n in far[:15]], came_together=sorted(joined, key=lambda r: -r["mm"])[:12], calmed=calmed[:12], without_bumps=smoothed[:24], in_one_sweep=swept[:24], next="live live.json, then witness again with cameras.json"),
                   lines={n: dict(kind=kinds.get(n), photos_disagree_mm=doubt.get(n), most_mm=round(float(np.linalg.norm(m["xyz"], axis=1).max()), 1), across_mm=m["own"][np.linspace(0, len(m["own"]) - 1, 6).astype(int), 0].round(1).tolist(), deep_mm=m["own"][np.linspace(0, len(m["own"]) - 1, 6).astype(int), 1].round(1).tolist()) for n, m in move.items()})  # fmt: skip
     write(dst / "report.json", report)
     return report

@@ -21,7 +21,7 @@ from quality import check, flag, read, result, write
 MOVES = [["pull", "strength"], ["pull"], ["strength"]]
 FACES = ("SHEET_HOLLOW", "SHEET_WAVY", "SHEET_BLOTCHED", "SHEET_NICKED", "NET_FOLDED", "LIP_NIBBLED")
 GAIN = 0.97  # a round has to take away 3 percent of what is wrong
-SCALE = dict(joints_mm=1.5, joints_far_mm=6.0, outline_mm=3.0, outline_far_mm=9.0, crease_deg=6.0, edges_mm=3.0, edges_far_mm=12.0)  # what each of them may be on a good first body: there each counts one
+SCALE = dict(joints_mm=1.5, joints_far_mm=6.0, outline_mm=3.0, outline_far_mm=9.0, crease_deg=6.0, edges_mm=3.0, edges_far_mm=12.0, lines_avg_mm=3.0)  # what each of them may be on a good first body: there each counts one
 
 
 def loss(m):
@@ -99,6 +99,114 @@ def soothe(new, old, spots, dst, inner=110.0, outer=400.0):
     return dst / "live.json"
 
 
+def said_of(row):
+    """How far one line lies beside what the photos show, mm. None where they say nothing clear"""
+    if row.get("planned_mm"):
+        return row.get("off_mm") if row.get("photos") and row.get("says") == "joint" else None
+    return row.get("edge_mm")
+
+
+def won(new, old, spots=(), least=0.7, near=60.0):
+    """The lines that came nearer to the photos on the new body, and by how much. One that runs through a place where the metal broke has not won"""
+    rows = [{r["line"]: r for r in read(b["witness"] / "report.json")["lines"]} for b in (new, old)]
+    plan = read(new["plan"])
+    drawn = read((new["plan"].parent / plan["lines"]).resolve(strict=True)) if isinstance(plan.get("lines"), str) else {}
+    out, asked = {}, set()
+    for n in rows[0].keys() & rows[1].keys() & drawn.keys():
+        a, b = said_of(rows[0][n]), said_of(rows[1][n])
+        if a is None or b is None:
+            continue
+        asked.add(n)
+        X = np.abs(np.asarray(drawn[n], float) * [0, 1, 0]) + np.asarray(drawn[n], float) * [1, 0, 1]
+        if b - a >= least and not any(np.linalg.norm(X - np.abs(np.asarray(p, float) * [0, 1, 0]) - np.asarray(p, float) * [1, 0, 1], axis=1).min() < near for p in spots):
+            out[n] = b - a
+    return out, asked
+
+
+def calmer(new, old):
+    """Creases whose turn came nearer to what the light asks for"""
+    lack = []
+    for b in (new, old):
+        table = {}
+        for r in read(b["strength"] / "turns.json") if b.get("strength") else []:
+            d = [(abs(p["lacks_deg"]), 1 / max(p["unsure_deg"], 1.0)) for p in r["pieces"] if p["photos"] > 1]
+            if d and not r["crowded"]:
+                table[r["line"]] = float(np.average([x for x, _ in d], weights=[w for _, w in d]))
+        lack.append(table)
+    return {n for n in lack[0].keys() & lack[1].keys() if lack[0][n] < lack[1][n] - 1.5}
+
+
+def crowns(new, old):
+    """New ridges, and those that were moved, that did what they were laid for: what stood out of their panel stands out less by a third"""
+    a, b = (read(x["plan"]).get("ridges") or {} for x in (new, old))
+    far = [[(abs(x["mm"]) * x["length_mm"], {str(o) for o in x["owner"]}) for x in read(q["witness"] / "report.json").get("stands") or []] for q in (new, old)]
+    out = {}
+    for n, how in a.items():
+        if how == b.get(n):
+            continue
+        now, was = (sum(m for m, own in rows if own & {how["panel"], f"{how['panel']}_{n}"}) for rows in far)
+        if now < 0.67 * was:
+            out[n] = how
+    return out
+
+
+def sifted(new, old, lines, asked, turns, dst, reach=120.0, ridges=None):
+    """The plan of the body that stood, with nothing new in it but the lines that came nearer. Where such a line meets one that stays, it comes back to the old corner within `reach` mm,
+    and a line nobody measured follows a corner that moved. new, old: files of plans. -> the plan"""
+    from adjust import rebased
+
+    plans = [read(p) for p in (new, old)]
+    drawn = [{n: np.asarray(X, float) for n, X in read((p.parent / q["lines"]).resolve(strict=True)).items()} for p, q in zip((new, old), plans)]
+    meet = {}
+
+    def walk(x):
+        for y in x if isinstance(x, list) else ():
+            walk(y)
+        if isinstance(x, str) and ":" in x:
+            n, ends = x.split(":", 1)
+            for k in ends.split(">"):
+                meet.setdefault(k.strip(), set()).add(n.strip())
+
+    walk(list(plans[1]["panels"].values()))
+    spots = {}  # corner: where it lies now, and whether that is new
+    for k, was in plans[1]["nodes"].items():
+        now = plans[0]["nodes"].get(k)
+        if isinstance(was, str) or now is None or isinstance(now, str):
+            continue
+        here = [n for n in meet.get(k, ()) if n in asked]
+        spots[k] = (np.asarray(now, float), np.asarray(was, float), bool(here) and all(n in lines for n in here))
+    out = {}
+    for n, Y in drawn[1].items():
+        X = drawn[0].get(n)
+        corners = [spots[k] for k, ns in meet.items() if n in ns and k in spots]
+        if X is None or len(X) < 2 or (n not in lines and not any(c[2] for c in corners)):
+            out[n] = Y.round(3).tolist()
+            continue
+        s, t = edit.measure(X), edit.measure(Y)
+        Y = np.stack([np.interp(s / max(s[-1], 1e-9), t / max(t[-1], 1e-9), c) for c in Y.T], 1)
+        base = 1.0 if n in lines else 0.0
+        w = np.full(len(X), base)
+        for now, was, is_new in corners:
+            if is_new != bool(base):
+                i = np.linalg.norm(X - now, axis=1).argmin()
+                x = np.clip(np.abs(s - s[i]) / reach, 0, 1)
+                x = x * x * (3 - 2 * x)
+                w = np.minimum(w, x) if base else np.maximum(w, 1 - x)
+        out[n] = (Y + w[:, None] * (X - Y)).round(3).tolist()
+    plan = rebased(plans[1], old.parent, dst)
+    plan["nodes"] = {k: (spots[k][0] if spots[k][2] else spots[k][1]).round(3).tolist() if k in spots else v for k, v in plan["nodes"].items()}
+    for n in turns:
+        f, g = plan.get("folds", {}).get(n), plans[0].get("folds", {}).get(n)
+        if isinstance(f, dict) and isinstance(g, dict) and "turn_deg" in g:
+            f["turn_deg"] = g["turn_deg"]
+    if ridges:
+        plan["ridges"] = {**(plan.get("ridges") or {}), **ridges}
+    write(dst / "lines.json", out)
+    plan["lines"] = "lines.json"
+    write(dst / "live.json", plan)
+    return dst / "live.json"
+
+
 def measured(body, seen, strong=None, room=None):
     """The numbers of one finished body, from the reports of live, witness, strength and structure"""
     live, said = read(body / "report.json"), read(seen / "report.json")
@@ -116,6 +224,7 @@ def measured(body, seen, strong=None, room=None):
         outline_far_mm=float(np.percentile(np.abs(rim), 90)) if rim else None,
         bad_faces=sum(c in FACES for c in codes),
         fails=sum(i["severity"] == "FAIL" for i in live["issues"]),
+        lines_avg_mm=float(np.mean(np.minimum([*joints, *edges], 12))) if joints or edges else None,  # a median does not hear of one door gap that came 6 mm nearer
     )
     if strong:
         rows = [(abs(p["lacks_deg"]), 1 / max(p["unsure_deg"], 1.0)) for r in read(strong / "turns.json") if not r["crowded"] for p in r["pieces"] if p["photos"] > 1]
@@ -131,8 +240,8 @@ def measured(body, seen, strong=None, room=None):
 def run(src, dst, tool):
     """tool(action, spec, folder): one command of this skill, its report comes back. Raises where it breaks"""
     spec, base, t0 = read(src), src.parent, time.time()
-    ok = {"plan", "cameras", "images", "rounds", "minutes", "body", "from", "moves", "pull", "strength", "witness", "pictures", "views", "paint"}
-    check(not set(spec) - ok and ({"plan", "cameras", "images"} <= set(spec) or {"from", "images"} <= set(spec)), "converge.json holds plan, cameras, images, and if needed rounds, minutes, body, from, moves, pull, strength, witness, pictures, views, paint")
+    ok = {"plan", "cameras", "images", "rounds", "minutes", "body", "from", "moves", "pull", "strength", "witness", "pictures", "views", "paint", "ridges"}
+    check(not set(spec) - ok and ({"plan", "cameras", "images"} <= set(spec) or {"from", "images"} <= set(spec)), "converge.json holds plan, cameras, images, and if needed rounds, minutes, body, from, moves, pull, strength, witness, pictures, views, paint, ridges")
     moves = spec.get("moves", MOVES)
     check(moves and all(isinstance(m, list) and m and set(m) <= {"pull", "strength"} for m in moves), 'converge: moves is a list of steps, each a list of "pull" and "strength"')
     there = lambda x: (base / x).resolve(strict=True)
@@ -143,7 +252,7 @@ def run(src, dst, tool):
         images = images.get("images", images)
     images = {v: str((holder / f).resolve(strict=True)) for v, f in images.items()}
     limit, rounds = 60 * float(spec.get("minutes", 240)), int(spec.get("rounds", 4))
-    table, issues, still = [], [], []  # still: rounds in which the lines stayed and only the outlines went on to the sheets
+    table, issues, still, ridges = [], [], [], {}  # still: rounds in which the lines stayed and only the outlines went on to the sheets
 
     def look(body, cams, folder):
         """Everything that is known about a body"""
@@ -165,7 +274,7 @@ def run(src, dst, tool):
         return out
 
     def note(name, did, now, kept, why):
-        did = [("outline" if x == "pull" and name in still else x) for x in did] if isinstance(did, list) else did
+        did = [("outline" if x == "pull" and name in still else x) for x in did] + [f"ridge {x}" for x in ridges.get(name, ())] if isinstance(did, list) else did
         table.append(dict(round=name, did=did, kept=kept, why=why, **(now or {}), loss=round(loss(now), 3) if now else None, minutes=round((time.time() - t0) / 60, 1)))
         write(dst / "rounds.json", table) if not (dst / "rounds.json").exists() else (dst / "rounds.json").unlink() or write(dst / "rounds.json", table)
 
@@ -213,7 +322,30 @@ def run(src, dst, tool):
             check("strength" in best, "no crease could be judged")
             tool("strength", {"body": str(best["body"]), "cameras": str(best["cams"]), "images": images, "plan": str(now), **spec.get("strength", {})}, folder / "turned")
             now = folder / "turned" / "live.json"
-        return settled(now, folder), eyes
+        return settled(crowned(now, folder) if "pull" in steps else now, folder), eyes
+
+    def crowned(plan, folder):
+        """A narrow panel that lies flat where the outlines of three photos show a crown gets a line along it"""
+        if spec.get("ridges") is False:
+            return plan
+        from adjust import rebased
+        from ridge import fitting, proposed
+
+        p, stands = read(plan), read(best["witness"] / "report.json").get("stands") or []
+        there_ = {h.get("panel") for h in (p.get("ridges") or {}).values()}
+        lines = read((plan.parent / p["lines"]).resolve(strict=True)) if stands and isinstance(p.get("lines"), str) else {}
+        more = {n: h for n, h in proposed(stands, p.get("panels") or {}, lines).items() if n not in lines and not any(h["panel"] == q or h["panel"].startswith(f"{q}_") for q in there_)} if lines else {}
+        if not more:
+            return plan
+        out = folder / "crowned"
+        out.mkdir()
+        p = rebased(p, plan.parent, out)
+        more = fitting(p, out, more)[0]  # the hand would try it, too, before it builds a whole car on it
+        if not more:
+            return plan
+        write(out / "live.json", {**p, "ridges": {**(p.get("ridges") or {}), **more}})
+        ridges[folder.name[5:]] = sorted(more)
+        return out / "live.json"
 
     def settled(plan, folder):
         """The polygons of the best body stay, only the lines move: another count here or a cut corner there would break what was clean"""
@@ -226,10 +358,11 @@ def run(src, dst, tool):
         p = rebased(read(plan), plan.parent, out)
         before = [p["net"]] if isinstance(p.get("net"), str) else list(p.get("net") or ())
         nets = list(dict.fromkeys(os.path.relpath(Path(x) if Path(x).is_absolute() else out / x, out).replace(os.sep, "/") for x in [str(best["body"].resolve()), *before]))
-        write(out / "live.json", {**p, "net": nets[:3]})  # a part whose squares had folded there takes those of the body before
+        gone = [os.path.relpath(x, out).replace(os.sep, "/") for x in let_go[-1:] if (x / "net.npz").exists() and x != best["body"]]  # and what folded in the last body that was let go has had its second chance
+        write(out / "live.json", {**p, "net": [*nets[:3], *gone]})  # a part whose squares had folded there takes those of the body before
         return out / "live.json"
 
-    turn, tried = 0, 0
+    turn, tried, let_go = 0, 0, []
     while turn < rounds and tried < len(moves):
         if time.time() - t0 > limit:
             break
@@ -250,6 +383,22 @@ def run(src, dst, tool):
         good, why = judge(done["is"], best["is"]) if done else (False, "")
         if done:
             note(folder.name[5:], steps, done["is"], good, why)
+            let_go += [] if good else [done["body"]]
+        if done and not good and time.time() - t0 < 1.2 * limit:  # not better as a whole, but some lines may have come nearer. They go into the plan that stood, the rest is let go
+            gain, asked = won(done, best, sore(done["body"], best["body"]))
+            turns, crown, folder = calmer(done, best), crowns(done, best), dst / f"round{turn}-sifted"
+            if sum(gain.values()) >= 3.0 or len(turns) > 1 or crown:
+                folder.mkdir()
+                try:
+                    plan = settled(sifted(done["plan"], best["plan"], gain, asked, turns, folder, ridges=crown), folder)
+                    tool("live", plan, folder / "body")
+                    part = dict(look(folder / "body", best["cams"], folder), plan=plan)
+                    ok, why = judge(part["is"], best["is"])
+                    note(folder.name[5:], [*steps, "only " + ", ".join(sorted({*gain, *turns, *crown}))], part["is"], ok, why)
+                    if ok or loss(part["is"]) < loss(done["is"]) and part["is"]["fails"] <= done["is"]["fails"]:
+                        done, good = part, ok
+                except (RuntimeError, ValueError) as error:
+                    note(folder.name[5:], steps, None, False, "did not build: " + str(error)[-260:])
         spots = []
         for again in range(2):  # better lines, but the metal broke in a few places: keep the lines there as they were, and the rest of the round is not lost
             more = sore(done["body"], best["body"]) if done and not good else []

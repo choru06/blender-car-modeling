@@ -138,6 +138,7 @@ call(
         tests / "test_finish.py",
         tests / "test_structure.py",
         tests / "test_witness.py",
+        tests / "test_ridge.py",
         tests / "test_converge.py",
         tests / "test_parts.py",
         "--tb=short",

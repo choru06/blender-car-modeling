@@ -19,7 +19,7 @@ from critique import Eye, fine_skin, in_its_light
 from quality import check, read, result, write
 
 LEAST, MOST = 1.0, 60.0  # degrees
-CLOSE = 45.0  # mm
+CLOSE = 18.0  # mm. Two lines nearer than that have no metal between them whose light one could read
 
 
 def believed(p):
@@ -77,16 +77,18 @@ def run(src, dst):
     made = [r["line"] for r in body.get("character_lines", []) if r.get("kind") in ("bevel", "soft crease", "none")]
     want = [n for n in (made if not spec.get("lines") else lines) if n in lines and (not spec.get("lines") or any(fnmatchcase(n, k) for k in spec["lines"]))]
     check(want, "strength: no character line to judge. Name them in lines")
-    rows = [r for r in bite.measure(eyes, {n: [lines[n]] for n in want}, X, N, vert, paint, want, float(spec.get("piece_mm", 110))) if r["photos"] and r.get("pieces")]
+    real = {n: cKDTree(P) for n, P in lines.items() if len(P) > 1}
+    beside = {n: float(np.percentile(np.min([t.query(lines[n][len(lines[n]) // 8 : -(len(lines[n]) // 8) or None])[0] for k, t in real.items() if k != n] or [np.full(1, 1e9)], axis=0), 35)) for n in want}  # each line is judged on the metal that is its own: up to the next line, and no further
+    reaches = {n: float(np.clip(0.8 * d, 14.0, bite.REACH)) for n, d in beside.items()}
+    rows = [r for r in bite.measure(eyes, {n: [lines[n]] for n in want}, X, N, vert, paint, want, float(spec.get("piece_mm", 110)), reaches) if r["photos"] and r.get("pieces")]
     dst.mkdir(parents=True, exist_ok=True)
     told = {}
     for r in rows:
         r["turn_deg"], sign = along(r)
         r["kind"] = "ridge" if sign > 0 else "hollow"
         r["model"] = [abs(p["model_deg"]) for p in r["pieces"]]
-        P = lines[r["line"]]
-        near = np.min([cKDTree(lines[n]).query(P)[0] for n in want if n != r["line"]] or [np.full(len(P), 1e9)], axis=0)
-        r["crowded"] = bool(np.median(near) < CLOSE)  # its light mixes with that of the line beside it. Judge such a pair by eye, in zoom
+        r["reach_mm"] = round(reaches[r["line"]], 1)
+        r["crowded"] = bool(beside[r["line"]] < CLOSE)  # its light mixes with that of the line beside it. Judge such a pair by eye, in zoom
         if np.abs(r["turn_deg"]).max() >= LEAST and not r["crowded"]:
             told[r["line"]] = r["turn_deg"]
     write(dst / "turns.json", rows)

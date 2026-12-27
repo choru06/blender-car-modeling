@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import sys
+import tempfile
 import numpy as np
 import cv2 as cv
 
@@ -10,6 +11,23 @@ import bite, converge, critique, direct, edit, fairing, form, joints, law, ledge
 import shell_net as net
 
 bend = lambda X: float(np.abs(np.diff(X, 3, axis=0)).max())
+
+
+def test_the_same_plan_gives_the_same_car():
+    """Sets are shuffled anew in every process, and sums change their last digits with it. Every tool runs with one seed, whoever starts it, and what it says comes through"""
+    import os
+    import subprocess
+
+    tool = Path(live.__file__).with_name("car.py")
+    bare = {k: v for k, v in os.environ.items() if k != "PYTHONHASHSEED"}
+    probe = "import os, sys; sys.path.insert(0, sys.argv[1]); import car; car.__file__ = sys.argv[2]; sys.argv = ['car.py']; print(car.steady())"
+    with tempfile.TemporaryDirectory() as t:
+        said = Path(t) / "said.py"
+        said.write_text("import os, sys\nprint(os.environ['PYTHONHASHSEED'], [x for x in {'Hood', 'Roof', 'Door', 'Gate', 'Lamp', 'Sill'}])\nsys.exit(7)\n", encoding="utf8")
+        runs = [subprocess.run([sys.executable, "-B", "-c", probe, str(tool.parent), str(said)], env=bare, capture_output=True, text=True).stdout.splitlines() for _ in range(3)]
+    assert runs[0] == runs[1] == runs[2] and runs[0][0].startswith("0 [") and runs[0][1] == "7", runs
+    wrong = [subprocess.run([sys.executable, "-B", str(tool), "no-such-tool"], env=e, capture_output=True, text=True).returncode for e in (bare, {**bare, "PYTHONHASHSEED": "0"})]
+    assert wrong[0] == wrong[1] != 0
 
 
 def camera(at, to, f=1400.0, size=(1200, 800)):
@@ -555,6 +573,28 @@ def test_step():
     assert along[0] < 0.6 and along[-1] < 0.6 and max(along) == 1, "its edges go with its height, or two edges without a step lie in a heap at the border"
 
 
+def test_step_in_a_pointed_corner():
+    """The panel beside the step closes to a point. The ramp gets narrower with it and never stands over the edge on the other side, and its slope stays"""
+    n = 13
+    s, w = np.linspace(0, 600, n), np.linspace(0, 1, 5)
+    high = np.array([[[x, 0, 0.3 * (600 - x) * h] for x in s] for h in w[1:]])
+    P = np.vstack([np.array([[[x, 0, -60.0 * k] for x in s] for k in (2, 1, 0)]).reshape(-1, 3), high.reshape(-1, 3)])
+    P[:, 1] = 700
+    i = np.arange(7 * n).reshape(7, n)
+    i[3:, -1] = i[2, -1]
+    q = np.array([f for r in range(6) for f in np.stack([i[r, :-1], i[r, 1:], i[r + 1, 1:], i[r + 1, :-1]], -1).tolist() if len(set(f)) == 4])
+    owner = np.array(["High" if P[f, 2].mean() > 0 else "Low" for f in q], object)
+    on = {**{tuple(sorted(map(int, e))): {"Ridge"} for e in zip(i[2, :-1], i[2, 1:])}, **{tuple(sorted(map(int, e))): {"Edge"} for e in zip(i[6, :-1], i[6, 1:])}}
+    none = np.zeros((0, 2), int)
+    m = dict(points=P.copy(), control=P.copy(), target=P.copy(), quads=q, owner=owner, on_line=on, rim=live.rims(q), shut=set(), sharp=none, strength=np.zeros(0), steps=np.zeros(0), roll=(none, np.zeros(0), np.zeros(0), []), cut=set())
+    live.press(m, {"Ridge": dict(radius_mm=5, step_mm=6, step_side="High", step_wide_mm=24, fade_mm=[0, 5])}, dict(Ridge=P[i[2]]))
+    D = m["points"][7 * n :]
+    inside = D[(D[:, 0] > 60) & (D[:, 0] < 590)]
+    assert len(inside) >= 8 and (inside[:, 2] < 0.62 * 0.3 * (600 - inside[:, 0])).all(), "half of the panel at the most"
+    deep = lambda x: abs(float(np.interp(x, inside[np.argsort(inside[:, 0]), 0], inside[np.argsort(inside[:, 0]), 1])) - 700)
+    assert deep(200) > 5 and deep(550) < 0.55 * deep(200)
+
+
 def test_bite():
     """What a line lacks in degrees is found from several photos, and a photo in which nothing would change has no say."""
     rng = np.random.default_rng(3)
@@ -566,6 +606,10 @@ def test_bite():
     off = np.arange(-46.0, 47, 3)
     h, left = bite.jump(np.stack([30 + 0.2 * off + 12 * np.tanh(off / 4) / 2, 30 + 0.2 * off]), off, 4.0)
     assert abs(h[0] - 12) < 0.3 and abs(h[1]) < 0.1 and left.max() < 0.2
+    two = lambda u: 30 + 12 * np.tanh(u / 3) / 2 - 20 * np.tanh((u - 27) / 3) / 2  # a bevel: the next line runs 27 mm beside this one and turns the other way
+    near = np.linspace(-20, 20, 15)
+    far, close = bite.jump(two(off)[None], off, 3.0)[0][0], bite.jump(two(near)[None], near, 3.0, 20.0)[0][0]
+    assert abs(far - 12) > 6 and abs(close - 12) < 1.5, (far, close)  # looked at too widely, one line gets the light of the other
 
 
 def test_verdict():

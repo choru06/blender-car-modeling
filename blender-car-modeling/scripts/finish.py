@@ -624,6 +624,53 @@ def pocketed(X, g, quads, own, pockets, part=()):
     return go, part_of
 
 
+def seat(P, N, rim, most, edge=150.0, slack=0.0):
+    """A windscreen is one bowl of glass that lies behind its mouldings, not between them: the lines of the mouldings rise and turn as they like, the glass does not.
+    So the bowl is told by what lies well inside the pane, stays round both ways, never stands in front of a moulding and lies no more than `most` mm behind it.
+    P, N: points of the whole pane with the way each faces, rim: which of them lie on its rim -> how far each point goes back, mm, and what is left of the bowl's wishes: mm in front, mm too deep"""
+    n = unit(N.sum(0))
+    two = np.abs(P[:, 1]).min() < 2 and P[:, 1].min() < -20 < 20 < P[:, 1].max()  # it runs over the middle of the car and is the same on both sides
+    if two:
+        n = unit(n * [1, 0, 1])
+    u = np.array([0.0, 1.0, 0.0]) if abs(n[1]) < 0.7 else np.array([1.0, 0.0, 0.0])
+    u = unit(u - (u @ n) * n)
+    v, c = np.cross(n, u), P.mean(0) * ([1, 0, 1] if two else [1, 1, 1])
+    size = [max(np.abs((P - c) @ x).max(), 1.0) for x in (u, v)]
+    powers = [(i, j) for i in range(5) for j in range(5) if i + j <= 4 and not (two and i % 2)]
+    at = lambda Q: ((Q - c) @ u / size[0], (Q - c) @ v / size[1])
+    row_ = lambda a, b: np.stack([a**i * b**j for i, j in powers], 1)
+    D = lambda x, i, k: (np.prod([i - q for q in range(k)]) if k else 1.0) * (x ** max(i - k, 0) if i >= k else 0 * x)
+    a, b = at(P)
+    h, B = (P - c) @ n, row_(a, b)
+    far = cKDTree(P[rim]).query(P)[0]
+    trust = ease(far / min(edge, 0.7 * far.max()))
+    trust[rim] = 0
+    w = trust / max(trust.sum(), 1e-9) ** 0.5
+    lean_ = np.diag([{0: 0, 1: 0, 2: 0, 3: 0.15, 4: 0.3}[i + j] for i, j in powers])  # the higher a term, the less it is believed: beyond the trusted middle it would run away
+    R, low = B[rim], h[rim] - slack
+    t = np.linspace(-1, 1, 9)
+    A_, B_ = (x.ravel() for x in np.meshgrid(t, t))
+    inside = cKDTree(np.c_[a, b]).query(np.c_[A_, B_])[0] < 0.12
+    A_, B_ = A_[inside], B_[inside]
+    uu, vv, uv = (np.stack([D(A_, i, k) * D(B_, j, m) for i, j in powers], 1) / f for k, m, f in ((2, 0, size[0] ** 2), (0, 2, size[1] ** 2), (1, 1, size[0] * size[1])))
+    bends = 5e3 * np.vstack([uu, vv, (uu + vv) / 2 + uv, (uu + vv) / 2 - uv])  # mm over 100 mm, all of them less than 0
+    rows, goal = [B * w[:, None], lean_, R * 0.03 / len(R) ** 0.5], [h * w, np.zeros(len(powers)), low * 0.03 / len(R) ** 0.5]
+    x = np.linalg.lstsq(np.vstack(rows), np.concatenate(goal), rcond=None)[0]
+    for _ in range(60):  # what must not be is asked for ever harder, and only where it is broken
+        over, under, hump = R @ x > low - 1e-3, R @ x < low - most + 1e-3, bends @ x > -1e-3
+        more = [(R[over], low[over], 30.0 / len(R) ** 0.5), (R[under], low[under] - most, 30.0 / len(R) ** 0.5), (bends[hump], np.zeros(hump.sum()), 30.0 / len(bends) ** 0.5)]
+        new = np.linalg.lstsq(np.vstack([*rows, *(m * k for m, _, k in more)]), np.concatenate([*goal, *(g_ * k for _, g_, k in more)]), rcond=None)[0]
+        calm_ = np.abs(new - x).max() < 1e-3
+        x = 0.5 * (x + new)
+        if calm_:
+            break
+    back = np.zeros(len(P))
+    for _ in range(6):  # each point goes back the way it faces, so the pane keeps its outline as one looks at it
+        Q = P - back[:, None] * N
+        back += ((Q - c) @ n - row_(*at(Q)) @ x) / np.maximum(N @ n, 0.4)
+    return back, dict(in_front_mm=round(float(np.maximum(-back[rim], 0).max()), 2), too_deep_mm=round(float(np.maximum(back[rim] - most, 0).max()), 2))
+
+
 def hinge(X, g, quads, edges):
     """How many degrees the sheet turns across each of these edges of the cage, along the edge. A free rim counts as 180"""
     two, out = defaultdict(list), {}
@@ -718,12 +765,13 @@ def beside_lines(X, g, quads, edges, turn):
     return [tuple(np.concatenate([o[i] for o in out]) for i in range(5))]
 
 
-def skin(plan, lines, look, level=3, calm=True, flush=(), pockets=None, rounds=()):
+def skin(plan, lines, look, level=3, calm=True, flush=(), pockets=None, rounds=(), seats=None):
     """The finished half and its mirror image: points, quads, the way each point faces, material, panel and what it is (0 sheet, 1 lip, 2 flange, 3 seal).
 
     flush: patterns of panels that lie in one form with the glass, like the black frames of side windows
     pockets: floor panel -> how deep it goes in and which panels are its walls
-    rounds: (place, radius) of panel corners that are rounder than a pressed corner, as on every pane of glass"""
+    rounds: (place, radius) of panel corners that are rounder than a pressed corner, as on every pane of glass
+    seats: pane -> how far behind its mouldings it may lie, mm"""
     H = one_half(plan)
     small_q, twin, own = H["quads"], H["twin"], H["owner"]
     mine = np.arange(len(small_q)) < H["mine"]
@@ -1004,6 +1052,37 @@ def skin(plan, lines, look, level=3, calm=True, flush=(), pockets=None, rounds=(
             X, bent = X + rise[:, None] * N, bent + rise[:, None] * N
             X[mid[come], 1] = bent[mid[come], 1] = 0
             told["rise_mm"] = [round(float(rise.min()), 1), round(float(rise.max()), 1)]
+        behind = np.zeros(len(X))
+        for pane_, most_ in (seats or {}).items():
+            f_ = np.array([o.rstrip("~").split(".")[0] == pane_ for o in own])
+            r_ = np.array([(f, k) for f, k in rim if f_[f]], int).reshape(-1, 2)
+            if not len(r_):
+                continue
+            ids_ = np.unique(G[f_])
+            ids_ = ids_[np.isin(ids_, np.unique(G[f_ & mine]))]
+            edge_ = np.isin(ids_, np.unique(row(G, r_[:, 0], r_[:, 1], 0)))
+            P_, N_ = bent[ids_], N[ids_]
+            two = np.abs(P_[:, 1]).min() < 2
+            whole_ = (np.vstack([P_, P_ * MIRROR]), np.vstack([N_, N_ * MIRROR]), np.r_[edge_, edge_]) if two else (P_, N_, edge_)
+            back, left_ = seat(*whole_, float(most_))
+            behind[ids_] = back[: len(ids_)]
+            told.setdefault("seats", {})[pane_] = dict(behind_mm=[round(float(x), 1) for x in np.percentile(back[whole_[2]], [0, 50, 100])], **left_)
+        if behind.any():
+            beyond = twins(G, H)
+            behind[beyond[:, 0]] = behind[beyond[:, 1]]
+            X, bent = X - behind[:, None] * N, bent - behind[:, None] * N
+            X[mid[come], 1] = bent[mid[come], 1] = 0
+            F_ = small(G)
+            near_ = np.unique(F_[(behind[F_] != 0).any(1)])
+            N[near_] = lean(bent, F_)[near_]
+            deepest = {}  # what holds the pane reaches down to it
+            for f, k in rim:
+                e = tuple(sorted((int(small_q[f, k]), int(small_q[f, (k + 1) % 4]))))
+                deepest[e] = max(deepest.get(e, 0.0), float(behind[row(G, [f], [k], 0)[0]].max()))
+            for f, k in rim:
+                e = tuple(sorted((int(small_q[f, k]), int(small_q[f, (k + 1) % 4]))))
+                if deepest[e] > 0.5:
+                    spec[f, k]["deep"] = max(spec[f, k]["deep"], deepest[e] + 7.0)
         sure = iron.healthy(bent, small(G))
         upside = (N * sure).sum(1) < 0.5
         N[upside] = sure[upside]
@@ -1036,7 +1115,7 @@ def skin(plan, lines, look, level=3, calm=True, flush=(), pockets=None, rounds=(
         marks[rail(g, small_q, set(rolled))] = True
         X, told["knots_open"] = iron.untangle(X + D, F, rims_ | marks[come] | middle | (X[:, 1] < 0))
         before = X
-        X, sharp_, S_, told["nicks_healed"] = iron.heal(X, F, rims_ | marks[come] | middle | (X[:, 1] < 0), marks[come])
+        X, sharp_, S_, told["nicks_healed"] = iron.heal(X, F, rims_ | marks[come] | middle | (X[:, 1] < 0), marks[come], rim=rims_ | middle | (X[:, 1] < 0))
         left = iron.nicked(X, F, sharp_, S_, np.repeat(own, (g.shape[1] - 1) ** 2))
         told["nicked"] = [*told.get("nicked", []), *(r for r in left if r not in told.get("nicked", []))]  # the other half, where it opens elsewhere
         new = np.zeros(len(X), bool)

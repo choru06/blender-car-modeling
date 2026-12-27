@@ -294,6 +294,26 @@ def test_the_net_stays_when_a_line_moves():
     assert stay.moved(P2, Q2, on, C, new)[0] is None
 
 
+def test_a_folded_square_is_freed():
+    """Rows that run into a slanted line: one point hangs over its neighbours, another on the line sits past the next one. Both find their place, the corners and the line stay, both halves alike"""
+    xs, zs = np.linspace(0, 600, 11), np.linspace(500, 900, 8)
+    P, Q, i = grid(xs, zs)
+    on, C = outline(i, defaultdict(set), {}, P)
+    named(i[4], "Mid", on)
+    C["Mid"] = P[i[4]].copy()
+    good = P.copy()
+    P[i[2, 5]] = P[i[3, 6]] + [25, 0, 20]
+    P[i[4, 3], 0] = P[i[4, 4], 0] + 12
+    n = len(P)
+    P2, Q2 = np.vstack([P, P * [1, -1, 1]]), np.vstack([Q, Q[:, ::-1] + n])
+    on.update({(a + n, b + n): set(x) for (a, b), x in list(on.items())})
+    X, freed = stay.uncrushed(dict(points=P2, quads=Q2, on_line=on), C)
+    assert freed >= 2 and weave.squareness(P2, Q2).min() < 0 < 0.4 < weave.squareness(X, Q2).min()
+    assert np.allclose(X[n:], X[:n] * [1, -1, 1]) and np.allclose(X[i[4]][:, 2], good[i[4]][:, 2]) and np.allclose(X[i[[0, -1]]], good[i[[0, -1]]])
+    same, none = stay.uncrushed(dict(points=np.vstack([good, good * [1, -1, 1]]), quads=Q2, on_line=on), C)
+    assert none == 0 and np.allclose(same[:n], good)
+
+
 def test_one_part_anew_and_the_others_keep_their_net():
     """A door and a wing with a shut line between them. The wing is planned otherwise: the door keeps every point, the wing alone is laid anew and sees the steps of the door.
     With no shut line there the two are one sheet, and neither can stay without the other"""
@@ -325,6 +345,38 @@ def test_one_part_anew_and_the_others_keep_their_net():
     assert len(both["points"]) == n + len(W) and len(sound(both["quads"])) == 2 * (8 + 6) + 2 * (6 + 6) and both["woven"]["after"]["square_mean"] == 1
     assert stay.follow([dict(kept[0], folded=["Door"])], said(plan), lines, {}, 20.0)[1] == {"Door"}, "a net that had folded is not kept"
     assert not stay.follow([dict(kept[0], folded=["Door"]), kept[0]], said(plan), lines, {}, 20.0)[1], "but the one of the body before it may do"
+    twice = [dict(kept[0], folded=["Door"])] * 2 + [kept[0]]
+    assert stay.follow(twice, said(plan), lines, {}, 20.0)[1] == {"Door"}, "squares that folded in two bodies fold in the third one too"
+    bad = P.copy()
+    bad[i[3, 4]] = P[i[5, 6]] + [30, 0, 40]  # one point has jumped over its neighbours, as a crowded corner does it
+    ill = stay.together([m, wing])
+    ill["points"] = np.vstack([bad, W])
+    was = stay.crushed(ill["points"], ill["quads"])
+    asked = []
+
+    def lay(names, rest, free, stretch):
+        """Only the second try, without the steps of the neighbour, comes out clean"""
+        asked.append((sorted(names), sorted(set(rest["owner"])), free))
+        if stretch == 0.9:
+            raise ValueError("no room for so few rows")
+        return dict(m, points=P if free else bad)
+
+    well, told = stay.untangle(ill, lines, said(plan), {}, 20.0, lay, (), ["Shut"])
+    assert was > 0.5 and stay.crushed(well["points"], well["quads"]) == 0 and len(well["quads"]) == len(ill["quads"])
+    assert [r["panels"] for r in told] == [["Door"]] and told[0]["free"] and all(a[:2] == (["Door"], ["Wing"]) for a in asked), "the wing is left alone"
+    assert np.allclose(np.asarray(well["points"])[: len(W)], W)
+    sick = stay.together([m, wing])
+    worse = W.copy()
+    worse[j[3, 3]] = W[j[5, 5]] + [30, 0, 40]
+    sick["points"] = np.vstack([bad, worse])
+    healed, told = stay.untangle(sick, lines, said(plan), {}, 20.0, lambda names, rest, free, stretch: dict(m) if names == {"Door"} else dict(wing), (), ["Shut"])
+    assert sorted(r["panels"][0] for r in told) == ["Door", "Wing"] and stay.crushed(healed["points"], healed["quads"]) == 0 and len(healed["quads"]) == len(ill["quads"])
+    before = stay.pack(dict(net_, on_line=on), lines, said(plan))
+    well, told = stay.untangle(ill, lines, said(plan), {}, 20.0, lay, (), ["Shut"], former=[dict(before, folded=["Door"])])
+    assert told[0].get("former") and stay.crushed(well["points"], well["quads"]) == 0, "a net that made a nick once is better than one that is worse"
+    again = stay.untangle(ill, lines, said(plan), {}, 20.0, lay, (), ["Shut"], former=[dict(before, folded=["Door"])] * 2)[1]
+    assert not again[0].get("former"), "but not if it made it in two bodies"
+    assert stay.untangle(both, lines, said(plan), {}, 20.0, lay)[1] == [] and stay.untangle(ill, lines, said(plan), {}, 20.0, lambda *a, **k: dict(m, points=bad), (), ["Shut"])[1] == []
     to = np.r_[np.arange(n), [i[k, 0] if c == 6 else n + j[k, c] for k in range(7) for c in range(7)]]
     one = dict(net_, quads=to[net_["quads"]], on_line=defaultdict(set, {weave.key(int(to[a]), int(to[b])): x for (a, b), x in on.items()}))
     whole = [stay.pack(one, lines, said(plan, ()))]

@@ -21,6 +21,7 @@ import finish
 import form
 import iron
 import law
+import ridge
 import rules
 import sheen
 import sheets
@@ -33,7 +34,7 @@ from edit import near
 from quality import check, flag, read, result, write
 
 ROLES_OF_GLASS = {"windscreen", "rear_glass", "door_glass", "fixed_glass", "roof_glass"}
-FIELDS = {"net", "anatomy", "pockets", "rounds", "weave", "bands", "frames", "rules", "forms", "surface", "lines", "layout", "names", "drop", "nodes", "panels", "folds", "look", "rows", "sag_mm", "longest_mm", "weld_mm", "level", "object", "edits", "fades", "details", "cameras", "fair", "gaps", "even_mm", "paint", "joint_mm", "strips", "inset", "sweeps", "calm", "loose", "trust", "hold", "one_side", "flush", "finish", "finish_level"}
+FIELDS = {"held", "net", "anatomy", "pockets", "rounds", "weave", "bands", "frames", "rules", "forms", "surface", "lines", "layout", "names", "drop", "nodes", "panels", "folds", "look", "rows", "sag_mm", "longest_mm", "weld_mm", "level", "object", "edits", "fades", "details", "cameras", "fair", "gaps", "even_mm", "paint", "joint_mm", "strips", "inset", "sweeps", "calm", "loose", "trust", "hold", "one_side", "flush", "finish", "finish_level", "seats", "ridges", "proud"}
 
 
 def close_ends(C, tol):
@@ -292,10 +293,12 @@ def press(m, folds, C=None):
                 rest[v] = min(rest[v], k * k * (3 - 2 * k))
         rim = {v for e in m["rim"] for v in e}
         edge_ = {tuple(sorted(e)) for e in m["rim"]} | set(m.get("shut", ())) - {tuple(sorted(e)) for e in E}
-        twin, more, moreV = {}, [], []
+        twin, more, moreV, most = {}, [], [], {}
+        around = np.array([e for e, found in m["on_line"].items() if not found & set(names) and any(not n.startswith("F_") for n in found) and any(mine[i] for i in faces[tuple(sorted(e))])], int).reshape(-1, 2)
         for v in of:
             f = folds[of[v]]
             t = rest[v]
+            wide_ = float(f.get("step_wide_mm", abs(float(f["step_mm"])) * 0.9))
             inner = [q for q in range(len(Q)) if mine[q] and v in Q[q]]
             to = P[Q[inner]].mean((0, 1)) - P[v]
             if v in ends:
@@ -306,12 +309,25 @@ def press(m, folds, C=None):
                 if v in rim and runs_out.get(v, 1.0) < 5:
                     t = 1.0  # it does not fade towards a border, so it is cut off there
                 to = P[way[0]] - P[v]
+                wide_ = min(wide_, 0.8 * float(np.linalg.norm(to)))
             to -= (to @ N[v]) * N[v]
             to /= np.linalg.norm(to) + 1e-9
-            by = -N[v] * float(f["step_mm"]) * t + to * float(f.get("step_wide_mm", abs(float(f["step_mm"])) * 0.9)) * max(t, 0.6)
+            if len(around) and v not in ends:  # in a corner that closes to a point the ramp gets narrower with the panel and keeps its slope. Wider than the panel it would fold over the edge
+                along = np.cross(N[v], to)
+                x, y = ((P[around] - P[v]) @ to), ((P[around] - P[v]) @ along)
+                hit = y[:, 0] * y[:, 1] <= 0
+                k = np.where(hit, y[:, 0] / np.where(np.abs(y[:, 0] - y[:, 1]) < 1e-9, 1e-9, y[:, 0] - y[:, 1]), 0)
+                far_ = np.where(hit, x[:, 0] + k * (x[:, 1] - x[:, 0]), 1e9)
+                has = 0.5 * float(far_[far_ > 0.1].min(initial=1e9))
+                if has < wide_:
+                    t, wide_ = t * has / wide_, max(has, 1.0) / max(t * has / wide_, 0.6)
+                most[v] = to, max(has, 1.0)
+            by = -N[v] * float(f["step_mm"]) * t + to * wide_ * max(t, 0.6)
             twin[v] = by
         for _ in range(3):  # one calm step, whatever the squares beside it do
             twin = {v: (2 * d + sum(twin[w] for w in link[v] if w in twin)) / (2 + sum(w in twin for w in link[v])) if v not in ends else d for v, d in twin.items()}
+        for v, (to, has) in most.items():
+            twin[v] = twin[v] - max(0.0, float(twin[v] @ to) - has) * to
         for v, by in list(twin.items()):
             if abs(P[v, 1]) < 0.5:
                 by = by * [1, 0, 1]
@@ -1004,7 +1020,7 @@ def even_out(m, C, strength, middle, cams, paint=None, look=(), done=(), knobs=N
     else:
         moved = {}
     # Pieces of a line that shape nothing go along with their neighbours.
-    for n in set(C) - set(moved) - set(done):
+    for n in sorted(set(C) - set(moved) - set(done)):
         for e in (0, -1):
             hit = min(((float(np.linalg.norm(P[v] - C[n][e])), v) for v in photo if side[v] > 0), default=(1e9, 0))
             if hit[0] < 3:
@@ -1224,7 +1240,8 @@ def build(spec, C, sag, cams=None, paint=None, parts=None, ties=(), quick=False)
         if kept:
             apart = {c: carve[c] for c in kept["apart"]}
             carve = {c: p for c, p in carve.items() if c not in apart}
-        n = None if anew else kept
+        shape_ = lambda net_: dict(net_, points=stay.uncrushed(net_, {name: c.p for name, c in lines.curves.items()})[0])
+        n = None if anew else shape_(kept)
         while n is None:
             here = {name: [*beside.get(name, ()), *X] for name, X in stay.edges_beside(kept).items()} if kept else {}
             some = dict(part, panels={i: s for i, s in part["panels"].items() if i in anew}, rows={i: x for i, x in part["rows"].items() if i in anew})
@@ -1235,14 +1252,22 @@ def build(spec, C, sag, cams=None, paint=None, parts=None, ties=(), quick=False)
                     kept, anew, why, n = None, set(part["panels"]), f"it is one net along {grown} now", None
                     apart, carve = {}, {**carve, **apart}
                     continue
-                n = stay.together([kept, n]) if kept else n
+                n = shape_(stay.together([kept, n]) if kept else n)
             except ValueError as error:
                 crowded = [c for c in carve if "No calm block" in str(error) and re.search(rf"\b{re.escape(c)}\b", str(error))]
                 if not crowded:
                     raise
                 apart |= {c: carve[c] for c in crowded}  # too close to an edge to be set in. Bending the squares of the panel around it would spoil both
                 carve = {c: p for c, p in carve.items() if c not in apart}
-        nets_told.append(dict(material=m["kind"] if "kind" in m else groups[k][0], stayed=not anew, **({"laid_anew": sorted(anew)} if anew and kept else {}), **({"why": why} if why else {})))
+
+        def lay_again(names, rest, free, stretch, part=part, even=even, carve=carve, divided=divided):
+            here = {name: [*(() if free else beside.get(name, ())), *X] for name, X in stay.edges_beside(rest).items()} if rest else {}
+            some = dict(part, panels={i: s for i, s in part["panels"].items() if i in names}, rows={i: x for i, x in part["rows"].items() if i in names})
+            return shape_(cage.build(dict(some, beside={**({} if free else beside), **here}, banks=over_there, even_mm=even * stretch, nodes=plan["nodes"], snap_mm=3, weave=True, carve={c: p for c, p in carve.items() if p in names}, detach=divided), lines, sag))
+
+        n, again = stay.untangle(n, lines, what, folds, cage.FOLD_MM, lay_again, apart, divided, ease=shape_, former=spec["net"] if spec.get("net") else ())
+        anew = set(anew) | {i for a in again for i in a["panels"]}
+        nets_told.append(dict(material=m["kind"] if "kind" in m else groups[k][0], stayed=not anew, **({"untangled": again} if again else {}), **({"laid_anew": sorted(anew)} if anew and kept else {}), **({"why": why} if why else {})))
         nets.append(stay.pack(n, lines, what, apart))
         used |= n["names"]
         n["rim"] = rims(n["quads"])
@@ -1510,6 +1535,12 @@ def prepare(spec, base):
         banded(C, spec["bands"])
         carry(C, old, set(spec["bands"]))
         spec["nodes"] = on_their_lines(spec["nodes"], spec["panels"], C)
+    if spec.get("ridges"):
+        def corner_(k, spec, C):
+            v = spec["nodes"].get(k, k)
+            return cage.locate(v, cage.Lines({n: dict(points_mm=np.asarray(X).tolist(), cyclic=False) for n, X in C.items()}, {}), {}) if isinstance(v, str) else np.asarray(v, float)
+
+        told["ridges"] = ridge.laid(spec, C, corner_, lambda s: anatomy.roles_of(s["panels"], s["anatomy"])[0] if "anatomy" in s else {})
     if spec.get("frames"):
         spec["panels"] = dict(spec["panels"])
         table = cage.Lines({n: dict(points_mm=X.tolist(), cyclic=False) for n, X in C.items()}, {})
@@ -1739,7 +1770,7 @@ def shared_rims(m, reach=12.0):
     dense, who = (a[:, None] * (1 - u) + b[:, None] * u).reshape(-1, 3), np.repeat(of[[e[0] for e in rim]], k + 1)
     middle, mine = (a + b) / 2, of[[e[0] for e in rim]]
     out = set()
-    for c in set(mine):
+    for c in sorted(set(mine)):
         i = np.flatnonzero(mine == c)
         other = dense[who != c]
         if len(other):
@@ -1760,11 +1791,11 @@ def common_way(m, edges, reach=8.0):
     dense = (P[a][:, None] * (1 - u) + P[b][:, None] * u).reshape(-1, 3)
     way = (N[a][:, None] * (1 - u) + N[b][:, None] * u).reshape(-1, 3)
     who = np.repeat(of[a], 9)
-    for v in set(a.tolist()) | set(b.tolist()):
+    for v in sorted(set(a.tolist()) | set(b.tolist())):
         d = np.linalg.norm(dense - P[v], axis=1)
         near_ = (d < reach) & (who != of[v])
         n = N[v].copy()
-        for c in set(who[near_]):
+        for c in sorted(set(who[near_])):
             i = np.flatnonzero(near_ & (who == c))
             n = n + way[i[np.argmin(d[i])]]
         size = np.linalg.norm(n)
@@ -1845,6 +1876,7 @@ def probes(m, part, lips):
     return np.array([f"{n}|{np.nan if x[np.isnan(x[:, 0]), 1].sum() > 0.2 * x[:, 1].sum() else np.nanmedian(x[:, 0]):.2f}" for n, x in out.items()] or [""]), low
 
 
+SEAT = 20.0  # mm. Glass 4 to 5 mm thick, a bead of glue below it and a moulding on top of it
 GLASS_ROUND = 12.0  # mm, the least radius of a corner of glass. Ground edges are never sharper, side windows have 12 to 25, rear windows up to 60
 
 
@@ -1864,6 +1896,36 @@ def round_corners(spec, C, roles):
                 last = side[-1] if isinstance(side, list) else side
                 out[last.split(">")[-1].strip()] = GLASS_ROUND
     return [(places[k], float(r)) for k, r in {**out, **own}.items() if k in places and r > 0]
+
+
+def seats(spec, roles):
+    """How far a pane may lie behind the mouldings that hold it, mm. A windscreen and a rear window are one bowl each, glued in from outside, and their mouldings lie on them"""
+    own = spec.get("seats", {})
+    check(isinstance(own, dict) and all(isinstance(x, (int, float)) and 0 <= x <= 40 for x in own.values()), "seats holds pane: how far behind its mouldings it may lie, 0 to 40 mm")
+    check(all(p in spec["panels"] for p in own), "seats: no such panel: " + ", ".join(p for p in own if p not in spec["panels"]))
+    flush = [p for p in spec["panels"] if any(fnmatchcase(p, k) for k in spec.get("flush", []))]
+    out = {p: SEAT for p in spec["panels"] if roles.get(p) in ("windscreen", "rear_glass") and p not in flush}
+    return {p: x for p, x in {**out, **own}.items() if x > 0}
+
+
+def proud(spec, m, lips):
+    """A lens or a cap that stands out of the body like a lid, with its joint drawn where it meets the metal. The whole part goes out, by the mm given at each of its edges and calmly in between"""
+    own = spec.get("proud", {})
+    check(isinstance(own, dict), 'proud holds panel: mm, or {line pattern: mm}')
+    names, out = {anatomy.base(o) for o in m["owner"]}, []
+    lies_on = {tuple(sorted(map(int, e))): found for e, found in m["on_line"].items()}
+    for p, how in own.items():
+        check(p in names, f"proud: no panel {p}")
+        rows = how if isinstance(how, dict) else {"*": how}
+        check(all(isinstance(x, (int, float)) and -15 <= x <= 20 for x in rows.values()), f"proud.{p}: from -15 to 20 mm")
+        for k in rows:
+            check(any(fnmatchcase(n, k) for e, q, *_ in lips if q == p for n in lies_on.get(tuple(sorted(e)), ())), f"proud.{p}: no opening of this panel runs along {k}")
+    for e, p, r, up, kind in lips:
+        rows = own.get(p, {})
+        rows = rows if isinstance(rows, dict) else {"*": rows}
+        more = next((x for k, x in rows.items() for n in lies_on.get(tuple(sorted(e)), ()) if fnmatchcase(n, k)), 0.0)
+        out.append((e, p, r, np.nan_to_num(up) + more if more else up, kind))
+    return out
 
 
 def openings(spec, m):
@@ -1934,6 +1996,7 @@ def run(src, dst, background, spec=None):
         fixed_wide = [k for k, g in wide.items() if g is not None and (not isinstance(g, dict) or g.get("mm"))] if isinstance(wide, dict) else []
         given = {e for e in part if any(fnmatchcase(n, k) for n in lies_on.get(e, ()) for k in fixed_wide)}
         part, deep, lips, joints, touch = anatomy.shape(m, part, deep, roles, given)
+        lips = proud(spec, m, lips)
     lost = [k for k in gaps if not any(fnmatchcase(n, k) for found in m["on_line"].values() for n in found)]
     used = sorted({n for _, n, _ in pairs})
     issues = []
@@ -1993,7 +2056,7 @@ def run(src, dst, background, spec=None):
     final = None
     if spec.get("finish", True):
         with np.load(dst / "plan.npz", allow_pickle=False) as z:
-            final = finish.skin({k: z[k] for k in z.files}, {n: C[n] for n in used}, spec.get("look", []), int(spec.get("finish_level", 3)), flush=spec.get("flush", []), pockets=spec.get("pockets"), rounds=round_corners(spec, C, roles))
+            final = finish.skin({k: z[k] for k in z.files}, {n: C[n] for n in used}, spec.get("look", []), int(spec.get("finish_level", 3)), flush=spec.get("flush", []), pockets=spec.get("pockets"), rounds=round_corners(spec, C, roles), seats=seats(spec, roles))
         finish.save(dst / "finished.npz", final, spec.get("look", []), dst / "skin.npz")
         C.update(final["told"]["lines"])
         write(dst / "laid.json", {n: np.round(C[n], 3).tolist() for n in used})
@@ -2090,6 +2153,10 @@ def run(src, dst, background, spec=None):
     write(dst / "panels.json", [str(o) for o in m["owner"]])
     write(dst / "lines.json", {n: C[n].round(3).tolist() for n in C})  # as they lie on the finished metal. Feed them to adjust and the photos have their say again
     told_by_faces = faces_say(before, C, m, {n for n in shown if not n.startswith(("F_", "C_"))})
+    sheet_ = spec["surface"] if isinstance(spec.get("surface"), dict) else {}
+    for r in told_by_faces:
+        if abs(r["usual_mm"]) > 10 and not any(fnmatchcase(r["line"], k) for k in [*(sheet_.get("sure") or {}), *(sheet_.get("fixed") or ())]):
+            flag(issues, "LINE_PUSHED", r["line"], f"The sheets have pushed this line {abs(r['usual_mm'])} mm {'out of' if r['way'] == 'out' else 'into'} the car over most of its length. One of the two is wrong. If three photos or their outlines say where it lies, write it into surface.sure with 2 mm, and the sheets come to the line. If only one photo shows it, its depth was a guess and the sheets are right.", "REVIEW", mm=r["usual_mm"], at_mm=r["at_mm"])
     write(dst / "nodes.json", spec["nodes"])
     with np.load(dst / "skin.npz") as z:
         on = {n: np.asarray(r["points_mm"], float) for n, r in read(dst / "details.json").items()}
@@ -2098,7 +2165,7 @@ def run(src, dst, background, spec=None):
     data = dict(status=result(issues), scope="Body bound to its lines. Change it with edits and run again, never by moving polygons.", issues=issues, edits=changes, sheets=m.get("forms"), lines_against_sheets=dict(sorted((m.get("strain") or {}).items(), key=lambda x: -x[1]["across_mm"])), ready_for_panel_trial=False,
                 how_made=dict(laid_out="panel plan and folds", computed="points on lines, rows between them, calm sheet between the lines, subdivision", hand_moved_polygons=0), rules=state["told"], character_lines=m["edges_made"], paint=m.get("paint"), parts=m["parts"],
                 line_depth_mm=dict(sorted(m.get("depth_open", {}).items(), key=lambda x: -x[1])),
-                structure=dict(roles=roles, joints={f"{a} | {b}": j for (a, b), j in joints.items()}, touch=touch) if roles else None, gap_widths=widths, net=m.get("net"), nets=m.get("nets_told"), finish=final and {k: v for k, v in final["told"].items() if k in ("trimmed_mm", "waves_deg", "calmed", "rings", "wavy", "ringed", "nicked", "nicks_healed", "ironed_mm", "folds", "knots", "knots_open")}, metal=metal, faces_say=told_by_faces, still_only_drawn=sorted(details), closed_details=closed, missing=missing,
+                structure=dict(roles=roles, joints={f"{a} | {b}": j for (a, b), j in joints.items()}, touch=touch) if roles else None, gap_widths=widths, net=m.get("net"), nets=m.get("nets_told"), finish=final and {k: v for k, v in final["told"].items() if k in ("trimmed_mm", "waves_deg", "calmed", "rings", "wavy", "ringed", "nicked", "nicks_healed", "ironed_mm", "folds", "knots", "knots_open", "seats")}, ridges=state["told"].get("ridges"), metal=metal, faces_say=told_by_faces, still_only_drawn=sorted(details), closed_details=closed, missing=missing,
                 brief=dict(finished=not missing, missing=missing, lines=sum(not n.startswith(("F_", "C_")) for n in shown), details=len(details), loose_ends=len(open_ends), snapped_details=snapped, quads_per_half=half, parts=len(m["parts"]), welded_ends=welded, skin_to_line_mm=skin["median_mm"], worst_line_mm=skin["max_mm"], waves_deg=metal and metal["waves_deg"], waves_most=[f"{r['panel']} {r['hot_deg']} deg" for r in metal["worst"][:4]] if metal else [], look_at="views.jpg", metal="stripes.jpg", body="Live.blend",
                            next="Write edits for what is wrong and run live again"))  # fmt: skip
     write(dst / "report.json", data)

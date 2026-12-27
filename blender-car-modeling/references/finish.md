@@ -34,7 +34,8 @@ A character line is alive because it changes: sharp over the rear wheel, gone in
 `strength strength.json round1` writes live.json, the same plan with a list of turn_deg per line. Run `live` on it, then `strength` once more. One round is mostly enough: a door crease that turned 7 to 13 degrees came out at 18 to 19, as in the photos.
 
 - too_weak lists the lines that lack most.
-- judge_by_eye lists lines closer than 45 mm to another one. Light from both mixes there, so compare a large picture yourself and set turn_deg by hand.
+- A bevel is two lines side by side, a ledge three. Each of them is judged on the metal that is its own, up to the next line and no further (reach_mm in turns.json). Looked at more widely, one line gets the light of the other: a tailgate fold that lacked 20 degrees seemed to lack 45, and the bend above it 50 when it lacked none. Name such lines in lines too. They decide whether a bumper looks pressed or kneaded.
+- judge_by_eye lists lines closer than 18 mm to another one. No metal of their own lies between them whose light one could read, so compare a large picture yourself and set turn_deg by hand.
 - turn_deg 0 at the end of a list lets a line melt into the sheet. Every line that fades in the photo needs it.
 
 ## When a place is still bad
@@ -45,7 +46,7 @@ A character line is alive because it changes: sharp over the rear wheel, gone in
 | SHEET_WAVY | the lines around do not agree, or a panel is pointed or has a corner in the middle of a sheet | cure needles first. Then faces_say names the line whose depth was pushed the most: read it again |
 | SHEET_BLOTCHED | a broad soft dent or lump amid a sheet | a line beside it stands too deep or too high, or turns harder than the sheet there allows. Lower its turn_deg or read its depth again. A lump the real car has gets a line of its own |
 | SHEET_HOLLOW | a roof or a pane sinks below a straight edge laid on it. These are pressed or bent to one bowl. The wave is half a metre long, so no check that looks at 30 mm sees it, but every reflection of the sky does | the sheets keep roof and glass from hollowing by themselves (crown in [sheets](sheets.md)). What is left comes from a line at the rim, or from the middle line C_Roof: drawn too low, it holds the roof down while the outlines pull it up beside it. FAIL over 2 mm |
-| SHEET_NICKED | the net folds over itself or kinks at one spot beside a crease or in a corner, and light catches there like on a nibbled edge | the tool has laid the place anew a few rows wide and could not cure it. Two lines come closer together than the metal between them can follow: move one, end one earlier, or cut the corner square across. FAIL when it is wider than 12 mm and stands out by more than 1 mm |
+| SHEET_NICKED | the net folds over itself or kinks at one spot beside a crease or in a corner, and light catches there like on a nibbled edge | the tool has laid the place anew a few rows wide, then melted the creases into each other there as a press does where three rolls meet, and could not cure it. Two lines come closer together than the metal between them can follow: move one, end one earlier, or cut the corner square across. FAIL when it is wider than 12 mm and stands out by more than 1 mm |
 | JOINT_SWERVES | two lines that go on into each other make a hook at the point they share | the point lies wrong or one line was read past its end. Move the point, or draw both in one go |
 | faces_say | how far each line was moved by the metal | over 4 mm the drawing is wrong, not the metal |
 | LINE_KINKED | the line breaks at one place | a piece of another line was put in, or a corner lacks its radius. Read the place in two photos |

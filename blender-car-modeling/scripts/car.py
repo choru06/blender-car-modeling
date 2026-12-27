@@ -682,5 +682,15 @@ def main():
     return code
 
 
+def steady():
+    """Python shuffles its sets anew in every process. Where sheets are solved the order of a sum decides on the last digits, and where two shapes fit equally well the last digits decide
+    on the shape: the same plan gave a roof that was calm once and wavy the next time. One seed for all, and the same plan gives the same car"""
+    if os.environ.get("PYTHONHASHSEED") == "0":
+        return None
+    flags = ["-B"] if sys.dont_write_bytecode else []
+    return subprocess.run([sys.executable, *flags, str(Path(__file__).resolve()), *sys.argv[1:]], env={**os.environ, "PYTHONHASHSEED": "0"}, check=False).returncode
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    done = steady()
+    sys.exit(main() if done is None else done)

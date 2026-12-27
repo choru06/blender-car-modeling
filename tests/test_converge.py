@@ -200,6 +200,60 @@ class Mended(unittest.TestCase):
             self.assertEqual((plan["nodes"]["a"][2], plan["nodes"]["b"][2]), (900, 904))
 
 
+class Picky:
+    """Two lines meet in a corner, a helper line starts there. Pull puts A right and B wrong"""
+
+    true = dict(A=904.0, B=700.0)
+
+    def __call__(self, action, spec, folder):
+        folder = Path(folder)
+        folder.mkdir(parents=True)
+        put = lambda f, x: Path(f).write_text(json.dumps(x))
+        plan_of = lambda f: (json.loads(Path(f).read_text()), Path(f).parent)
+        out = dict(status="PASS", issues=[])
+        if action == "live":
+            plan, at = plan_of(spec)
+            put(folder / "drawn.json", json.loads((at / plan["lines"]).read_text()))
+        elif action == "witness":
+            L = json.loads((Path(spec["body"]) / "drawn.json").read_text())
+            off = lambda n, i: float(np.mean(np.abs(np.array(L[n])[20:, i] - self.true[n])))
+            out["lines"] = [dict(line="A", photos=3, planned_mm=None, says="no joint", off_mm=None, edge_mm=off("A", 2)), dict(line="B", photos=3, planned_mm=4, says="joint", off_mm=off("B", 1))]
+        elif action == "pull":
+            plan, at = plan_of(spec["plan"])
+            L = {n: np.array(X) for n, X in json.loads((at / plan["lines"]).read_text()).items()}
+            put(folder / "lines.json", {n: (X + dict(A=[0, 0, 4], B=[0, 9, 0], F_h=[0, 0, 4])[n]).tolist() for n, X in L.items()})
+            put(folder / "live.json", {**plan, "lines": "lines.json", "nodes": dict(a=[0.0, 700, 904], b=[1000.0, 700, 904], c=[0.0, 709, 300])})
+            put(folder / "cameras.json", {"cameras": {}})
+        put(folder / "report.json", out)
+        return out
+
+
+class Sifted(unittest.TestCase):
+    def test_only_the_lines_that_came_nearer_are_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp).resolve()
+            put = lambda f, x: (tmp / f).write_text(json.dumps(x))
+            t = np.linspace(0, 1, 101)[:, None]
+            seg = lambda a, b: (np.array(a) + t * (np.array(b, float) - a)).tolist()
+            put("lines.json", {"A": seg([0, 700, 900], [1000, 700, 900]), "B": seg([0, 700, 900], [0, 700, 300]), "F_h": seg([1000, 700, 900], [1000, 700, 300])})
+            panels = dict(P=["A: a > b", "F_h: b > d", "d > c", "B: c > a"])
+            put("live.json", dict(lines="lines.json", nodes=dict(a=[0, 700, 900], b=[1000, 700, 900], c=[0, 700, 300], d="F_h@1"), panels=panels, folds={}))
+            put("cams.json", {"cameras": {}})
+            (tmp / "p.jpg").write_bytes(b"x")
+            put("c.json", dict(plan="live.json", cameras="cams.json", images={"P1": "p.jpg"}, pictures=False, rounds=1, moves=[["pull"]]))
+            (tmp / "out").mkdir()
+            report = converge.run(tmp / "c.json", tmp / "out", Picky())
+            self.assertEqual([(r["round"], r["kept"]) for r in report["rounds"]], [("0", True), ("1", False), ("1-sifted", True)])
+            plan = json.loads((tmp / "out" / "best" / "live.json").read_text())
+            L = {n: np.array(X) for n, X in json.loads((tmp / "out" / "best" / plan["lines"]).resolve().read_text()).items()}
+            self.assertAlmostEqual(float(L["A"][60, 2]), 904)
+            self.assertLess(np.abs(L["B"][:, 1] - 700).max(), 1e-6, "what got worse is let go")
+            self.assertAlmostEqual(float(np.linalg.norm(L["A"][0] - L["B"][0])), 0, msg="the corner both share stays closed")
+            self.assertAlmostEqual(float(np.linalg.norm(L["A"][-1] - L["F_h"][0])), 0, msg="a line nobody measured follows")
+            self.assertEqual(plan["nodes"]["b"][2], 904)
+            self.assertEqual(plan["nodes"]["a"], [0, 700, 900])
+
+
 class Shots(unittest.TestCase):
     def test_the_same_place_is_cut_out_of_photo_and_picture(self):
         """The picture shows a box of the photo at another scale. A mark on the car has to come out in the middle of both squares"""

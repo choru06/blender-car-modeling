@@ -209,6 +209,26 @@ class Iron(unittest.TestCase):
         far = np.abs(X[:, 0] - 120) > 75
         np.testing.assert_allclose(Y[far], bad[far])
 
+    def test_where_creases_crowd_into_a_corner_they_melt(self):
+        """Two creases cross, and the points around the crossing have been pushed over each other. A crossing does not slide, so moving what lies beside it does not help.
+        Over a few rows the creases give up their roll there. The rim stays"""
+        X, q, line, ny = self.creased(50)
+        line[20 * ny + np.arange(ny)] = True
+        bad = X.copy()
+        for a, by in ((19, [16, 9, -5.4]), (20, [-16, -9, 5.4]), (21, [7, 16, -7])):
+            for b in (6, 7, 8, 9, 10):
+                bad[a * ny + b] += by
+        S = iron.seams(q)
+        before = iron.nicks(bad, q, line, S).sum()
+        rim = (X[:, 0] < 1) | (X[:, 0] > 239) | (np.abs(X[:, 1]) > 59)
+        _, stays, _, _ = iron.heal(bad, q, rim | line, line)
+        Y, left, _, told = iron.heal(bad, q, rim | line, line, rim=rim)
+        self.assertGreater(stays.sum(), 0.4 * before, "the case is one that healing alone cannot do")
+        self.assertLess(left.sum(), 0.05 * before, told)
+        np.testing.assert_allclose(Y[rim], bad[rim])
+        far = np.abs(X[:, 0] - 120) > 75
+        np.testing.assert_allclose(Y[far], bad[far])
+
     def test_ball_and_cylinder_have_no_waves(self):
         for z in (lambda x, y: np.sqrt(900.0**2 - (x - 160) ** 2) - 900, lambda x, y: np.sqrt(900.0**2 - (x - 160) ** 2 - (y - 160) ** 2) - 900):
             X, q, cut = self.net(z)
@@ -338,6 +358,54 @@ class NoWobble(unittest.TestCase):
             key, count = np.unique(np.stack([r["field"], a // step, b // step], 1), axis=0, return_counts=True)
             sheet_ = np.isin(key[:, 0], np.unique(r["field"][r["kind"] == 0]))
             self.assertTrue((count[sheet_] == step * step).all())
+
+
+class Seats(unittest.TestCase):
+    """A pane is one bowl behind its mouldings, however their lines rise and turn"""
+
+    def pane(self):
+        x, y = np.meshgrid(np.linspace(-300, 300, 41), np.linspace(-600, 600, 81), indexing="ij")
+        bowl = -((y / 600) ** 2) * 90 - (x / 300) ** 2 * 8
+        # the lines of the mouldings lift the lower corners by 14 mm and pull the upper ones 6 mm down
+        lifted = 14 * np.exp(-(((x - 300) / 120) ** 2 + ((abs(y) - 600) / 160) ** 2)) - 6 * np.exp(-(((x + 300) / 80) ** 2 + ((abs(y) - 600) / 160) ** 2))
+        d = np.minimum(300 - abs(x), 600 - abs(y)).ravel()
+        return np.stack([x, y, bowl + lifted], -1).reshape(-1, 3), bowl.ravel(), d
+
+    def test_the_glass_does_not_follow_a_line_that_rises(self):
+        P, bowl, d = self.pane()
+        back, told = finish.seat(P, np.tile([0, 0, 1.0], (len(P), 1)), d < 1, 20.0)
+        Z = (P[:, 2] - back).reshape(41, 81)
+        self.assertLess(np.abs(Z.ravel() - bowl)[d > 150].max(), 1.5, "the middle stays where the photos put it")
+        self.assertGreater(back.reshape(41, 81)[-1, 0], 8)
+        self.assertGreater(back[d < 1].min(), -0.1, "no glass in front of its moulding")
+        self.assertLess(max(np.diff(Z, 2, axis=0).max(), np.diff(Z, 2, axis=1).max()), 0.01, "round everywhere, hollow nowhere")
+
+    def test_it_lies_no_deeper_than_allowed(self):
+        P, bowl, d = self.pane()
+        back, told = finish.seat(P, np.tile([0, 0, 1.0], (len(P), 1)), d < 1, 6.0)
+        self.assertLess(back[d < 1].max(), 6.3)
+
+    def test_the_moulding_reaches_down_to_the_glass(self):
+        P, Q, i = sheet(nx=17, ny=13, step=40.0, z=lambda x, y: -(((x - 320) / 320) ** 2) * 12 - ((y - 280) / 240) ** 2 * 10)
+        lift = np.exp(-(((P[:, 0] - 120) / 90) ** 2 + ((P[:, 1] - 120) / 90) ** 2)) * 12
+        P[:, 2] += lift
+        inside = lambda q: all(80 <= P[v, 0] <= 560 and 80 <= P[v, 1] <= 480 for v in q)
+        owner = ["Pane" if inside(q) else "Frame" for q in Q.tolist()]
+        cut = [(i(a, b), i(a + 1, b)) for a in range(2, 14) for b in (1, 11)] + [(i(a, b), i(a, b + 1)) for a in (2, 14) for b in range(1, 11)]
+        lines = {}
+        for n, E in dict(Low=cut[0:24:2], High=cut[1:24:2], Left=cut[24:34], Right=cut[34:]).items():
+            X = P[[E[0][0], *(e[1] for e in E)]]
+            lines[n] = (E, np.stack([np.interp(np.linspace(0, 1, 80), np.linspace(0, 1, len(X)), c) for c in X.T], 1))
+        look, curves = [["Pane", "glass"], ["*", "paint"]], {n: X for n, (_, X) in lines.items()}
+        d = plan(P, Q, owner, part=cut, lines=lines)
+        flat, r = (finish.skin(d, curves, look, 3, seats=s) for s in (None, {"Pane": 20.0}))
+        self.assertGreater(r["told"]["seats"]["Pane"]["behind_mm"][2], 3)
+        low = lambda z, who, kind: z["points"][np.unique(z["quads"][(np.array([str(p) for p in z["panel"]]) == who) & np.isin(z["kind"], kind)])]
+        near = lambda X: X[(np.linalg.norm(X[:, :2] - [100, 100], axis=1) < 60)]
+        glass, wall = near(low(r, "Pane", [0])), near(low(r, "Frame", [1, 2]))
+        self.assertLess(wall[:, 2].min(), glass[:, 2].min(), "one looks at the wall of the moulding, not into the car")
+        frame = lambda z: near(low(z, "Frame", [0]))
+        np.testing.assert_allclose(np.sort(frame(r)[:, 2]), np.sort(frame(flat)[:, 2]), atol=1e-6)
 
 
 class Strength(unittest.TestCase):

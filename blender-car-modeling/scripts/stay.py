@@ -3,6 +3,7 @@ Dividing the panels anew for every small move is what a modeller never does: ano
 A part of the car with a panel whose sides are named otherwise, or whose squares would not bear the move, is laid anew. The parts around it stay, and it takes their steps."""
 
 import json
+import time
 from collections import defaultdict
 from fnmatch import fnmatchcase
 
@@ -13,6 +14,7 @@ import numpy as np
 import weave
 from scipy.sparse import coo_matrix, diags
 from scipy.sparse.linalg import splu
+from scipy.spatial import cKDTree
 
 helper = lambda n: n.startswith(("F_", "C_"))
 LEAN = 0.12  # a square may lose so much of its shape before the net is laid anew
@@ -173,7 +175,11 @@ def follow(kept, what, lines, folds, usual):
     and where the squares of one body had folded those of the next one are asked.
     -> what cage.build would have returned as far as the sheets need it (None if nothing can stay), the panels that have to be laid anew, and why"""
     now, out, why, lost = json.loads(what), [], {}, None
-    lost = set(now["panels"])
+    lost, broken = set(now["panels"]), defaultdict(int)
+    same = lambda quads, fs, names: (frozenset(names), len(fs), tuple(np.bincount(np.unique(quads[fs], return_counts=True)[1])))
+    for z in kept:
+        for names, fs in pieces(z["quads"], np.array(json.loads(str(z["said"]))["owner"], object)) if len(z.get("folded", ())) else ():
+            broken[same(z["quads"], fs, names)] += bool(names & set(z["folded"]))
     for z in kept:
         said = json.loads(str(z["said"]))
         was = json.loads(said["key"])
@@ -186,6 +192,8 @@ def follow(kept, what, lines, folds, usual):
             tell = lambda text, names=names: why.update({i: text for i in names if i not in why})
             if names & set(z.get("folded", ())):
                 tell("its squares had folded")
+                continue
+            if broken[same(quads, fs, names)] > 1:  # an older body holds the very same squares. They have had their second chance
                 continue
             if said["key"] != what and not untouched(names, was, now):
                 tell("its panels are new")
@@ -216,6 +224,156 @@ def follow(kept, what, lines, folds, usual):
                             counted={i: c for i, c in said["counts"].items() if _base(i) in names}, woven=dict(w, parts=[t for t in w["parts"] if set(t["part"]) & names], lids={n: new[n] for n in said["lids"] if n in new}, stayed=True), apart=[c for c in said["apart"] if was["carve"].get(c) in names]))  # fmt: skip
             lost -= names
     return (together(out) if out else None), lost, next((why[i] for i in sorted(lost) if i in why), "no net was kept" if lost else None)
+
+
+def crushed(P, quads, least=0.12):
+    """How far the squares of a net are from being squares at all: 0 as long as none leans over by more than a sharp corner asks for. Counted on one half of the car"""
+    q = np.asarray(quads, int)
+    q = q[np.asarray(P, float)[q].mean(1)[:, 1] >= -1e-6]
+    if not len(q):
+        return 0.0
+    alone = (np.bincount(q.ravel())[q] == 1).any(1)  # two of its sides lie on the rim. Where that bends inwards it cannot be a square
+    s = weave.squareness(P, q)
+    return float(np.clip(least - np.where(alone, np.maximum(s, 0.0), s), 0, None).sum())
+
+
+WAYS = [dict(free=f, stretch=x) for f, x in ((False, 0.9), (False, 1.12), (True, 1.0), (True, 0.9), (True, 1.12), (False, 0.8), (True, 0.8), (True, 1.25), (True, 0.72))]
+
+
+def uncrushed(n, curves, bad=0.04, well=0.45):
+    """A few squares of a net that is good otherwise lie over themselves, mostly in a corner where two lines meet at a slant. Their points look for better places, first the ones amid the sheet,
+    then, if that is not enough, the ones on a line along that line. Corners stay, and the other half of the car does the same. -> the points, how many squares were freed"""
+    P, Q = np.asarray(n["points"], float).copy(), np.asarray(n["quads"], int)
+    right = P[Q].mean(1)[:, 1] >= -1e-6
+    first = right & (weave.squareness(P, Q) < bad)
+    if not first.any() or first.sum() > 0.1 * right.sum():
+        return P, 0
+    names, of, beside = defaultdict(set), defaultdict(list), defaultdict(set)
+    for e, found in n["on_line"].items():
+        for v in e:
+            names[int(v)] |= {x for x in found if x in curves}
+    for f, q in enumerate(Q.tolist()):
+        for k in range(4):
+            of[q[k]].append(f), beside[q[k]].update((q[k - 1], q[(k + 1) % 4]))
+    rim = {v for v, w in beside.items() if len(w) != len(of[v])}
+    round_ = np.array([any(len(of[v]) == 1 for v in q) for q in Q.tolist()])  # two of its sides lie on the rim: where that bends inwards no place makes a square of it
+    still = set(Q[round_].ravel().tolist())
+    twin = {}
+    if (P[:, 1] < -1).any():
+        d, i = cKDTree(P * [1, -1, 1]).query(P)
+        twin = {v: int(i[v]) for v in np.flatnonzero((d < 0.05) & (np.abs(P[:, 1]) > 0.5))}
+    size = float(np.median(np.linalg.norm(P[Q] - P[np.roll(Q, -1, 1)], axis=2)))
+    faces = lambda fs: np.cross(P[Q[fs, 2]] - P[Q[fs, 0]], P[Q[fs, 3]] - P[Q[fs, 1]])
+    good = np.flatnonzero(weave.squareness(P, Q) > 0.4)
+    near = cKDTree(P[Q[good]].mean(1)).query(P[Q].mean(1), k=min(7, len(good)))[1].reshape(len(Q), -1)
+    out = faces(good)[near].sum(1)  # which way the sheet faces there. A square that lies upside down is square to itself
+
+    def square(fs):
+        s = weave.squareness(P, Q[fs])
+        return np.where((faces(fs) * out[fs]).sum(1) > 0, s, -np.abs(s) - 0.2)
+
+    every = np.arange(len(Q))
+
+    def cost(fs):
+        q = P[Q[fs]]
+        short = np.linalg.norm(q - np.roll(q, -1, 1), axis=2).min(1) / size
+        return float((np.clip(well - square(fs), 0, None) ** 2).sum() + 4 * (np.clip(0.2 - short, 0, None) ** 2).sum())
+
+    for along_too in (False, True):
+        now = right & ~round_ & (square(every) < bad)
+        if not now.any():
+            break
+        who = {int(v) for v in Q[now].ravel()}
+        who |= {w for v in who for w in beside[v]}
+        free = [v for v in sorted(who - still) if P[v, 1] > 0.5 and ((v not in rim and not names[v]) or (along_too and len(names[v]) == 1))]
+        step = 0.3 * size
+        while step > 0.02 * size:
+            moved_ = False
+            for v in free:
+                fs, old = of[v], P[v].copy()
+                best, place = cost(fs) - 1e-5, None
+                if names[v]:
+                    X = np.asarray(curves[next(iter(names[v]))], float)
+                    t, long = _spot(X, old)[0], max(edit.measure(X)[-1], 1e-6)
+                    tries = [_at(X, float(np.clip(t + k * step / long, 0.01, 0.99))) for k in (-1, 1)]
+                else:
+                    q = P[Q[fs]]
+                    N = np.cross(q[:, 2] - q[:, 0], q[:, 3] - q[:, 1])
+                    N = N / (np.linalg.norm(N, axis=1)[:, None] + 1e-9)
+                    N = N[np.argmax((N @ N.T).sum(1))]  # one folded square does not turn the sheet
+                    a = np.cross(N, [0, 0, 1.0] if abs(N[2]) < 0.8 else [1.0, 0, 0])
+                    a /= np.linalg.norm(a)
+                    b = np.cross(N, a)
+                    tries = [old + step * (np.cos(w) * a + np.sin(w) * b) for w in np.arange(8) * np.pi / 4]
+                for p in tries:
+                    P[v] = p
+                    c = cost(fs)
+                    if c < best:
+                        best, place = c, p
+                P[v] = old if place is None else place
+                moved_ |= place is not None
+                if v in twin:
+                    P[twin[v]] = P[v] * [1, -1, 1]
+            if not moved_:
+                step *= 0.5
+    after, X = square(every), P
+    P = np.asarray(n["points"], float).copy()
+    before = square(every)
+    lack = lambda q: float(np.clip(bad - q[right], 0, None).sum())
+    if lack(after) > 0.7 * lack(before):  # a sharp corner that asks for it stays as it was
+        return P, 0
+    return X, int((right & (before < bad)).sum() - (right & (after < bad)).sum())
+
+
+def poles(quads):
+    """Points amid a net where other than four edges meet. Each one is a place where the light turns a little"""
+    E = np.unique(np.sort(np.vstack([np.asarray(quads, int)[:, [i, (i + 1) % 4]] for i in range(4)]), axis=1), axis=0, return_counts=True)
+    ways, rim = np.bincount(E[0].ravel()), np.unique(E[0][E[1] == 1])
+    ways[rim] = 4
+    return int(((ways != 4) & (ways > 0)).sum())
+
+
+def untangle(n, lines, what, folds, usual, lay, apart=(), divided=(), seconds=90.0, enough=0.1, former=(), ease=lambda n: n):
+    """A part of the car with a square that has folded over itself is laid again, in other counts and, if that does not help, without taking its steps from the parts across the gaps.
+    Squares that meet over a gap are a fine thing, a clean net of its own comes first. The net with the least crushed squares and the fewest poles stays. lay(names, rest, free, stretch)
+    lays these panels beside the rest, ease frees what it can, see uncrushed. former: the nets of earlier bodies. One that made a nick there once is still better than a new one that is worse
+    -> the net, and what was laid again"""
+    told, t0 = [], time.time()
+    dear = lambda P, q: crushed(P, q) / enough + poles(q) / 12.0
+    for names in [p for p, _ in pieces(n["quads"], n["owner"])]:
+        own = np.asarray(n["quads"])[next(f for p, f in pieces(n["quads"], n["owner"]) if p == names)]  # the table changes with every part that is laid again
+        was = crushed(n["points"], own)
+        best, how = (dear(n["points"], own), None, was), None
+        nicked, found = defaultdict(int), []
+        for z in former:
+            m, _, _ = follow([dict(z, folded=[])], what, lines, folds, usual)
+            m = m and ease(m)
+            for part, f in pieces(m["quads"], m["owner"]) if m else ():
+                if part == names:
+                    q = np.asarray(m["quads"])[f]
+                    kind = len(f), poles(q)
+                    nicked[kind] += bool(names & set(z.get("folded", ())))
+                    found.append((dear(m["points"], q), kind, crushed(m["points"], q), z, sorted({i for p, _ in pieces(m["quads"], m["owner"]) if p != part for i in p})))
+        for cost, kind, lack, z, others in found:
+            if nicked[kind] < 2 and cost < 0.7 * best[0]:  # what made a nick twice will make it again
+                best, how = (cost, ease(follow([dict(z, folded=others)], what, lines, folds, usual)[0]), lack), dict(former=True)
+        rest, lost, _ = follow([dict(pack(n, lines, what, apart), folded=sorted(names))], what, lines, folds, usual) if was >= enough or best[1] is not None else (None, None, None)
+        if lost != names:
+            continue
+        for way in WAYS if best[2] >= enough else ():
+            if time.time() - t0 > seconds:
+                break
+            try:
+                m = lay(names, rest, **way)
+            except ValueError:
+                continue
+            cost = dear(m["points"], m["quads"])
+            if cost < 0.7 * best[0] and not (rest and slit(rest, m, divided)):
+                best, how = (cost, m, crushed(m["points"], m["quads"])), way
+        if best[1] is not None:
+            n = together([rest, best[1]]) if rest else best[1]
+            told.append(dict(panels=sorted(names), crushed=round(was, 2), now=round(best[2], 2), **how))
+    return n, told
 
 
 def edges_beside(n):

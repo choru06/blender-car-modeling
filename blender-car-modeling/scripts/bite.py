@@ -14,7 +14,7 @@ REACH = 46.0  # mm to each side
 WIDTHS = (2.0, 4.0, 7.0, 11.0, 16.0)  # mm, half the strip in which the light changes
 
 
-def across(X, tree, P, N, own, step=14.0):
+def across(X, tree, P, N, own, step=14.0, reach=REACH):
     """Points and normals of the finished skin on cuts across a line. Returns points (k, m, 3), normals, offsets, tangents"""
     s = edit.measure(X)
     n = max(4, int(s[-1] / step))
@@ -27,7 +27,7 @@ def across(X, tree, P, N, own, step=14.0):
     m -= (m * t).sum(1)[:, None] * t
     m /= np.linalg.norm(m, axis=1)[:, None] + 1e-9
     b = np.cross(m, t)
-    off = np.arange(-REACH, REACH + 1, 3.0)
+    off = np.linspace(-reach, reach, 2 * max(int(round(reach / 3)), 7) + 1)
     Q = p[:, None] + b[:, None] * off[None, :, None]
     sign = np.sign(off)
     out, nor = np.zeros_like(Q), np.zeros_like(Q)
@@ -52,9 +52,9 @@ def tip(n, t, deg):
     return r / np.linalg.norm(r, axis=-1, keepdims=True)
 
 
-def jump(G, off, w):
+def jump(G, off, w, reach=REACH):
     """Height of the step at the line in each row of G, besides a calm curve. Returns heights, what is left over"""
-    u = off / REACH
+    u = off / reach
     A = np.stack([np.ones_like(u), u, u * u, np.tanh(off / w) / 2], 1)
     C = np.linalg.lstsq(A, G.T, rcond=None)[0]
     return C[3], np.sqrt(((G.T - A @ C) ** 2).mean(0))
@@ -69,8 +69,9 @@ def visible(e, Q):
     return p, ok & (f >= 0) & (np.linalg.norm(Q - e.eye, axis=-1) < z + 45), f
 
 
-def measure(eyes, runs, X, N, owner_at, paint, names, piece=110.0):
-    """eyes need .lit, the light found for the paint of that photo. names are the lines to judge. Returns one row per line"""
+def measure(eyes, runs, X, N, owner_at, paint, names, piece=110.0, reaches=None):
+    """eyes need .lit, the light found for the paint of that photo. names are the lines to judge.
+    reaches: line -> how far to each side one may look, mm, where another line runs beside it. Returns one row per line"""
     from sheen import light, mirrored
 
     tree, rows = cKDTree(X), []
@@ -79,8 +80,10 @@ def measure(eyes, runs, X, N, owner_at, paint, names, piece=110.0):
         for L in runs.get(n, []):
             if edit.measure(L)[-1] < 90:
                 continue
-            Q, M, off, t, up, at, long = across(L, tree, X, N, owner_at)
-            turn = -np.degrees(np.arcsin(np.clip((np.cross(M[:, len(off) // 2 - 3], M[:, len(off) // 2 + 3]) * t).sum(1), -1, 1)))  # + is a ridge
+            reach = float((reaches or {}).get(n, REACH))
+            Q, M, off, t, up, at, long = across(L, tree, X, N, owner_at, reach=reach)
+            out_ = len(off) // 2 - int(np.argmin(np.abs(off + min(9.0, 0.6 * reach))))
+            turn = -np.degrees(np.arcsin(np.clip((np.cross(M[:, len(off) // 2 - out_], M[:, len(off) // 2 + out_]) * t).sum(1), -1, 1)))  # + is a ridge
             _, i = tree.query(Q.reshape(-1, 3))
             coat = np.isin(owner_at[i], list(paint)).reshape(Q.shape[:2])
             got = []
@@ -97,8 +100,8 @@ def measure(eyes, runs, X, N, owner_at, paint, names, piece=110.0):
                     good = ok.mean(1) > 0.94
                     if good.sum() < 4:
                         continue
-                    px = np.linalg.norm(np.diff(p, axis=1), axis=-1).mean(1) / 3.0  # photo pixels per mm across the line
-                    good &= px * 2 * REACH > 9
+                    px = np.linalg.norm(np.diff(p, axis=1), axis=-1).mean(1) / (off[1] - off[0])  # photo pixels per mm across the line
+                    good &= px * 2 * reach > 9
                     if good.sum() < 4:
                         continue
                     G = cv.remap(look[e.name], p[good, :, 0].astype(np.float32), p[good, :, 1].astype(np.float32), cv.INTER_LINEAR).astype(float)
@@ -113,14 +116,15 @@ def measure(eyes, runs, X, N, owner_at, paint, names, piece=110.0):
                 continue
             # one width for the whole line: the one that leaves least
             left = []
-            for w in WIDTHS:
-                left.append(np.mean([np.minimum(jump(g[3], off, max(w, 0.8 * np.median(g[6])))[1], 12).mean() for g in got]))
-            w = WIDTHS[int(np.argmin(left))]
+            widths = [w for w in WIDTHS if w <= max(0.35 * reach, WIDTHS[0])]
+            for w in widths:
+                left.append(np.mean([np.minimum(jump(g[3], off, max(w, 0.8 * np.median(g[6])), reach)[1], 12).mean() for g in got]))
+            w = widths[int(np.argmin(left))]
             K, D, I, Z, V_ = [], [], [], [], []
             for name, s, i, G, S, more, mm in got:
-                a, r = jump(G, off, w)
-                b, _ = jump(S, off, 4.0)
-                k, _ = jump(more, off, 4.0)
+                a, r = jump(G, off, w, reach)
+                b, _ = jump(S, off, 4.0, reach)
+                k, _ = jump(more, off, 4.0, reach)
                 K.append(k), D.append(a - b), I.append(i), Z.append(np.maximum(r, 1.5)), V_.append([name] * len(i))
             K, D, I, Z, V_ = map(np.concatenate, (K, D, I, Z, V_))
             pieces = []
