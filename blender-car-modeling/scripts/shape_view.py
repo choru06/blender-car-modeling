@@ -216,6 +216,45 @@ def view_data(name, config, d, base):
     return Camera(detail, d), im
 
 
+class _Features(list):
+    """Keep each side-dependent selection next to its frozen image measurements."""
+
+    def __init__(self):
+        super().__init__()
+        self.sides = {}
+
+
+def _edges(model, target, omit, side):
+    ok = select(model, target) & ~select(model, omit)
+    tri = model["tri"][ok[model["part"]]]
+    if side != "both":
+        tri = tri[model["points"][tri, 1].mean(1) * (-1 if side == "left" else 1) > 0.0]
+    edges = np.vstack((tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]))
+    if len(edges) < 4000000:
+        # A scalar index avoids lexicographic row sorts for every repeated measure.
+        span = len(model["points"])
+        code = np.minimum(edges[:, 0], edges[:, 1]).astype(np.int64) * span
+        code += np.maximum(edges[:, 0], edges[:, 1])
+        code = np.unique(code)
+        edges = np.column_stack((code // span, code % span))
+    return edges
+
+
+def reselect(model, cases):
+    """Refresh side filters after a centre crossing. Keep cameras, marks and common edge pools."""
+    pools, out = {}, []
+    for view, cam, im, usage, features in cases:
+        result = list(features)
+        for i, selection in getattr(features, "sides", {}).items():
+            label, direction, pts, original, tol, weight = features[i]
+            key = id(original)
+            if key not in pools:
+                pools[key] = _edges(model, *selection)
+            result[i] = (label, direction, pts, pools[key], tol, weight)
+        out.append((view, cam, im, usage, result))
+    return out
+
+
 def prepare(model, specs, d, base):
     cases = []
     pools = {}
@@ -260,7 +299,7 @@ def prepare(model, specs, d, base):
             else ("persp", *np.round(cam.centre, 3), *np.round(cam.axes.ravel(), 7))
         )
         check(setups.setdefault(setup, usage) == usage, f"{view}: choose an independent check camera")
-        feats = []
+        feats = _Features()
         for label, entry in v.get("features", {}).items():
             check(isinstance(label, str) and label and len(label) <= 80, "Use short feature names")
             check(
@@ -282,22 +321,12 @@ def prepare(model, specs, d, base):
             target = entry.get("parts", "*")
             side = entry.get("side", "both")
             check(side in ("left", "right", "both"), "side must be left, right or both")
-            key = repr((target, entry.get("except", []), side))
+            selection = (target, entry.get("except", []), side)
+            if side != "both":
+                feats.sides[len(feats)] = selection
+            key = repr(selection)
             if key not in pools:
-                ok = select(model, target) & ~select(model, entry.get("except", []))
-                tri = model["tri"][ok[model["part"]]]
-                if side != "both":
-                    tri = tri[model["points"][tri, 1].mean(1) * (-1 if side == "left" else 1) > 0.0]
-                edges = np.vstack((tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]))
-                # All triangles share the two directions. Grouping once speeds repeat evaluations.
-                if len(edges) < 4000000:
-                    # A scalar index avoids lexicographic row sorts for every repeated measure.
-                    span = len(model["points"])
-                    code = np.minimum(edges[:, 0], edges[:, 1]).astype(np.int64) * span
-                    code += np.maximum(edges[:, 0], edges[:, 1])
-                    code = np.unique(code)
-                    edges = np.column_stack((code // span, code % span))
-                pools[key] = edges
+                pools[key] = _edges(model, *selection)
             check(not ("mm" in entry and "per_1000" in entry), label + ": supply one tolerance only")
             unit = float(entry.get("per_1000", 0))
             tol = unit * cam.size[0] / 1000

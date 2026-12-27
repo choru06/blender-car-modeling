@@ -560,6 +560,58 @@ def test_lost_scanline_blocks_only_guide_steps(tmp_path, use):
         assert {"FORM_CHECK_WORSE", "FORM_MISSING"} <= codes(r) and r["status"] == "REVIEW"
 
 
+@pytest.mark.parametrize("use", ["guide", "check"])
+@pytest.mark.parametrize("side, sign", [("right", 1), ("left", -1)])
+def test_reselect_sides_when_an_asymmetric_panel_crosses_the_centre(tmp_path, use, side, sign):
+    # A lateral correction can move a whole face across Y=0 while its side elevation is unchanged.
+    p = np.array([[-20., 3., 300.], [20., 3., 300.], [20., 7., 400.], [-20., 7., 400.]])
+    p[:, 1] *= sign
+    model = dict(points=p, tri=np.array([[0, 1, 2], [0, 2, 3]]), part=np.zeros(2, int),
+                 names=["Fin"], roles=["flank"], owners=["body"], materials=["paint"])
+    top = elevation("top", "guide", 160, 160 + 0.8 * sign)
+    top["features"]["rim"].update(edge="up" if sign > 0 else "down")
+    flank = elevation("side", use, 160, 120)
+    flank["features"]["rim"].update(side=side)
+    specs = dict(plan=top, flank=flank)
+    cases = view.prepare(model, specs, D, tmp_path)
+    move = dict(MOVE, axis="Y", at=[0, 5 * sign, 350], radius=[5000] * 3, mirror=False)
+    issues = []
+    result, rows, field = shape_fit.correct(
+        model, cases, view.evaluate(p, cases), [move], {"damping": 0.0001}, issues, D
+    )
+    repeated = view.evaluate(result["points"], view.prepare(result, specs, D, tmp_path))
+    assert [r["info"] for r in rows] == [r["info"] for r in repeated]
+    if use == "check":
+        assert field["max_motion_observed_mm"] > 14
+        assert rows[1]["info"]["state"] == "MISSING"
+        assert "FORM_CHECK_WORSE" in {i["code"] for i in issues}
+    else:
+        assert 0 < field["max_motion_observed_mm"] < 7
+        assert rows[1]["info"]["state"] == "IN_BUDGET"
+
+
+def test_small_motion_budget_scales_an_otherwise_useful_step(tmp_path):
+    config = dict(sketch=panel().data, views=views(56, 56), moves=[MOVE],
+                  fit=dict(max_motion_mm=2), preview=False)
+    report = run(tmp_path, "small", config)
+    field = read(tmp_path / "small/moves.json")
+    assert field["max_motion_observed_mm"] == pytest.approx(2, abs=1e-5)
+    assert "FORM_UNCHANGED" not in codes(report) and field["loss"][-1] < field["loss"][0]
+    p = body.pack(body.surface(config["sketch"]))["points"]
+    with np.load(tmp_path / "small/geometry.npz", allow_pickle=False) as saved:
+        np.testing.assert_allclose(warp.apply(p, field), saved["points"])
+
+
+def test_limit_first_contact_for_a_change_of_direction():
+    # Do not scale toward the original position. Current controls are already in effect.
+    base = np.array([[100, 30, 10], [20, 50, 70]], dtype=float)
+    current = base + [[3, 0, 0], [0, 0, 5]]
+    end = base + [[3, 8, 0], [0, 0, -7]]
+    fraction = shape_fit._step_limit(base, current, end, np.linalg.norm(end - base, axis=1), 5)
+    assert fraction == pytest.approx(0.5)
+    np.testing.assert_allclose(current + fraction * (end - current) - base, [[3, 4, 0], [0, 0, -1]])
+
+
 def test_perspective_fit_accounts_for_scanline_slide(tmp_path):
     # Move only the second vertex horizontally. Its projected x changes from 240 to 248.
     p = np.array([[-400.0, 100, 2000], [800, 600, 1000], [-400, -400, 2000]])

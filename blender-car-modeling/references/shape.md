@@ -116,6 +116,8 @@ Add only motions you are prepared to defend. Example in mm
  "fit":{"rounds":3,"max_motion_mm":30,"lock":["owner:lamp_carrier"]}}
 ~~~
 
+`max_mm` bounds each control. `max_motion_mm` bounds the combined displacement of each vertex from the original shape. The search shortens the move to the first vertex that reaches its limit. A lateral move can transfer a triangle from one side to the other. The final check rebuilds side-filtered contours, so a lost mark stays visible in the report.
+
 A smooth field acts within each ellipsoid. Bilateral moves use the positive side with an opposite sign for Y. Use `mirror:false` for a local edit. Wheels and all `fit.lock` vertices are held. Set a wheel role on imported wheels. Only guide rows influence the fit, using a robust loss, optional `importance`, damping and a line search. The result is a proposal. Inspect the check view, joint, topology and motion again. If a check worsens, preserve the baseline and explain the conflict. Changes directed by that view invalidate its status as an unseen test.
 
 For native `--blend`, `blender:true` and `moves`, supported mesh edits go into relative shape keys in **Proposed.blend**. The tool reopens a temporary copy, compares all selected evaluated coordinates with its prediction, disables keys to check restoration and publishes only a verified copy. Shared, linked, animated or modifier-dependent edits may be refused. Inspect `native.json` and the overall profile status separately. A verified edit can still be a bad design. A sketch instead writes **Shape.blend** if requested.

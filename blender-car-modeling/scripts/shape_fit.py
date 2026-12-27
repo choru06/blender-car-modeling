@@ -5,7 +5,7 @@ Check views never enter the normal equations or the line search.
 import numpy as np
 from body_sketch import vec, select, integer
 from quality import check, flag
-from shape_view import evaluate, scores
+from shape_view import evaluate, reselect, scores
 from shape_change import compare, residuals, warning
 from shape_warp import apply, weight
 
@@ -202,6 +202,37 @@ def _blocked(envelope, points, base, controls, increments, dimensions):
     return blocked
 
 
+def _step_limit(base, current, proposed, distance, cap):
+    """First contact with any vertex's motion sphere along this control step."""
+    over = distance > cap + 1e-6
+    if not over.any():
+        return 1.0
+    a = current[over] - base[over]
+    delta = proposed[over] - current[over]
+    # |a + t delta|^2 = cap^2. The current solution is feasible.
+    dot = (a * delta).sum(1)
+    length2 = (delta * delta).sum(1)
+    slack = np.maximum(0.0, cap**2 - (a * a).sum(1))
+    t = (np.sqrt(dot**2 + length2 * slack) - dot) / length2
+    return float(np.clip(t.min(), 0.0, 1.0))
+
+
+def _measure_trials(data, guide, controls, cap):
+    """Only triangles within reach of Y=0 can switch sides in a bounded step."""
+    if not any(m["axis"] == "Y" for m in controls) or not any(getattr(q[4], "sides", {}) for q in guide):
+        return lambda p: evaluate(p, guide)
+    tri = data["tri"]
+    y = data["points"][tri, 1].mean(1)
+    near = np.abs(y) <= cap + 1e-6
+    boundary, signs = tri[near], np.sign(y[near])
+
+    def measure(p):
+        changed = np.any(np.sign(p[boundary, 1].mean(1)) != signs)
+        return evaluate(p, reselect(dict(data, points=p), guide) if changed else guide)
+
+    return measure
+
+
 def correct(data, cases, start, moves, options, issues, dimensions, envelope=None):
     if isinstance(moves, dict):
         moves = guide_controls(start, dimensions, moves)
@@ -237,6 +268,7 @@ def correct(data, cases, start, moves, options, issues, dimensions, envelope=Non
     costs = [round(value, 6)]
     final_move = 0.0
     displaced = _trial_points(base, field, mask)
+    measure = _measure_trials(data, guide, field["controls"], cap)
     for _ in range(rounds):
         A, e = equations(rows, field, robust, base, mask)
         if len(costs) == 1:
@@ -259,14 +291,26 @@ def correct(data, cases, start, moves, options, issues, dimensions, envelope=Non
                 for item, a in zip(field["controls"], trial):
                     item["applied_mm"] = float(a)
                 P = displaced()
-                movement = float(np.linalg.norm(P - base, axis=1).max())
-                if movement > cap + 1.0e-6:
+                distances = np.linalg.norm(P - base, axis=1)
+                limit = _step_limit(base, current, P, distances, cap)
+                if limit < 1.0:
+                    if not limit:
+                        continue
+                    # Interpolate the clipped controls, so saved moves exactly replay the accepted step.
+                    change = (trial - offset) * (limit / fraction)
+                    trial = offset + change * fraction
+                    for item, a in zip(field["controls"], trial):
+                        item["applied_mm"] = float(a)
+                    P = displaced()
+                    distances = np.linalg.norm(P - base, axis=1)
+                movement = float(distances.max())
+                if movement > cap + 1e-6:
                     continue
                 if envelope is not None and not envelope.fits(P):
                     if fraction == 0.0625:
                         blocked = _blocked(envelope, P, base, field["controls"], trial - offset, dimensions)
                     continue
-                checked = evaluate(P, guide)
+                checked = measure(P)
                 if any((a["ok"] & ~b["ok"]).any() for a, b in zip(rows, checked)):
                     continue
                 candidate = loss(checked, robust)
@@ -306,7 +350,10 @@ def correct(data, cases, start, moves, options, issues, dimensions, envelope=Non
             "REVIEW",
             controls=field["unobserved"],
         )
-    end = evaluate(current, cases)
+    # A held side selection may change even if no guide uses a side filter.
+    result = dict(data, points=current)
+    lateral = any(m["axis"] == "Y" and m["applied_mm"] for m in field["controls"])
+    end = evaluate(current, reselect(result, cases) if lateral else cases)
     for before, after in zip(start, end):
         if before["info"]["use"] != "check":
             continue
@@ -329,4 +376,4 @@ def correct(data, cases, start, moves, options, issues, dimensions, envelope=Non
                 **local,
             )
     field.update(guide_after=scores(rows).get("guide"))
-    return dict(data, points=current), end, field
+    return result, end, field

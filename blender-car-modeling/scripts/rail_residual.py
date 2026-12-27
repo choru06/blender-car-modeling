@@ -93,7 +93,8 @@ class RailResidual:
         guides = Guides(dict(data, views=poses))
         reserved = {key for k, v in held.items() for key in _identity(v, guides.cameras.get(k), base)}
         self.slices = {}
-        self._scans = []
+        self._scans = {}
+        self._limits = {}
         self._centres = []
         self._sources = {}
         self._miss = miss
@@ -114,7 +115,9 @@ class RailResidual:
             self.slices[k] = slice(start, start + len(marks))
             start += len(marks)
             matrix = guides.P[k][[axis, 1 - axis, 2]]
-            self._scans.append((matrix, marks[:, axis], marks[:, 1 - axis], outer, 1000 / size[0]))
+            self._scans[k] = (matrix, marks[:, axis], marks[:, 1 - axis], outer, 1000 / size[0], size[1 - axis])
+            if "per_1000" in entry:
+                self._limits[k] = entry["per_1000"]
         if reserved:
             for k, keys in self._identities.items():
                 for key in keys:
@@ -125,13 +128,19 @@ class RailResidual:
         # Preserve cheap raw measurements when no held identities need checking.
         return {k: set(_identity(*source)) for k, source in self._sources.items()}
 
-    def _raw(self, points_mm):
+    def _raw(self, points_mm, *, require_visible=False):
         xyz = array(points_mm, (None, 3), "rail") / 1000
         check(len(xyz) >= 2, "Supply at least two rail stations")
         errors = []
-        for matrix, scan, target, outer, scale in self._scans:
+        for k, (matrix, scan, target, outer, scale, extent) in self._scans.items():
             x, y = project(matrix, xyz).T
-            errors.append((_hits(x, y, scan, outer) - target) * scale)
+            hit = _hits(x, y, scan, outer)
+            if require_visible:
+                # The fixed scan coordinate is already in frame. Test the outer hit, not the stations.
+                outside = (hit < 0) | (hit >= extent)
+                if outside.any():
+                    raise ValueError(f"{k}: intersection outside image at mark {outside.argmax()}")
+            errors.append((hit - target) * scale)
         return np.concatenate(errors)
 
     def __call__(self, points_mm):
@@ -173,8 +182,8 @@ class RailResidual:
                 return reject("Weak depth at a moving station")
 
         # Always inspect real hits, even if __call__ replaces misses with a finite cost.
-        def measure(q):
-            r = self._raw(q)
+        def measure(q, *, probe=False):
+            r = self._raw(q, require_visible=not probe)
             if not np.isfinite(r).all():
                 missing = [k for k, s in self.slices.items() if not np.isfinite(r[s]).all()]
                 raise ValueError(f"Missing scan in {', '.join(missing)}")
@@ -184,7 +193,9 @@ class RailResidual:
         unit = modes / span[:, None, None]
         try:
             r = measure(base)
-            j = np.column_stack([(measure(base + .1 * m) - measure(base - .1 * m)) / .2 for m in unit])
+            # A derivative probe can straddle the image edge even for a valid inward step.
+            j = np.column_stack([(measure(base + .1 * m, probe=True) - measure(base - .1 * m, probe=True)) / .2
+                                 for m in unit])
         except ValueError as exc:
             return reject(str(exc))
         before = _scores(r, slices)
@@ -192,8 +203,20 @@ class RailResidual:
         if not _conditioned(np.vstack(rows) / np.sqrt(len(rows))):
             return reject("Weak or ill-conditioned modes")
 
+        protected = {}
+        for k, value in self._limits.items():
+            budget = array(value, (), f"{k}: per_1000").item()
+            check(budget >= 0, f"{k}: supply a nonnegative per_1000")
+            if budget:
+                protected[k] = budget, abs(r[self.slices[k]]) <= budget
+
         def score(q):
-            return _scores(measure(q), slices)
+            errors = measure(q)
+            for k, (budget, within) in protected.items():
+                crossed = within & (abs(errors[self.slices[k]]) > budget)
+                if crossed.any():
+                    raise ValueError(f"{k}: mark {crossed.argmax()} exceeds per_1000 tolerance")
+            return _scores(errors, slices)
 
         def improves(scores):
             return ((scores[..., 0] < before[:, 0] - 1e-6).all()

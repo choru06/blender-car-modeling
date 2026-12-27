@@ -28,8 +28,11 @@ def run_pull(tmp_path, monkeypatch, *, dark=1.0, step=1.0, stay=("Gap",), photos
     pull.write(tmp_path / "pull.json", spec)
 
     points = np.vstack(list(lines.values()))
-    normals = np.tile([0., 1., 0.], (len(points), 1))
-    monkeypatch.setattr(pull.witness, "metal", lambda _: (None, None, None, points, normals))
+    # Give both witness readers the same +Y faces, centred on the observations.
+    tile = np.array([[-2, 0, -2], [-2, 0, 2], [2, 0, 2], [2, 0, -2]])
+    np.savez(tmp_path / "finished.npz", points=(points[:, None] + tile).reshape(-1, 3),
+             quads=np.arange(len(points) * 4).reshape(-1, 4), kind=np.zeros(len(points), np.int8),
+             panel=np.repeat(list(panels), len(x)))
     monkeypatch.setattr(pull.cv, "imread", lambda _: None)
     monkeypatch.setattr(pull.witness, "Look", lambda *args: SimpleNamespace(e=SimpleNamespace(c=np.zeros(9), size=(64, 64))))
     row = dict(k=np.arange(len(x)), Jb=np.ones_like(x), Jn=np.zeros_like(x), cam=np.zeros((len(x), 7)),
@@ -39,7 +42,12 @@ def run_pull(tmp_path, monkeypatch, *, dark=1.0, step=1.0, stay=("Gap",), photos
            for j in range(min(photos, observed))]
     if disputed:  # The strongest joint photo sees the gap on the opposite side.
         obs[0].update(px=-row["px"], w=1.1 * row["w"])
-    monkeypatch.setattr(pull, "gather", lambda *args: obs)
+    def gather(eyes, lines, kinds, centres, normals, reach, *, gaps, own, twins):
+        np.testing.assert_allclose(centres, points)
+        np.testing.assert_array_equal(own, np.repeat(list(panels), len(x)))
+        return obs
+
+    monkeypatch.setattr(pull, "gather", gather)
     dst = tmp_path / "out"
     dst.mkdir()
     pull.run(tmp_path / "pull.json", dst)

@@ -145,3 +145,99 @@ def test_cross_prediction_rejects_sign_conflict_and_incompatible_amplitudes(a, b
 def test_lower_rms_cannot_hide_a_worse_peak():
     y = [6, 6, 6, 6, -5]
     refused(fit(guide(-.25, y), guide(.25, y)), [mode()], "independently")
+
+
+def test_improved_scores_cannot_move_a_sample_above_the_photo():
+    base = BASE.copy()
+    base[:, 1] = 600 - np.array([2, 10, 20, 30, 40])
+    y = base[:, 1] + [0, 10, 10, 10, 10]
+    f = fit(guide(-.25, y), guide(.25, y), miss=.001)
+    # Both fits move 8 mm. The first hit goes from y=2 to -6, still a real intersection.
+    np.testing.assert_allclose(f.by_view(base + mode(8))["A"], [-4, 1, 1, 1, 1])
+    points, info = f.propose(base, [mode()])
+    assert points is base and not info["accepted"] and "outside" in info["reason"]
+
+
+@pytest.mark.parametrize("x", [1999, 2000])
+def test_base_hits_use_the_native_width_for_horizontal_scans(x):
+    base = np.column_stack((np.full_like(X, x - 1000), X, X * 0))
+
+    def side(cy):
+        cam = camera()
+        cam["matrix_world"][1][3] = cy
+        return view("right", [[1995, 600 - y + 1000 * cy] for y in X], camera=cam)
+
+    f = fit(side(-.15), side(.15))
+    np.testing.assert_allclose(f(base), (x - 1995) / 2)
+    points, info = f.propose(base, [mode(0, x=-10)])
+    if x == 2000:
+        assert points is base and not info["accepted"] and "outside" in info["reason"]
+    else:
+        assert info["accepted"]
+        np.testing.assert_allclose(points[:, 0], 995)
+
+
+def test_unsampled_ends_may_extend_beyond_the_photo():
+    base = BASE.copy()
+    base[:, 1] = [700, 600, 500, 400, -800]
+    y = base[1:-1, 1] - 5
+    f = fit(guide(-.25, y, X[1:-1]), guide(.25, y, X[1:-1]))
+    points, info = f.propose(base, [mode()])
+    assert info["accepted"]
+    np.testing.assert_allclose(points, base + mode(-5))
+
+
+def test_only_the_other_guides_prediction_leaves_the_photo():
+    base = BASE.copy()
+    base[:, 1] = [592, 580, 570, 560, 550]
+    a = guide(-.25, base[:, 1] + [0, 10, 9, 8, 3])
+    b = guide(.25, base[:, 1] + 9 - 10)
+    b["camera"]["principal"] = [1000, 610]
+    # A's 6 mm and the 7.5 mm median fit in both photos. B's 9 mm misses A's top edge.
+    points, info = fit(a, b).propose(base, [mode()])
+    assert points is base and not info["accepted"] and "outside" in info["reason"]
+
+
+@pytest.mark.parametrize("limit", [0, .25, .5, 4])
+def test_only_new_per_mark_tolerance_violations_block_a_step(limit):
+    y = [1, 10, 10, 10, 10]
+    a = guide(-.25, y)
+    a["features"]["rail"]["per_1000"] = limit
+    f = fit(a, guide(.25, y))
+    # The first error moves from +0.5 to -3.6 per 1000. Others start outside all four limits.
+    if limit == .5:
+        refused(f, [mode()], "per_1000")
+    else:
+        points, info = f.propose(BASE, [mode()])
+        assert info["accepted"]
+        np.testing.assert_allclose(points[:, 1], 8.2)
+
+
+def test_cross_prediction_exceeds_one_marks_budget_while_median_is_safe():
+    a = guide(-.25, [0, 10, 9, 8, 3])
+    a["features"]["rail"]["per_1000"] = 4
+    # Only B's 9 mm prediction crosses the 8 native pixel limit at A's first mark.
+    refused(fit(a, guide(.25, 9)), [mode()], "per_1000")
+
+
+def test_joint_cross_prediction_must_preserve_each_marks_budget():
+    a = guide(-.25, [0, 10, 6, 10, 6])
+    a["features"]["rail"]["per_1000"] = 4.75
+    modes = np.zeros((2, *BASE.shape))
+    modes[0, [0, 1, 2], 1] = modes[1, [0, 3, 4], 1] = 10
+    # Each mode alone is safe. The joint fits move the shared mark by 8 and 10 mm.
+    refused(fit(a, guide(.25, [0, 10, 10, 10, 10])), modes, "per_1000")
+
+
+def test_median_can_cross_a_budget_even_when_every_joint_prediction_is_safe():
+    modes = np.zeros((3, *BASE.shape))
+    modes[:, 0, 1] = 1
+    modes[:, 1:4, 1] = 10 * np.eye(3)
+    # The three joint fits permute (3, 5, 5) mm. Each moves mark 0 by 1.3 px,
+    # but their componentwise median (5, 5, 5) moves it by 1.5 px.
+    views = {k: guide(cx, [0, *np.roll([3.13, 5.13, 5.13], i), 0])
+             for i, (k, cx) in enumerate(zip("ABC", [-.25, 0, .25]))}
+    points, info = RailResidual(dict(views=views), "rail").propose(BASE, modes)
+    assert info["accepted"] and points[0, 1] == pytest.approx(1.5)
+    views["C"]["features"]["rail"]["per_1000"] = .7
+    refused(RailResidual(dict(views=views), "rail"), modes, "per_1000")
