@@ -8,7 +8,7 @@ from quality import check
 
 OPS = {
     "connect": {"line", "to", "how", "up_to_mm"}, "move": {"line", "by_mm", "at", "reach_mm"}, "through": {"line", "point_mm", "reach_mm"}, "trim": {"line", "to"},
-    "smooth": {"line", "points"}, "offset": {"line", "name", "by_mm"}, "set": {"line", "points_mm"}, "remove": {"line"}, "form": {"lines", "trust", "most_mm", "seen_along"},
+    "smooth": {"line", "points"}, "offset": {"line", "name", "by_mm"}, "set": {"line", "points_mm"}, "remove": {"line"}, "form": {"lines", "trust", "most_mm", "seen_along", "points_mm", "bends", "one_way"},
 }  # fmt: skip
 
 
@@ -79,7 +79,9 @@ def one_form(C, o, nodes):
     """Side windows, their frames and the edge of the roof lie in one calm form, and photos from the side cannot see it when one of the lines lies some cm too deep.
     A gentle form is laid through all of them together and each line goes on to it, straight in or out, as it was seen.
     trust: lines the form follows most and that stay. A line that runs on beyond the others keeps the way it was drawn there.
-    seen_along: the way the photo looks that shows these lines best, in the drawn half. Points move along it, so they stay where that photo has them. Without it straight in or out"""
+    seen_along: the way the photo looks that shows these lines best, in the drawn half. Points move along it, so they stay where that photo has them. Without it straight in or out.
+    points_mm: places the form is known to pass, read off another photo, as the outline of a tailgate in a photo from the side. bends: 4 for a face that turns away faster towards its ends, like a tailgate or a bumper,
+    one_way: true for a sheet that bulges everywhere and never bends back, which is what a pressed sheet between two creases does"""
     stay = [n for n in C if any(fnmatchcase(n, p) for p in o.get("trust", ()))]
     names = [*[n for n in C if n not in stay and any(fnmatchcase(n, p) for p in o["lines"])], *stay]
     check(len(names) >= 3, "form needs three or more lines")
@@ -87,6 +89,10 @@ def one_form(C, o, nodes):
     pick = {n: P[np.linspace(0, len(P) - 1, 40).astype(int)] for n, P in X.items()}
     P = np.concatenate([pick[n] for n in names])
     w = np.concatenate([np.full(40, 4.0 if n in stay else 1.0) for n in names])
+    known, bends = np.asarray(o.get("points_mm") or np.zeros((0, 3)), float).reshape(-1, 3), int(o.get("bends", 3))
+    check(bends in (3, 4), "form: bends is 3 or 4")
+    if len(known):
+        P, w = np.vstack([P, known]), np.r_[w, np.full(len(known), max(4.0, 80 / len(known)))]
     _, _, V = np.linalg.svd(P - P.mean(0), full_matrices=False)
     axis = int(np.argmax(np.abs(V[2] if o.get("seen_along") is None else o["seen_along"])))
     if axis != 1 and np.abs(P[:, 1]).min() < 2:  # a rear window or a windscreen goes on across the middle
@@ -99,11 +105,26 @@ def one_form(C, o, nodes):
 
     def terms(Q):
         x, y = (Q[:, a] - mid[a]) / size[a], (Q[:, b] - mid[b]) / size[b]
-        return np.stack([1 + 0 * x, x, y, x * x, x * y, y * y, x * x * y, x**3], 1)
+        return np.stack([1 + 0 * x, x, y, x * x, x * y, y * y, x * x * y, x**3, *((x**4, y**3, x * x * y * y) if bends == 4 else ())], 1)
 
-    k = w.copy()
-    for _ in range(25):
-        c = np.linalg.lstsq(terms(P) * k[:, None], P[:, axis] * k, rcond=None)[0]
+    out, stiff = 1.0 if axis == 2 else np.sign(mid[axis]) or 1.0, np.zeros((0, terms(P[:1]).shape[1]))
+    if o.get("one_way"):  # how much the form bends at places all over it, in four directions, in mm over half of its size
+        G = np.array([[p, q] for p in np.linspace(-1, 1, 9) for q in np.linspace(-1, 1, 9)])
+        G = G[cKDTree((P[:, [a, b]] - mid[[a, b]]) / size[[a, b]]).query(G)[0] < 0.45]
+        flat = np.zeros((len(G), 3))
+        rows = []
+        for way in np.array([[1, 0], [0, 1], [0.7, 0.7], [0.7, -0.7]]):
+            T = [np.zeros_like(flat) for _ in range(3)]
+            for t, s in zip(T, (-0.1, 0, 0.1)):
+                t[:, [a, b]] = mid[[a, b]] + (G + s * way) * size[[a, b]]
+            rows.append((terms(T[0]) - 2 * terms(T[1]) + terms(T[2])) / 0.01)
+        stiff = np.concatenate(rows)
+
+    k, bad = w.copy(), np.zeros(len(stiff), bool)
+    for _ in range(25 if not len(stiff) else 60):
+        A = np.vstack([terms(P) * k[:, None], stiff[bad] * 3.0])
+        c = np.linalg.lstsq(A, np.r_[P[:, axis] * k, np.zeros(bad.sum())], rcond=None)[0]
+        bad |= out * (stiff @ c) > 0.05  # there it would bend back. It may be flat instead
         left = P[:, axis] - terms(P) @ c
         k = w / np.sqrt(np.maximum(np.abs(left), 1.5))
     most, went = float(o.get("most_mm", 40)), {}

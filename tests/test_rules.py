@@ -98,6 +98,17 @@ def test_swings():
     assert "Gap" in live.sways({"Gap": step}, {}) and "Gap" not in live.sways({"Gap": step, "A": level(640.0), "B": level(700.0), "C": level(760.0)}, {"A": 9, "B": 9, "C": 9}), "a gap shows the section where creases cross it"
 
 
+def test_a_crease_keeps_its_turn_over_a_gap():
+    """The panel behind a door gap was pressed to carry the crease on. Asked for 39 degrees on one side and 9 on the other, one of the two was measured beside its crease"""
+    x = np.linspace(0, 600, 60)[:, None]
+    door, quarter = np.hstack([x, 0 * x + 830, 0 * x + 1100]), np.hstack([x[::-1] + 604, 0 * x + 830, 0 * x + 1101])  # the second was drawn from the back to the front
+    down = np.hstack([0 * x + 602, 0 * x + 830, 1100 - x])
+    C = {"Door": door, "Quarter": quarter, "Down": down}
+    told = law.turn_breaks(C, {"Door": {"turn_deg": [20, 39]}, "Quarter": {"turn_deg": [30, 9]}, "Down": {"turn_deg": -40}})
+    assert [(r["lines"], r["deg"]) for r in told] == [(["Door", "Quarter"], [39.0, 9.0])]
+    assert not law.turn_breaks(C, {"Door": {"turn_deg": [20, 39]}, "Quarter": {"turn_deg": [30, 36]}, "Down": 5})
+
+
 def side_views():
     """Four photos of the right side: from in front, from behind, square on and from in front higher up"""
     return [stroke.View(camera(a, (0, 0.8, 0.8), 2600.0, (2000, 1200)), 1) for a in ((-7.5, 6.0, 0.9), (8.0, 5.5, 0.8), (0.2, 10.5, 0.9), (-8.5, 3.0, 1.4))]
@@ -264,15 +275,16 @@ def test_a_roof_is_one_bowl():
     middle = set(i[10].tolist())
     rim = [dict(at=P[i[a, b]].tolist(), out=[0.0, 0.0, 1.0], mm=mm, sure=0.25, panel="RoofC", photo="P1", round=True, agreed=True) for a, mm in ((10, -4.0), (15, 12.0)) for b in range(8, 17)]
     sag = {}
-    for crown in ([], ["RoofC"]):
-        m = sheets.Sheets(P, q, ["RoofC"] * len(q), on, W, {}, middle, (), dict(rim=rim, crown=crown)).fit()
+    owner = ["RoofC" if c < 420 else "RoofF" for c in np.abs(P[q].mean(1)[:, 1])]  # the sheet runs on into a panel nobody asked about
+    for crown in ([], ["RoofC"], ["RoofC", "RoofF"]):
+        m = sheets.Sheets(P, q, owner, on, W, {}, middle, (), dict(rim=rim, crown=crown, sheets={"Roof": ["Roof*"]})).fit()
         while m.finer():
             m.fit()
         f = next(iter(m.made.values()))
         t = np.c_[np.zeros(41), np.linspace(0, 400, 41), np.full(41, 1600.0)]
         z = t[:, 2] - f.off(t) * (1 if f.chart.R[2][2] > 0 else -1)
-        sag[bool(crown)] = float(z.max() - z[0]) if abs(z.max() - z[0]) < 100 else 99.0
-    assert sag[False] > 3 and sag[True] < 0.5, sag
+        sag[len(crown)] = float(z.max() - z[0]) if abs(z.max() - z[0]) < 100 else 99.0
+    assert sag[0] > 3 and sag[1] < 0.5 and sag[2] < 0.5, sag
 
 
 def test_whole_sheets_take_the_turn():

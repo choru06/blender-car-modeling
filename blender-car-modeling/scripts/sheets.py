@@ -383,8 +383,9 @@ class Sheets:
             step = tuple(min(float(x), max(float(L) / 16, min(170.0, float(L) / 3))) for x, L in zip(say.get("step_mm", (long_, high)), box))
             self.plan[g] = (chart, np.vstack([uv, cen]), step, turning)
             self.made[g] = Form(chart, np.vstack([uv, cen]), [], step, turning)
-            if isinstance(chart, Flat) and all(p in bowls for p, r in root.items() if r == g):
-                self.crown[g] = bowl(self.made[g], np.vstack([uv, cen]), cen, 1.0 if m @ chart.R[2] > 0 else -1.0)
+            told_one_way = np.isin(who[face], list(bowls))  # a sheet may run on into panels nobody asked about, as below the ledge of a tailgate
+            if isinstance(chart, Flat) and told_one_way.any():
+                self.crown[g] = bowl(self.made[g], np.vstack([uv, cen]), cen[told_one_way], 1.0 if m @ chart.R[2] > 0 else -1.0)
             self.soft[g] = float(say.get("calm", calm))
             self.rest[g] = self.at_rest(g, metal_of(spec.get("metal"), {p for p, r in root.items() if r == g}))
             for v in ids:

@@ -153,6 +153,53 @@ def ask(eye, low, twin=None, look=None):
     return dict(photo=eye.name, seen_mm=round(long), off_mm=round(float(np.median(np.abs(every))), 1) if len(every) else None, places=sorted(out, key=lambda x: -abs(x["mm"]) * x["length_mm"]))
 
 
+def air(views, own, P, foot, up, sign):
+    """Lines of sight touch a round crown each at another place, so they cross outside of it, 10 mm and more over a pillar. The model has that air over its own crown, too: the same photos,
+    with the model's outline instead of the car's, say how much. Without that a crown that lies right is pushed out again every round. -> mm to take off at each point of P"""
+    import stroke
+
+    try:
+        Q = stroke.even(stroke.solve([(v, p) for (v, _), p in zip(views, own)], None, n=30)[0], 200)
+    except (ValueError, np.linalg.LinAlgError):
+        return 0.0
+    d, i = cKDTree(Q).query(P)
+    h = sign * ((Q[i] - foot) * up).sum(1)
+    return sign * np.where(d < 60, np.clip(h, 0, 1.6 * REACH), 0.0)
+
+
+def voted(said, P, foot, up, h, near=70.0, step=6):
+    """Only photos that end the car beside the model have drawn the curve. Those in which it ends where it should have a vote, too: five photos wanted a pillar 9 mm further out and six were content with it,
+    so it went out, and back again in the next round. Every reading is one number along its own direction, and two or three numbers are the move of a place. The one move most photos agree with counts.
+    said: (places, ways out, mm) of every outline of every photo, all on the right half. h: what the crossing says, kept where fewer than three photos have looked at the place itself"""
+    along = np.gradient(P, axis=0)
+    along /= np.linalg.norm(along, axis=1)[:, None] + 1e-9
+    trees = [cKDTree(at) for at, _, _ in said]
+    at, new = [], []
+    for k in np.unique(np.r_[np.arange(0, len(P), step), len(P) - 1]):
+        W, m = [], []
+        for t, (_, way, mm) in zip(trees, said):
+            i = t.query_ball_point(foot[k], near)
+            if len(i) * ALONG >= 20:
+                w = way[i].mean(0)
+                if w @ up[k] > 0.35:  # what is seen edge on from below says nothing about the top
+                    W.append(w), m.append(np.median(mm[i]))
+        if len(W) < 3:
+            continue
+        W, m = np.array(W), np.array(m)
+        W = W - (W @ along[k])[:, None] * along[k]
+        d = np.zeros(3)
+        for _ in range(40):  # least sum of the mere distances: a tree does not pull harder because it is farther off
+            q = 1 / np.maximum(np.abs(W @ d - m), 1.0)
+            d = np.linalg.solve((W * q[:, None]).T @ W + 0.05 * np.eye(3), (W * q[:, None]).T @ m)
+        at.append(k), new.append(d @ up[k])
+    if len(at) < 2:
+        return h
+    k = np.arange(len(P))
+    asked = np.interp(k, at, new)
+    far = np.abs(k[:, None] - np.array(at)[None]).min(1) > step
+    return np.where(far, h, asked)
+
+
 def crossed(eyes, looks, skin, near=160.0, sure_px=1.6):
     """Where three photos and more end the car beside the model, their outlines cross in space, and that is where it really ends: a lamp that stands out like a pod, the crown of a pillar.
     One outline alone is given to the sheet it happens to pass, 15 cm before the part that is meant. A handrail behind the car crosses with nothing.
@@ -160,16 +207,23 @@ def crossed(eyes, looks, skin, near=160.0, sure_px=1.6):
     import stroke
 
     mid, up, owner = skin
-    tree, rows, out = cKDTree(mid), [], []
+    tree, rows, out, said = cKDTree(mid), [], [], []
     for e, look in zip(eyes, looks):
+        turn = np.asarray(e.e.cam["matrix_world"], float)[:3, :3]
         for r, calm, _ in look:
+            k = np.flatnonzero(np.isfinite(calm))
+            half = np.where(r["at"][k, 1:2] < 0, [1.0, -1.0, 1.0], 1.0)
+            for right in (True, False):
+                i = (half[:, 1] > 0) == right
+                if i.any():
+                    said.append((r["at"][k][i] * half[i], (r["n"][k, :1] * turn[:, 0] - r["n"][k, 1:] * turn[:, 1])[i] * half[i], calm[k][i]))
             for sign in (1, -1):
                 wide = np.flatnonzero(np.diff(np.r_[False, np.nan_to_num(sign * calm) > OFF, False].astype(int)))
                 for a, b in zip(wide[::2], wide[1::2]):
                     if (b - a) * ALONG >= 60:
                         k = np.arange(a, b)
                         side = 1.0 if r["at"][k, 1].mean() > 0 else -1.0
-                        rows.append(dict(eye=e, side=side, sign=sign, at=r["at"][k] * [1, side, 1], px=(r["p"] + r["n"] * (calm / r["mm"])[:, None])[k], scale=float(np.median(r["mm"][k]))))
+                        rows.append(dict(eye=e, side=side, sign=sign, at=r["at"][k] * [1, side, 1], px=(r["p"] + r["n"] * (calm / r["mm"])[:, None])[k], own=r["p"][k], scale=float(np.median(r["mm"][k]))))
     free = sorted(range(len(rows)), key=lambda i: -len(rows[i]["at"]))
     while free:
         i = free.pop(0)
@@ -188,7 +242,9 @@ def crossed(eyes, looks, skin, near=160.0, sure_px=1.6):
                 d, f = tree.query(P)
                 h = ((P - mid[f]) * up[f]).sum(1)
                 k = (d < 60) & (np.sign(h) == a["sign"]) & (np.abs(h) < 1.6 * REACH)  # round a corner the lines of sight part, and what they still seem to cross in lies in the air
-                if np.median(unsure) < 8 and k.mean() > 0.7:
+                h = h - air(views, [rows[j]["own"] for j in team], P, mid[f], up[f], a["sign"])
+                h = voted(said, P, mid[f], up[f], h)
+                if np.median(unsure) < 8 and k.mean() > 0.7 and a["sign"] * np.median(h[k]) > OFF:
                     names, count = np.unique(owner[f[k]], return_counts=True)
                     out.append(dict(points_mm=P[k].round(1).tolist(), on_mm=mid[f[k]].round(1).tolist(), out=up[f[k]].round(4).tolist(), mm=round(float(np.median(h[k])), 1), each_mm=h[k].round(1).tolist(), panels=[str(n) for n in names[np.argsort(-count)]], owner=[str(o) for o in owner[f[k]]],
                                     photos=sorted({rows[j]["eye"].name for j in team}), px=round(float(off.max()), 1), length_mm=round(float(np.linalg.norm(np.diff(P[k], axis=0), axis=1).sum()))))  # fmt: skip
@@ -338,6 +394,43 @@ def agreed(rims, cam, names, near=160.0, alike=6.0):
         for p, w, n, q, d in zip(a["at"], a["way"], a["up"], a["panel"], a["mm"]):
             out.append(dict(at=p.round(3).tolist(), half=-1.0 if a["left"] else 1.0, out=w.round(4).tolist(), mm=round(float(d), 2), sure=sure, panel=str(q), photo=names[a["photo"]], round=bool(a["frame"] or abs(n @ w) > 0.85), agreed=bool(close)))
     return out, told
+
+
+def one_voice(found, near=90.0, wide=45.0):
+    """Two photos that see one place of a roof say 2 and 7 mm, each quite sure, at places a finger apart, and a sheet that listens to both waves. What the photos say about one place and one direction becomes one number, and every photo has one vote"""
+    if not found:
+        return found
+    base, photo = (np.array([str(f[k]).split("_")[0] if k == "panel" else str(f[k]) for f in found]) for k in ("panel", "photo"))
+    X, W, mm = np.array([f["at"] for f in found], float), np.array([f["out"] for f in found], float), np.array([f["mm"] for f in found], float)
+    half = np.where(X[:, 1:2] < 0, [1.0, -1.0, 1.0], 1.0)  # both halves of the car are one sheet
+    X, W, out = X * half, W * half, []
+    W = W / (np.linalg.norm(W, axis=1)[:, None] + 1e-9)
+    for i, js in enumerate(cKDTree(X).query_ball_point(X, near)):
+        js = np.array(js)
+        js = js[(js == i) | (base[js] == base[i]) & (W[js] @ W[i] > 0.94)]
+        g = np.exp(-((np.linalg.norm(X[js] - X[i], axis=1) / wide) ** 2))
+        for p in set(photo[js]):  # a photo with small steps does not speak louder than one with large ones
+            g[photo[js] == p] *= g[photo[js] == p].max() / g[photo[js] == p].sum()
+        out.append(dict(found[i], mm=round(float(g @ mm[js] / g.sum()), 2)))
+    return out
+
+
+def ending(found, near=150.0):
+    """Where the readings of a sheet stop, the sheet does not go back by itself: five mm asked for up to here and nothing beyond is a step, and light sees it at once, a wave on the roof that no photo has shown.
+    So the last hand's breadth asks softly for what it wants to be moved, and the metal finds its own way out"""
+    base = np.array([str(f["panel"]).split("_")[0] for f in found])
+    X = np.array([f["at"] for f in found], float).reshape(-1, 3)
+    for name in set(base):
+        for side in (1, -1):
+            k = np.flatnonzero((base == name) & (np.where(X[:, 1] < 0, -1, 1) == side))
+            if len(k) < 2:
+                continue
+            tree = cKDTree(X[k])
+            for a, js in zip(k, tree.query_ball_point(X[k], near)):
+                lone = np.linalg.norm(X[k[js]].mean(0) - X[a]) / near  # 0 in the middle of a run, a half at its end
+                soft = np.clip((lone - 0.2) / 0.25, 0, 1) * min(abs(found[a]["mm"]), 6.0) * 0.5
+                found[a]["sure"] = round(float(found[a]["sure"] + soft), 2)
+    return found
 
 
 def run(eyes, twins, low, skin=None):

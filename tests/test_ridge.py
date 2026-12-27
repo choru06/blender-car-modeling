@@ -86,7 +86,7 @@ class Ridges(unittest.TestCase):
 
     def test_witness_gives_what_runs_along_one_panel(self):
         _, _, crown = pillar()
-        one = dict(points_mm=crown.tolist(), owner=["PillarA"] * len(crown), photos=["P1", "P2", "P3"], mm=12.0, out=[[0, 0, 1.0]] * len(crown), each_mm=[12.0] * len(crown))
+        one = dict(points_mm=crown.tolist(), on_mm=(crown - [0, 0, 12.0]).tolist(), owner=["PillarA"] * len(crown), photos=["P1", "P2", "P3"], mm=12.0, out=[[0, 0, 1.0]] * len(crown), each_mm=[12.0] * len(crown))
         spec, C, _ = pillar()
         found = ridge.proposed([one, dict(one, photos=["P1", "P2"]), dict(one, mm=3.0), dict(one, owner=["Sky"] * len(crown))], spec["panels"], C)
         self.assertEqual([(n, h["panel"]) for n, h in found.items()], [("CrownPillarA", "PillarA")])
@@ -109,6 +109,20 @@ class Ridges(unittest.TestCase):
         self.assertLess(abs(np.median(up[(Y[:, 0] > 80) & (Y[:, 0] < 300)]) + 5), 1.2)
         self.assertLess(np.abs(up[Y[:, 0] > 560]).max(), 1.0)
         self.assertEqual(how["panel"], "PillarA")
+        ends = [dict(at=p.tolist(), out=[0, 0, 1.0], mm=6.0, sure=0.25, panel="PillarA") for p in np.r_[X[:12:3], X[-12::3]]]
+        Y = np.array(ridge.nearer(spec["ridges"], ends, C)["Crown"]["points_mm"])
+        up = Y[:, 2] - np.array(spec["ridges"]["Crown"]["points_mm"])[:, 2]
+        self.assertGreater(up[0], 3)
+        self.assertLess(np.ptp(up), 2.0, "no hump between the two ends")
+        u = np.linspace(0, 1500, 60)
+        for t, most in ((np.arange(0.0, 460, 15), 3.3), (np.r_[np.arange(0.0, 460, 15), np.arange(1240.0, 1500, 15)], 3.3)):  # read at one end, and at both
+            m = ridge.swell(u, t, np.full(len(t), 3.0), np.ones(len(t)))
+            self.assertTrue((m[u < 300] > 2.3).all() and m.max() < most)
+            self.assertLess(np.abs(np.diff(m)).max() / (u[1] - u[0]) * 100, 0.6, "a move of 3 mm that stops within 100 mm is a hump in the roof")
+        self.assertLess(abs(ridge.swell(u, np.arange(0.0, 460, 15), np.full(31, 3.0), np.ones(31))[u > 1100]).max(), 1.0, "nobody has looked there")
+        inside = {"Crown": X - [0, 0, 8.0]}  # on the metal the crown is rounded and lies inside of its drawing. Where nothing is asked for the drawing stays
+        still = [dict(f, at=(np.array(f["at"]) - [0, 0, 8.0]).tolist(), mm=0.0) for f in found[:-1]]
+        np.testing.assert_allclose(np.array(ridge.nearer(spec["ridges"], still, inside)["Crown"]["points_mm"]), np.array(spec["ridges"]["Crown"]["points_mm"]), atol=0.1)
         self.assertIs(ridge.nearer(spec["ridges"], found[-1:], C)["Crown"], spec["ridges"]["Crown"])
 
 

@@ -9,6 +9,7 @@ from fnmatch import fnmatchcase
 import numpy as np
 from quality import check
 from scipy.interpolate import CubicSpline
+from scipy.spatial import cKDTree
 
 AIR = 0.45  # of what stands out as the crossing of sights is air before a round crown
 SHARE = 15.0  # mm. A new corner this close to an old one would only make a needle
@@ -210,7 +211,8 @@ def proposed(stands, panels, lines, least=6.0, slim=95.0, long=140.0):
         if len(beside) < 2 or sorted(beside)[1] > slim:
             continue
         count[main] += 1
-        way = (np.asarray(x["out"], float) * np.asarray(x["each_mm"], float)[:, None])[k]
+        up = np.asarray(x["out"], float)
+        way = (up * ((P - np.asarray(x["on_mm"], float)) * up).sum(1)[:, None])[k]
         # sights that touch a round crown each at another place cross outside of it
         out[f"Crown{main}" + (str(count[main]) if count[main] > 1 else "")] = dict(panel=main, points_mm=(P[k] - AIR * way).round(1).tolist())
     return out
@@ -228,6 +230,20 @@ def fitting(plan, folder, more):
         except ValueError as error:
             why[n] = str(error)
     return good, why
+
+
+def swell(s, t, y, w, bend=200.0, fade=400.0, step=25.0):
+    """What a crown gives way by, y mm at the places t with the weights w -> mm at every s. One calm swell: it follows what was read over 200 mm and more, runs straight on between two stretches that were read,
+    and beyond the last reading it dies out over some 400 mm. A move that ends within a hand's breadth is a hump in the roof, and a crown lifted at both ends but not between them is hollow"""
+    n = max(4, int(np.ceil((s[-1] - s[0]) / step)) + 1)
+    g = np.linspace(s[0], s[-1], n)
+    h = g[1] - g[0]
+    read_ = max(1, int((np.abs(g[:, None] - t[None]).min(1) < 2 * step).sum())) * h  # as if every read mm had one voice
+    A = np.stack([np.interp(t, g, row) for row in np.eye(n)], 1) * np.sqrt(w / w.sum() * read_)[:, None]
+    calm = np.diff(np.eye(n), 2, axis=0) / h**2 * np.sqrt(h) * bend**2
+    stay = np.diag(np.where((g > t.min()) & (g < t.max()), 0.1, 1.0)) * np.sqrt(h) * (bend / fade) ** 2
+    m = np.linalg.lstsq(np.vstack([A, calm, stay]), np.r_[y * np.sqrt(w / w.sum() * read_), np.zeros(2 * n - 2)], rcond=None)[0]
+    return CubicSpline(g, m)(s)
 
 
 def nearer(ridges, found, lines, near=55.0, most=12.0):
@@ -249,12 +265,8 @@ def nearer(ridges, found, lines, near=55.0, most=12.0):
             continue
         t, way = s[i[k]], np.array([f["out"] for f in rows], float)[k] * np.array([[1, np.sign(f["at"][1]) if f["at"][1] else 1, 1] for f in rows])[k]
         mm, w = np.clip([f["mm"] for f in rows], -most, most)[k], 1 / np.array([max(float(f["sure"]), 0.25) for f in rows])[k]
-        few = np.linspace(0, s[-1], 7)
-        basis = np.stack([np.interp(t, few, row) for row in np.eye(7)], 1) * np.sqrt(w)[:, None]
-        calm = np.sqrt(w.sum()) * 0.25 * np.diff(np.eye(7), 2, axis=0)
-        ends = np.sqrt(w.sum()) * 0.1 * np.eye(7)
-        solve = lambda y: CubicSpline(few, np.linalg.lstsq(np.vstack([basis, calm, ends]), np.r_[y * np.sqrt(w), np.zeros(12)], rcond=None)[0])(s)
-        move = np.stack([solve(way[:, j] * mm) for j in range(3)], 1)
-        pick = np.linspace(0, len(X) - 1, min(len(X), 30)).astype(int)[1:-1]
-        out[name] = dict(how, points_mm=(X + move)[pick].round(1).tolist())
+        move = np.stack([swell(s, t, way[:, j] * mm, w) for j in range(3)], 1)
+        D = np.asarray(how["points_mm"], float)  # the drawing moves, not the line on the metal: a crown is rounded, so its line lies 5 or 10 mm inside of what was drawn, and would sink by that much every round
+        near_ = cKDTree(X).query(D)[1]
+        out[name] = dict(how, points_mm=(D + move[near_]).round(1).tolist())
     return out

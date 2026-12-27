@@ -200,6 +200,26 @@ class Mended(unittest.TestCase):
             self.assertEqual((plan["nodes"]["a"][2], plan["nodes"]["b"][2]), (900, 904))
 
 
+    def test_a_crown_and_what_the_outlines_said_come_back_with_the_lines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp).resolve()
+            for k, up in (("old", 0), ("new", 8)):
+                at = tmp / k
+                at.mkdir()
+                put = lambda f, x: (at / f).write_text(json.dumps(x))
+                put("lines.json", {"A": [[x, 700, 900 + up] for x in range(0, 2001, 20)]})
+                crown = {"Crown": dict(panel="Roof", points_mm=[[x, 500, 950 + up] for x in range(0, 2001, 50)])}
+                put("rim.json", [dict(at=[x, y, 950], mm=up, panel="Roof") for x in (450, 1800) for y in (500, -500)])
+                put("live.json", dict(lines="lines.json", nodes={}, panels={}, surface=dict(rim="rim.json"), ridges={**crown, **({"Fresh": dict(panel="Side", points_mm=[[400, 600, 800], [600, 600, 800]])} if up else {})}))
+            (tmp / "out").mkdir()
+            plan = json.loads(converge.soothe(tmp / "new" / "live.json", tmp / "old" / "live.json", [[500, 500, 950]], tmp / "out").read_text())
+            X = np.array(plan["ridges"]["Crown"]["points_mm"])
+            self.assertEqual((np.interp(500, X[:, 0], X[:, 2]), X[-1, 2]), (950, 958))
+            self.assertNotIn("Fresh", plan["ridges"])
+            rim = json.loads((tmp / "out" / plan["surface"]["rim"]).read_text())
+            self.assertEqual(sorted((f["at"][0], f["mm"]) for f in rim), [(450, 0), (450, 0), (1800, 8), (1800, 8)])
+
+
 class Picky:
     """Two lines meet in a corner, a helper line starts there. Pull puts A right and B wrong"""
 
@@ -214,15 +234,18 @@ class Picky:
         if action == "live":
             plan, at = plan_of(spec)
             put(folder / "drawn.json", json.loads((at / plan["lines"]).read_text()))
+            put(folder / "flat.json", plan["surface"].get("bowls", []))
         elif action == "witness":
             L = json.loads((Path(spec["body"]) / "drawn.json").read_text())
+            flat = json.loads((Path(spec["body"]) / "flat.json").read_text())
+            out["dents"] = [dict(panel=p, wide_mm=160 if p in flat and p == "P" else 200) for p in ("P", "Q")]  # P bends one way when it is told to, Q does not
             off = lambda n, i: float(np.mean(np.abs(np.array(L[n])[20:, i] - self.true[n])))
-            out["lines"] = [dict(line="A", photos=3, planned_mm=None, says="no joint", off_mm=None, edge_mm=off("A", 2)), dict(line="B", photos=3, planned_mm=4, says="joint", off_mm=off("B", 1))]
+            out["lines"] = [dict(line="A", photos=3, planned_mm=None, says="no joint", off_mm=None, edge_mm=None, crease_mm=[None, off("A", 2)]), dict(line="B", photos=3, planned_mm=4, says="joint", off_mm=off("B", 1))]
         elif action == "pull":
             plan, at = plan_of(spec["plan"])
             L = {n: np.array(X) for n, X in json.loads((at / plan["lines"]).read_text()).items()}
             put(folder / "lines.json", {n: (X + dict(A=[0, 0, 4], B=[0, 9, 0], F_h=[0, 0, 4])[n]).tolist() for n, X in L.items()})
-            put(folder / "live.json", {**plan, "lines": "lines.json", "nodes": dict(a=[0.0, 700, 904], b=[1000.0, 700, 904], c=[0.0, 709, 300])})
+            put(folder / "live.json", {**plan, "surface": {"bowls": ["P", "Q"]}, "lines": "lines.json", "nodes": dict(a=[0.0, 700, 904], b=[1000.0, 700, 904], c=[0.0, 709, 300])})
             put(folder / "cameras.json", {"cameras": {}})
         put(folder / "report.json", out)
         return out
@@ -237,7 +260,7 @@ class Sifted(unittest.TestCase):
             seg = lambda a, b: (np.array(a) + t * (np.array(b, float) - a)).tolist()
             put("lines.json", {"A": seg([0, 700, 900], [1000, 700, 900]), "B": seg([0, 700, 900], [0, 700, 300]), "F_h": seg([1000, 700, 900], [1000, 700, 300])})
             panels = dict(P=["A: a > b", "F_h: b > d", "d > c", "B: c > a"])
-            put("live.json", dict(lines="lines.json", nodes=dict(a=[0, 700, 900], b=[1000, 700, 900], c=[0, 700, 300], d="F_h@1"), panels=panels, folds={}))
+            put("live.json", dict(lines="lines.json", nodes=dict(a=[0, 700, 900], b=[1000, 700, 900], c=[0, 700, 300], d="F_h@1"), panels=panels, folds={}, surface={}))
             put("cams.json", {"cameras": {}})
             (tmp / "p.jpg").write_bytes(b"x")
             put("c.json", dict(plan="live.json", cameras="cams.json", images={"P1": "p.jpg"}, pictures=False, rounds=1, moves=[["pull"]]))
@@ -246,12 +269,29 @@ class Sifted(unittest.TestCase):
             self.assertEqual([(r["round"], r["kept"]) for r in report["rounds"]], [("0", True), ("1", False), ("1-sifted", True)])
             plan = json.loads((tmp / "out" / "best" / "live.json").read_text())
             L = {n: np.array(X) for n, X in json.loads((tmp / "out" / "best" / plan["lines"]).resolve().read_text()).items()}
-            self.assertAlmostEqual(float(L["A"][60, 2]), 904)
+            self.assertAlmostEqual(float(L["A"][60, 2]), 904, msg="a round crease counts like any other line")
+            self.assertEqual(plan["surface"]["bowls"], ["P"], "what cured a hollow is kept with the better lines")
             self.assertLess(np.abs(L["B"][:, 1] - 700).max(), 1e-6, "what got worse is let go")
             self.assertAlmostEqual(float(np.linalg.norm(L["A"][0] - L["B"][0])), 0, msg="the corner both share stays closed")
             self.assertAlmostEqual(float(np.linalg.norm(L["A"][-1] - L["F_h"][0])), 0, msg="a line nobody measured follows")
             self.assertEqual(plan["nodes"]["b"][2], 904)
             self.assertEqual(plan["nodes"]["a"], [0, 700, 900])
+
+
+class Numbers(unittest.TestCase):
+    def test_a_round_crease_that_lies_wrong_is_heard(self):
+        """Joints and edges as before, and a haunch 18 mm beside its place: that body is worse"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp, got = Path(tmp), []
+            (tmp / "report.json").write_text(json.dumps({"issues": []}))
+            for far in (18.0, 2.0):
+                (tmp / "w").mkdir(exist_ok=True)
+                (tmp / "w" / "report.json").unlink(missing_ok=True)
+                rows = [dict(photos=5, planned_mm=4, says="joint", off_mm=2.0), dict(photos=5, planned_mm=None, says="no joint", off_mm=None, crease_mm=[-far, None, -far])]
+                (tmp / "w" / "report.json").write_text(json.dumps({"lines": rows}))
+                got.append(converge.measured(tmp, tmp / "w"))
+            self.assertGreater(got[0]["creases_mm"], 10)
+            self.assertLess(converge.loss(got[1]), 0.9 * converge.loss(got[0]))
 
 
 class Shots(unittest.TestCase):

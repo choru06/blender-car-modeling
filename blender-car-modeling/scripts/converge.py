@@ -21,7 +21,7 @@ from quality import check, flag, read, result, write
 MOVES = [["pull", "strength"], ["pull"], ["strength"]]
 FACES = ("SHEET_HOLLOW", "SHEET_WAVY", "SHEET_BLOTCHED", "SHEET_NICKED", "NET_FOLDED", "LIP_NIBBLED")
 GAIN = 0.97  # a round has to take away 3 percent of what is wrong
-SCALE = dict(joints_mm=1.5, joints_far_mm=6.0, outline_mm=3.0, outline_far_mm=9.0, crease_deg=6.0, edges_mm=3.0, edges_far_mm=12.0, lines_avg_mm=3.0)  # what each of them may be on a good first body: there each counts one
+SCALE = dict(joints_mm=1.5, joints_far_mm=6.0, outline_mm=3.0, outline_far_mm=9.0, crease_deg=6.0, edges_mm=3.0, edges_far_mm=12.0, creases_mm=6.0, lines_avg_mm=3.0)  # what each of them may be on a good first body: there each counts one
 
 
 def loss(m):
@@ -93,6 +93,25 @@ def soothe(new, old, spots, dst, inner=110.0, outer=400.0):
         g = (plans[1].get("folds") or {}).get(n)
         if n in near and isinstance(f, dict) and isinstance(g, dict) and "turn_deg" in g:
             plan["folds"][n] = {**f, "turn_deg": g["turn_deg"]}
+    fresh = []
+    for n, how in (plan.get("ridges") or {}).items():  # a crown that was moved is as much a line as any other: the roof stayed broken because only its borders came back
+        was = (plans[1].get("ridges") or {}).get(n)
+        X = np.asarray(how["points_mm"], float)
+        if was and len(was["points_mm"]) > 1:
+            Y, s = np.asarray(was["points_mm"], float), edit.measure(X)
+            t = edit.measure(Y)
+            Y = np.stack([np.interp(s / max(s[-1], 1e-9), t / max(t[-1], 1e-9), c) for c in Y.T], 1)
+            plan["ridges"][n] = {**how, "points_mm": (Y + share(Y) * (X - Y)).round(1).tolist()}
+        elif share(X).min() < 0.5:  # laid in this round, and it broke
+            fresh.append(n)
+    for n in fresh:
+        plan["ridges"].pop(n)
+    rims = [(p.get("surface") or {}).get("rim") if isinstance(p.get("surface"), dict) else None for p in plans]
+    if any(rims):  # what the outlines said to the sheets there is what they had been told before
+        far = lambda f: share(np.array([f["at"]], float))[0, 0] >= 0.5
+        rows = [read((p.parent / r).resolve(strict=True)) if isinstance(r, str) else [] for p, r in zip((new, old), rims)]
+        write(dst / "rim.json", [f for f in rows[0] if far(f)] + [f for f in rows[1] if not far(f)])
+        plan["surface"]["rim"] = "rim.json"
     write(dst / "lines.json", lines)
     plan["lines"] = "lines.json"
     write(dst / "live.json", plan)
@@ -103,7 +122,8 @@ def said_of(row):
     """How far one line lies beside what the photos show, mm. None where they say nothing clear"""
     if row.get("planned_mm"):
         return row.get("off_mm") if row.get("photos") and row.get("says") == "joint" else None
-    return row.get("edge_mm")
+    crease = [abs(x) for x in row.get("crease_mm") or [] if x is not None]
+    return float(np.mean(crease)) if crease else row.get("edge_mm")
 
 
 def won(new, old, spots=(), least=0.7, near=60.0):
@@ -150,7 +170,20 @@ def crowns(new, old):
     return out
 
 
-def sifted(new, old, lines, asked, turns, dst, reach=120.0, ridges=None):
+def bowls(new, old):
+    """Panels that were told to bend one way, and in which less of a hollow is left than before"""
+    left = []
+    for b in (new, old):
+        wide = {}
+        for d in read(b["witness"] / "report.json").get("dents") or []:
+            wide[d["panel"]] = wide.get(d["panel"], 0) + d["wide_mm"]
+        left.append(wide)
+    surface = [read(b["plan"]).get("surface") for b in (new, old)]
+    told = [set((s if isinstance(s, dict) else {}).get("bowls") or ()) for s in surface]
+    return sorted(told[1] | {p for p in told[0] if left[0].get(p, 0) < left[1].get(p, 0)})
+
+
+def sifted(new, old, lines, asked, turns, dst, reach=120.0, ridges=None, one_way=None):
     """The plan of the body that stood, with nothing new in it but the lines that came nearer. Where such a line meets one that stays, it comes back to the old corner within `reach` mm,
     and a line nobody measured follows a corner that moved. new, old: files of plans. -> the plan"""
     from adjust import rebased
@@ -201,6 +234,8 @@ def sifted(new, old, lines, asked, turns, dst, reach=120.0, ridges=None):
             f["turn_deg"] = g["turn_deg"]
     if ridges:
         plan["ridges"] = {**(plan.get("ridges") or {}), **ridges}
+    if one_way and isinstance(plan.get("surface"), dict):
+        plan["surface"]["bowls"] = one_way
     write(dst / "lines.json", out)
     plan["lines"] = "lines.json"
     write(dst / "live.json", plan)
@@ -213,6 +248,7 @@ def measured(body, seen, strong=None, room=None):
     joints = [r["off_mm"] for r in said["lines"] if r["photos"] and r["planned_mm"] and r["says"] == "joint" and r["off_mm"] is not None]
     edges = [r["edge_mm"] for r in said["lines"] if not r["planned_mm"] and r.get("edge_mm") is not None]  # ledges and bevels, pressed on a tight radius
     rim = [r["off_mm"] for r in said.get("outline", []) if r.get("off_mm") is not None]
+    creases = [float(np.mean(np.abs(x))) for x in ([v for v in r.get("crease_mm") or [] if v is not None] for r in said["lines"]) if x]  # shoulder and haunch, where three photos name one place
     codes = [i["code"] for i in live["issues"]]
     out = dict(
         joints_mm=float(np.median(joints)) if joints else None,
@@ -220,11 +256,12 @@ def measured(body, seen, strong=None, room=None):
         joints_seen=len(joints),
         edges_mm=float(np.median(edges)) if edges else None,
         edges_far_mm=float(np.percentile(edges, 90)) if edges else None,
+        creases_mm=float(np.mean(np.minimum(creases, 15))) if creases else None,
         outline_mm=float(np.median(np.abs(rim))) if rim else None,
         outline_far_mm=float(np.percentile(np.abs(rim), 90)) if rim else None,
         bad_faces=sum(c in FACES for c in codes),
         fails=sum(i["severity"] == "FAIL" for i in live["issues"]),
-        lines_avg_mm=float(np.mean(np.minimum([*joints, *edges], 12))) if joints or edges else None,  # a median does not hear of one door gap that came 6 mm nearer
+        lines_avg_mm=float(np.mean(np.minimum([*joints, *edges, *creases], 12))) if joints or edges or creases else None,  # a median does not hear of one door gap that came 6 mm nearer
     )
     if strong:
         rows = [(abs(p["lacks_deg"]), 1 / max(p["unsure_deg"], 1.0)) for r in read(strong / "turns.json") if not r["crowded"] for p in r["pieces"] if p["photos"] > 1]
@@ -386,15 +423,15 @@ def run(src, dst, tool):
             let_go += [] if good else [done["body"]]
         if done and not good and time.time() - t0 < 1.2 * limit:  # not better as a whole, but some lines may have come nearer. They go into the plan that stood, the rest is let go
             gain, asked = won(done, best, sore(done["body"], best["body"]))
-            turns, crown, folder = calmer(done, best), crowns(done, best), dst / f"round{turn}-sifted"
-            if sum(gain.values()) >= 3.0 or len(turns) > 1 or crown:
+            turns, crown, flat, folder = calmer(done, best), crowns(done, best), bowls(done, best), dst / f"round{turn}-sifted"
+            if sum(gain.values()) >= 3.0 or len(turns) > 1 or crown or flat:
                 folder.mkdir()
                 try:
-                    plan = settled(sifted(done["plan"], best["plan"], gain, asked, turns, folder, ridges=crown), folder)
+                    plan = settled(sifted(done["plan"], best["plan"], gain, asked, turns, folder, ridges=crown, one_way=flat), folder)
                     tool("live", plan, folder / "body")
                     part = dict(look(folder / "body", best["cams"], folder), plan=plan)
                     ok, why = judge(part["is"], best["is"])
-                    note(folder.name[5:], [*steps, "only " + ", ".join(sorted({*gain, *turns, *crown}))], part["is"], ok, why)
+                    note(folder.name[5:], [*steps, "only " + ", ".join(sorted({*gain, *turns, *crown, *flat}))], part["is"], ok, why)
                     if ok or loss(part["is"]) < loss(done["is"]) and part["is"]["fails"] <= done["is"]["fails"]:
                         done, good = part, ok
                 except (RuntimeError, ValueError) as error:
@@ -436,10 +473,14 @@ def run(src, dst, tool):
         ask = {"images": images, "body": str(best["body"]), "cameras": str(best["cams"]), "pictures": of(best), "worst": str(best["witness"])}
         tool("shots", {**ask, **({"views": spec["views"]} if spec.get("views") else {}), **({"before": of(start)} if best is not start else {})}, dst / "pictures")
     said = read(best["witness"] / "report.json")
-    left = [dict(what=i["code"], where=i["where"], mm=i.get("mm")) for i in said["issues"]][:20]
+    never = None
+    for f in sorted(dst.glob("round*/pull/report.json")):  # a line no round has read stays wherever it was drawn, and nothing in the numbers says so
+        rows = {x["line"]: x for x in read(f).get("brief", {}).get("never_read") or []}
+        never = rows if never is None else {n: x for n, x in rows.items() if n in never}
+    left = [dict(what=i["code"], where=i["where"], mm=i.get("mm")) for i in sorted(said["issues"], key=lambda i: i["code"] not in ("LINE_LOST", "CREASE_ELSEWHERE"))][:20]
     report = dict(
         status=result(issues), issues=issues, rounds=table, best=dict(body=str(best["body"]), plan=str(out / "live.json"), cameras=str(out / "cameras.json"), witness=str(best["witness"])),
-        brief=dict(first=start["is"], best=best["is"], rounds=[{k: r.get(k) for k in ("round", "did", "kept", "loss", "why")} for r in table], left=left, next="Open pictures/pairs.jpg and close.jpg. What the rounds could not mend is drawn wrong or not drawn: put it right in the lines and start converge again from best/live.json"),
+        brief=dict(first=start["is"], best=best["is"], rounds=[{k: r.get(k) for k in ("round", "did", "kept", "loss", "why")} for r in table], left=left, never_read=list((never or {}).values()), next="never_read first, and LINE_LOST and CREASE_ELSEWHERE in left: these lines stand where they were drawn, however many rounds run. Then open pictures/pairs.jpg and close.jpg. What the rounds could not mend is drawn wrong or not drawn: put it right in the lines and start converge again from best/live.json"),
     )  # fmt: skip
     write(dst / "report.json", report)
     return report

@@ -5,7 +5,7 @@ description: Reconstruct vehicles from photos, patent sheets or orthographic dra
 
 # Cars from photos
 
-Version 2.29. Tested with Blender 5.3.1. Entry point: `python -B <skill>/scripts/car.py <tool>`. Run `doctor` once. All commands are in the [command guide](references/tools.md).
+Version 2.30. Tested with Blender 5.3.1. Entry point: `python -B <skill>/scripts/car.py <tool>`. Run `doctor` once. All commands are in the [command guide](references/tools.md).
 
 The goal is a car that other people can use for film, games and product pictures: right proportions, crisp lines, calm sheets, real gaps, parts of their own, an interior behind the glass. Not a draft that looks like one.
 
@@ -40,6 +40,9 @@ Keep going from stage to stage without asking. A friendly answer is a yes. Ask o
 - **Corners first.** Lamps, grille, bumper facets: read the corner points in every photo and solve them with the edges between them ([`joints`](references/strokes.md)). A level edge seen from eye height says nothing about its own depth, its two corners do. What is one pressed face is said to be one face.
 - **Every character line has its own strength.** A line in the right place that turns too little makes a car look bland. It also swells and dies along its way: [`strength`](references/finish.md) reads that off the photos piece by piece and writes it into the plan. A power line on a bonnet is mostly a pressed step (step_mm), not a turn.
 - **A line stays where the photos show it.** When the model puts it elsewhere, the depth is wrong or a sheet holds two surfaces. Look with `zoom`: red is what you drew, green what was built.
+- **A line no photo has read is the worst line.** It lies where you drew it, through every round, and no median tells. `pull` and `converge` name them in never_read: click those first, large, in four photos.
+- **A crease runs on over a door gap, straight or in one calm bow, and turns as much behind it as before it.** CREASE_ELSEWHERE, TURN_BREAKS and LINE_LOST name lines that every median missed: a haunch that sagged 20 mm, a lamp whose front end stood 17 mm wrong.
+- **Trim runs level and even.** The strip under a windscreen, a belt moulding, a roof seam keep their height or follow one long bow to a millimetre. If yours dips by 5 mm in the middle, it was never measured there.
 - **Ugly metal means a wrong line.** The sheets are both the finished surface and the inspector of the lines. A wave, a belly or a hump names a line with the wrong depth, or one that is no edge at all: the image of a spoiler in the rear window, the shadow of a step. Read it again large, in the shade with "dark": true, on both sides of the car. See [settle](references/settle.md).
 - **No wobbly face, no nibbled edge.** `live` irons the body, lays both lips of each gap from one line and refuses to pass a face whose light wobbles by more than 4 degrees or closes to a ring. SHEET_WAVY, SHEET_BLOTCHED, SHEET_NICKED, SHEET_HOLLOW (a roof or pane with a dip half a metre long), JOINT_SWERVES, NEEDLE_CORNER, LIP_NIBBLED and GAP_UNEVEN name the place and the cause. Cure them before anything else, see [finish](references/finish.md).
 - **Sheets are few and large.** One sheet runs from the front wing over both doors to the tail. Edges are where two sheets cross. Never chase a dent by moving points. Ask which line has the wrong depth or which sheets were put together. See [sheets](references/sheets.md).

@@ -2,6 +2,7 @@
 
 Whatever comes in (clicks, traced edges, points moved by another tool) goes out as the simplest such rule that stays within the tolerance."""
 
+from fnmatch import fnmatchcase
 from math import comb
 import numpy as np
 from scipy.linalg import solveh_banded
@@ -523,6 +524,24 @@ def _wriggle(P, u=None):
     a, b = way[:k].mean(0), way[-k:].mean(0)
     turn = np.degrees(2 * np.arcsin(np.clip(np.linalg.norm(np.diff(way, axis=0), axis=1) / 2, 0, 1))).sum()
     return turn - np.degrees(np.arccos(np.clip(a @ b / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-9), -1, 1)))
+
+
+def turn_breaks(C, folds, corner=25.0, most=10.0):
+    """A crease does not stop at a door gap: the panel behind it was pressed to carry it on, so both ends turn alike there. -> pairs of lines that go on into each other and are asked to turn by unlike angles"""
+    ends = []
+    for n, X in sorted(C.items()):
+        f = next((f for k, f in reversed(list(folds.items())) if isinstance(f, dict) and f.get("turn_deg") is not None and fnmatchcase(n, k)), None)
+        X, deg = np.asarray(X, float), np.atleast_1d(np.asarray(f["turn_deg"] if f else [], float))
+        if len(X) > 2 and len(deg) and edit.measure(X)[-1] > 24:
+            for e, Y in ((0, X), (-1, X[::-1])):
+                way = Y[int(np.searchsorted(edit.measure(Y), 24))] - Y[0]
+                ends.append((n, Y[0], way / np.linalg.norm(way), float(deg[e])))
+    out = []
+    for i, (n, p, a, t) in enumerate(ends):
+        for m, q, b, w in ends[i + 1 :]:
+            if m != n and np.linalg.norm(p - q) < 8 and -a @ b > np.cos(np.radians(corner)) and abs(t - w) > most:
+                out.append(dict(lines=[n, m], deg=[round(t, 1), round(w, 1)], at_mm=np.round(p).astype(int).tolist()))
+    return out
 
 
 def run_on(C, names, corner=40.0, calm=4.0, most=(4.0, 9.0)):

@@ -34,7 +34,7 @@ from edit import near
 from quality import check, flag, read, result, write
 
 ROLES_OF_GLASS = {"windscreen", "rear_glass", "door_glass", "fixed_glass", "roof_glass"}
-FIELDS = {"held", "net", "anatomy", "pockets", "rounds", "weave", "bands", "frames", "rules", "forms", "surface", "lines", "layout", "names", "drop", "nodes", "panels", "folds", "look", "rows", "sag_mm", "longest_mm", "weld_mm", "level", "object", "edits", "fades", "details", "cameras", "fair", "gaps", "even_mm", "paint", "joint_mm", "strips", "inset", "sweeps", "calm", "loose", "trust", "hold", "one_side", "flush", "finish", "finish_level", "seats", "ridges", "proud"}
+FIELDS = {"held", "net", "anatomy", "pockets", "rounds", "weave", "bands", "frames", "rules", "forms", "surface", "lines", "layout", "names", "drop", "nodes", "panels", "folds", "look", "rows", "sag_mm", "longest_mm", "weld_mm", "level", "object", "edits", "fades", "details", "cameras", "fair", "gaps", "even_mm", "paint", "joint_mm", "strips", "inset", "sweeps", "calm", "loose", "trust", "hold", "one_side", "flush", "finish", "finish_level", "seats", "ridges", "proud", "faces"}
 
 
 def close_ends(C, tol):
@@ -732,7 +732,7 @@ def as_known(on, P, C, certain, given):
 def on_sheets(m, C, on, pairs, side, W, fold_spec, middle, given, done, paint, look, along, folds, surface, gaps=()):
     """Primary sheets that cross in the drawn edges. See sheets.py"""
     P, quads = m["points"], m["quads"]
-    ok = {"stiff", "steady", "step_mm", "sheets", "light", "depth_mm", "laid", "photo_mm", "finer", "firm_when_fine", "firm_small", "camera_mm", "sure", "fixed", "fixed_mm", "calm", "cuts", "certain", "metal", "evidence", "whole", "ask", "kinds", "outline", "rim", "crown"}
+    ok = {"stiff", "steady", "step_mm", "sheets", "light", "depth_mm", "laid", "photo_mm", "finer", "firm_when_fine", "firm_small", "camera_mm", "sure", "fixed", "fixed_mm", "calm", "cuts", "certain", "metal", "evidence", "whole", "ask", "kinds", "outline", "rim", "crown", "bowls"}
     check(set(surface) <= ok, "surface holds " + ", ".join(sorted(ok)))
     firm = float(surface.get("depth_mm", 7.0))
     shut = {int(v) for n, seq in on.items() if any(fnmatchcase(n.rstrip("~"), k) for k in gaps) for v in seq} - {int(v) for n, seq in on.items() if any(fnmatchcase(n.rstrip("~"), k) for k in fold_spec) for v in seq}
@@ -1134,8 +1134,9 @@ def build(spec, C, sag, cams=None, paint=None, parts=None, ties=(), quick=False)
     knobs = {k: spec.get(k) or {} for k in ("calm", "loose", "trust", "hold")}
     surface = spec.get("surface", None if spec.get("forms") else {})  # sheets are the usual way. forms and "surface": false keep the older ones
     surface = None if surface is False else surface
-    if surface is not None and "crown" not in surface:  # a roof and every pane are one bowl each
-        surface = dict(surface, crown=sorted(p for p, r in anatomy.roles_of(spec["panels"], spec.get("anatomy"))[0].items() if r == "roof" or r in ROLES_OF_GLASS))
+    if surface is not None:  # a roof and every pane are one bowl each. bowls: more panels that photos show to bend one way, see hollow.py
+        crown = surface["crown"] if "crown" in surface else [p for p, r in anatomy.roles_of(spec["panels"], spec.get("anatomy"))[0].items() if r == "roof" or r in ROLES_OF_GLASS]
+        surface = dict(surface, crown=sorted({*crown, *(p for p in spec["panels"] if any(fnmatchcase(p, k) for k in surface.get("bowls", ())))}))
     check(all(isinstance(v, (int, float)) and 0.02 <= v <= 100 for t in knobs.values() for v in t.values()), "calm, loose, trust and hold take panel or line patterns with a factor from 0.02 to 100")
     ends = np.vstack([X for X in C.values()])
     about = [float(ends[:, 0].mean()), float(np.median(ends[:, 2]))]
@@ -1535,6 +1536,9 @@ def prepare(spec, base):
         banded(C, spec["bands"])
         carry(C, old, set(spec["bands"]))
         spec["nodes"] = on_their_lines(spec["nodes"], spec["panels"], C)
+    for name, f in (spec.get("faces") or {}).items():  # one pressed face: its lines lie on one form, in every body made of this plan. A pull moves them in depth again and again where no photo knows it
+        check(isinstance(f, dict) and set(f) <= edit.OPS["form"], f"faces.{name}: " + ", ".join(sorted(edit.OPS["form"])))
+        told.setdefault("faces", {})[name] = edit.one_form(C, f, spec["nodes"])
     if spec.get("ridges"):
         def corner_(k, spec, C):
             v = spec["nodes"].get(k, k)
@@ -2065,6 +2069,12 @@ def run(src, dst, background, spec=None):
     for row in skin["off_line"]:
         flag(issues, "SKIN_OFF_LINE", row["line"], "The rounded skin misses this line. Give its panel more rows or check the corner there.", "REVIEW", mm=row["mm"])
     widths = read(dst / "gaps.json") if (dst / "gaps.json").exists() else []
+    sided = {k: g for k, g in (spec.get("gaps") or {}).items() if isinstance(g, dict) and g.get("mm") and "edge" in g} if isinstance(spec.get("gaps"), dict) else {}
+    for r in widths:  # whoever compares this body with photos has to know that the dark of such a joint lies beside its line
+        r.update(next(({"edge": g["edge"], "asked_mm": g["mm"]} for k, g in sided.items() if fnmatchcase(r["line"], k)), {}))
+    if sided and widths:
+        (dst / "gaps.json").unlink()
+        write(dst / "gaps.json", widths)
     for r in widths:  # one shut line, one width
         if r["even_percent"] < 90:
             flag(issues, "GAP_UNEVEN", r["line"], f"The gap runs from {r['least_mm']} to {r['most_mm']} mm. One shut line has one width: look at the place, mostly another line crowds it or its corner is too tight for the squares there.", "REVIEW", **{k: r[k] for k in ("mm", "even_percent", "at_mm")})
@@ -2127,6 +2137,8 @@ def run(src, dst, background, spec=None):
     for r in law.run_on(dict(laid_on), sorted(laid_on)):  # the joints of the finished lines, as they came out
         if r["swerve"] > 8 and r["at_mm"][1] > -1:
             flag(issues, "JOINT_SWERVES", " and ".join(r["lines"]), f"These two lines go on into each other, but near the point they share they turn to and fro by {r['swerve']:.0f} degrees. The point itself lies wrong, or one line was read past its end. Look at the place in two photos, then move the point or draw both in one go.", "REVIEW", at_mm=r["at_mm"], deg=r["swerve"])
+    for r in law.turn_breaks(laid_on, spec.get("folds") or {}):
+        flag(issues, "TURN_BREAKS", " and ".join(r["lines"]), f"These two lines are one crease, but at the point they share one is asked to turn {r['deg'][0]:.0f} degrees and the other {r['deg'][1]:.0f}. The light jumps there. One of the two was measured beside its crease: see where it really runs in two photos, then give both ends one angle.", "REVIEW", at_mm=r["at_mm"], deg=r["deg"])
     for n, r in sways({n: before.get(n, C[n]) for n in used if n in C}, spec.get("folds") or {}).items():
         flag(issues, "LINE_SWAYS", n, f"Seen from the {r[0]['view']} this line changes the side it bends to {len(r)} times. A car line is straight, a calm bow or one S. Click it again in three photos with stroke, bends 0 or 1, and let few numbers draw it.", "REVIEW", at_mm=[x["at"] for x in r[:4]], bow_mm=max(x["mm"] for x in r))
     for n, (asked, own) in sorted((m.get("unlike") or {}).items()):

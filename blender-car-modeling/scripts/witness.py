@@ -60,6 +60,16 @@ def frame(P, C, N, tree):
     return t, out
 
 
+def aside(P, sides, C, tree, own, edge, mm):
+    """Some joints are drawn along one of their edges: a chrome strip keeps its line and all of the gap goes to the hood. The dark is then half a gap beside the line, away from the panel that keeps it. -> mm across to its middle"""
+    d, i = tree.query(P, k=60, distance_upper_bound=34.0)
+    ok = np.isfinite(d)
+    i = np.where(ok, i, 0)
+    mine = np.array([fnmatchcase(o, edge) for o in own])[i] & ok
+    side = [float((mine & (np.einsum("ijk,ik->ij", C[i] - P[:, None], b) > 2)).sum()) for _, b, _ in sides]
+    return 0.0 if max(side) == 0 else 0.5 * mm * (1 if side[0] > side[1] else -1)
+
+
 def light(photo):
     """Linear light, not the values in the file: only then a part of the light missing is a part of the width"""
     g = photo[..., :3].astype(np.float32) / 255
@@ -141,7 +151,7 @@ def track(R, u, stay=11.0):
 def weigh(u, F, mm, dark=DARK, width=np.arange(0, 15.01, 0.25), place=np.arange(-2, 2.01, 1.0)):
     """How much light is missing in each profile, in mm of black. Two lit sheets, each with its own tone that may change towards the line, a dark slot between them,
     and all of it as unsharp as the photo. Every width and place is tried, the tones follow by themselves"""
-    near = np.abs(u) <= max(11.0, 4.2 * mm)
+    near = np.abs(u) <= max(11.0, 4.2 * mm, 0.9 * width[-1] if width[-1] > 15 else 0)
     u, F = u[near], np.atleast_2d(F)[:, near]
     s, far = 0.8 * mm + 0.15, 0.55 * u.max()
     a, b = (np.maximum(np.median(F[:, k], 1), 0) for k in (u < -far, u > far))
@@ -223,19 +233,63 @@ def step(J, a):
     return r
 
 
-def jump(J, u, m, like=0):
+def jump(J, u, m, like=0, course=False, reach=REACH, stay=11.0):
     """Where the light jumps for good, brighter or darker: the edge of a ledge or a bevel, the border of two materials. -> mm beside the line, how clear it is, and which way it jumps.
     like: the way it jumps there on the model, in the picture through the same camera. A bumper step has four edges within 15 mm, bright, dark, bright and dark again.
     The strongest may be another one, so an edge that jumps the right way is taken as long as it is not much weaker"""
-    window, best = np.abs(u) <= REACH, {}
+    window, best = np.abs(u) <= reach, {}
     for sign in (1, -1):
         R = sign * step(J, max(4.0, 1.6 * m))[:, window]
-        way = track(R, u[window], 5.0 if sign == like else 11.0)  # of two that jump the same way the nearer one is meant
-        best[sign] = float(np.mean(np.abs(u[window][way]))), max(0.0, float(np.median(R[np.arange(len(R)), way])))
+        way = track(R, u[window], 5.0 if sign == like else stay)  # of two that jump the same way the nearer one is meant
+        best[sign] = float(np.mean(np.abs(u[window][way]))), max(0.0, float(np.median(R[np.arange(len(R)), way]))), u[window][way]
     sign = 1 if best[1][1] >= best[-1][1] else -1
     if like and best[like][1] > max(0.12, 0.35 * best[sign][1]):
         sign = like
-    return *best[sign], sign
+    return (*best[sign][:2], sign, best[sign][2]) if course else (*best[sign][:2], sign)
+
+
+def soft(folder, widest=30.0, least=12.0):
+    """Creases that turn a lot on a radius a finger wide, a shoulder or a haunch. Where the light jumps wanders with what they mirror, by a few mm, but not by ten"""
+    f = folder / "report.json"
+    rows = read(f).get("character_lines", []) if f.is_file() else []
+    return {r["line"] for r in rows if TIGHT < float(r.get("asked_radius_mm") or 0) <= widest and float(r.get("turn_deg") or 0) >= least}
+
+
+def beside_model(r, m):
+    """On a round crease the light does not change on the line itself but a few mm beside it, on the model as on the real car. Only the difference says that the line lies wrong"""
+    if m["jump"] < 0.12 or m["jump_way"] != r["jump_way"] or not m["jump_along"]:
+        return r["jump_along"]
+    k, x = np.array(m["jump_along"], float).T
+    far = np.abs(x) > 12  # the model turns on its own line. So far off it is something else
+    return [[i, round(v - float(np.interp(i, k, np.where(far, 0.0, x))), 1)] for i, v in r["jump_along"]]
+
+
+def trace(r):
+    """Hardly a fifth of the planned joint, beside the line, in a few photos only: noise or a seam of light was read where the line was drawn, and the real joint runs elsewhere. What eight photos see at one place is no noise"""
+    return bool(r.get("planned_mm") and r.get("says") == "joint" and r.get("gap_mm") is not None and r["gap_mm"] < 0.2 * r["planned_mm"] and (r.get("off_mm") or 0) > 3 and (r.get("photos") or 0) <= 4)
+
+
+def heard(r):
+    """Does this photo say anything about a round crease?"""
+    return r["jump"] > 0.08 and r["tone"] > 0.012 and r["mm_per_px"] < 6
+
+
+def strayed(rows, n, least=3):
+    """How far beside the line a soft crease really runs, one number for every EVEN mm on which so many photos agree, None elsewhere. Seen on the right half of the car.
+    One photo is no witness: where the light changes on a round edge wanders with what it mirrors. Three that stand in different places and name the same mm are one"""
+    k = max(1, int(np.ceil(n * ALONG / EVEN)))
+    box = [[] for _ in range(k)]
+    for r in rows:
+        if heard(r):
+            for i, x in r["jump_along"]:
+                box[min(k - 1, int(i * ALONG / EVEN))].append((x * (1 if r["side"] == "right" else -1), 1 / r["mm_per_px"] ** 2, r["photo"]))
+    out = []
+    for b in box:
+        x, w = (np.array([q[j] for q in b], float) for j in (0, 1)) if b else (np.zeros(0), np.zeros(0))
+        m = middle(x, w) if len(b) else 0.0
+        with_ = np.abs(x - m) < max(3.0, 0.4 * abs(m))
+        out.append(round(m, 1) if len({q[2] for q, k in zip(b, with_) if k}) >= least and w[with_].sum() > 0.6 * w.sum() else None)
+    return out
 
 
 def pressed(folder):
@@ -245,11 +299,22 @@ def pressed(folder):
     return {r["line"] for r in rows if 0 < float(r.get("asked_radius_mm") or 0) <= TIGHT and float(r.get("turn_deg") or 0) >= 8}
 
 
-def ask(eye, P, sides, dark=DARK, side=None, like=0):
-    """What one photo says about one line. side: the edge that goes on where the joint opens into a hollow, see opens, like: see jump"""
+def bias(there, places, most=8.0, least=0.5):
+    """Where the same eye sees the joint on the model, through the same camera: a step, a wide slot or a rolled edge puts the dark beside the line, and so it does on the real car. there: (place, mm beside, width) of each piece on the model.
+    -> mm to take off at each place. Nothing if the model does not show it for most of the way"""
+    good = [(k, x) for k, x, w in there or () if w > 0.45 and abs(x) <= most]
+    if len(good) < max(1, least * len(there or ())):
+        return np.zeros(len(places))
+    k, x = np.array(good, float).T
+    x = np.array([np.median(x[max(0, i - 1) : i + 2]) for i in range(len(x))])
+    return np.interp(places, k, x)
+
+
+def ask(eye, P, sides, dark=DARK, side=None, like=0, beside=0.0, wide=15.0, own=None, crease=False):
+    """What one photo says about one line. side: the edge that goes on where the joint opens into a hollow, see opens, like: see jump, beside: where the middle of its gap is meant to lie, see aside, wide: the widest gap that is looked for, own: what the model shows there, see bias, crease: see soft"""
     said = []
     u = np.arange(-HALF, HALF + STEP / 2, STEP)
-    I, mm, ok = strip(eye, P, sides, u)
+    I, mm, ok = strip(eye, P, sides, u + beside)
     if ok.sum() * ALONG < 80:
         return None
     m = float(np.median(mm[ok]))
@@ -264,7 +329,7 @@ def ask(eye, P, sides, dark=DARK, side=None, like=0):
         at = u[window][way]
         pieces, places = [], []
         n = max(4, int(EVEN / ALONG))
-        v = np.arange(-14 - 2 * m, 14 + 2 * m + STEP / 2, STEP)
+        v = np.arange(1 - wide - 2 * m, wide - 1 + 2 * m + STEP / 2, STEP)
         v = v[(v + at.min() >= u[0]) & (v + at.max() <= u[-1])]
         for s in range(0, len(at) - n // 2, n):
             k = slice(s, s + n)
@@ -273,7 +338,7 @@ def ask(eye, P, sides, dark=DARK, side=None, like=0):
                 pieces.append(f if sign > 0 else 2 * np.median(f) - f)
                 places.append(dict(at_line=float(np.median(at[k])), first=int(ok_[k][0])))
         more = opens(v, np.array(pieces), [p["at_line"] for p in places], side, said) if pieces and sign > 0 else np.zeros(len(places))
-        pieces = [dict(p, **q) for p, q in zip(weigh(v, np.array(pieces), m, dark), places)] if pieces else []
+        pieces = [dict(p, **q) for p, q in zip(weigh(v, np.array(pieces), m, dark, np.arange(0, wide + 0.01, 0.25)), places)] if pieces else []
         for p, x in zip(pieces, more):
             if x:  # its middle is no place on the line, and how wide the hollow is says nothing about the gap
                 p.update(at=float(x), mm=float(np.median([q["mm"] for q, y in zip(pieces, more) if not y])))
@@ -282,15 +347,20 @@ def ask(eye, P, sides, dark=DARK, side=None, like=0):
     if not got:
         return None
     w, other = np.array([p["mm"] for p in got]), np.array([p["mm"] for p in seen["bright"]])
-    edge, clear, sign_ = jump(J, u, m, like)
+    off = np.array([p["at_line"] + p["at"] for p in got])
+    lean = bias(own, [p["first"] for p in got])
+    edge, clear, sign_, course = jump(J, u, m, like, True)
+    if crease:  # drawn by eye once and never measured since, it may lie far off
+        edge, clear, sign_, course = jump(J, u, m, like, True, 32.0, 40.0)
+    each = max(4, int(EVEN / ALONG))
     tone = float(np.median([np.mean(p["sides"]) for p in got]))
     return dict(photo=eye.name, mm_per_px=round(m, 2), length=round(float(ok.sum() * ALONG)), gap=round(float(np.median(w)), 2), spread=round(float(np.percentile(w, 75) - np.percentile(w, 25)) / 2, 2), found=round(float((w > 0.45).mean()), 2),
-                noise=round(float(np.median(other)), 2), off=round(float(np.median([p["at_line"] + p["at"] for p in got])), 1), beside=round(float(np.mean([abs(p["at_line"] + p["at"]) for p in got])), 1), step=round(float(np.median([p["step"] for p in got])), 2), tone=round(tone, 3), jump=round(clear, 2), jump_mm=round(edge, 1), jump_way=sign_, pieces=[[p["first"], round(p["mm"], 2)] for p in got], **({"hollow": np.sum(said, 0).round(1).tolist()} if said else {}))  # fmt: skip
+                noise=round(float(np.median(other)), 2), off=round(float(np.median(off - lean)), 1), beside=round(float(np.mean(np.abs(off - lean))), 1), places=[(p["first"], round(float(x), 2), round(p["mm"], 2)) for p, x in zip(got, off)], step=round(float(np.median([p["step"] for p in got])), 2), tone=round(tone, 3), jump=round(clear, 2), jump_mm=round(edge, 1), jump_way=sign_, jump_along=[[int(ok_[s]), round(float(np.median(course[s : s + each])), 1)] for s in range(0, len(course) - each // 2, each)], pieces=[[p["first"], round(p["mm"], 2)] for p in got], **({"hollow": np.sum(said, 0).round(1).tolist()} if said else {}))  # fmt: skip
 
 
 def verdict(rows):
     """What the photos together say. A joint is dark in every light, a crease is dark in one and bright in the next"""
-    good = [r for r in rows if r["tone"] > 0.012 and r["mm_per_px"] < 7 and r["gap"] < 15]
+    good = [r for r in rows if r["tone"] > 0.012 and r["mm_per_px"] < 7 and r["gap"] < r.get("wide", 15.0)]
     if not good:
         return dict(says="not shown", photos=0)
     weight = np.array([r["length"] / r["mm_per_px"] ** 2 for r in good])
@@ -316,7 +386,7 @@ def along(rows, n):
     k = max(1, int(np.ceil(n * ALONG / EVEN)))
     box = [[] for _ in range(k)]
     for r in rows:
-        if r["tone"] > 0.012 and r["mm_per_px"] < 7 and r["gap"] < 15:
+        if r["tone"] > 0.012 and r["mm_per_px"] < 7 and r["gap"] < r.get("wide", 15.0):
             for i, w in r["pieces"]:
                 box[min(k - 1, int(i * ALONG / EVEN))].append((w, r["mm_per_px"] ** -2.0))
     return [round(middle(*zip(*b)), 1) if len(b) > 1 else None for b in box]
@@ -362,6 +432,23 @@ def pictures(where, names, cams, spec):
     return {v: (at / f).resolve() for v, f in images.items() if v in cams and (names is None or v in names)}
 
 
+def widest(planned):
+    """The widest gap that is looked for in a photo. A hood ends 10 mm before the strip under the windscreen, and that is dark, too"""
+    return max(15.0, 2.5 * float(planned or 0))
+
+
+def skin_of(folder):
+    """The panel each face of metal() belongs to"""
+    with np.load(folder / "finished.npz", allow_pickle=False) as z:
+        return np.array([str(p).split("~")[0].split(".")[0] for p in z["panel"][z["kind"] == 0]])
+
+
+def painted(folder, own):
+    """The panels in the colour of the car: black plastic and glass show no steady light"""
+    look = read(folder / "look.json") if (folder / "look.json").is_file() else []
+    return [p for p in sorted(set(own.tolist())) if next((m for k, m in look if fnmatchcase(p, k)), "paint") == "paint"]
+
+
 def lines_of(folder):
     """The lines of a finished body, a place every ALONG mm"""
     out = {}
@@ -375,6 +462,7 @@ def lines_of(folder):
 
 def run(src, dst):
     import brink
+    import hollow
 
     spec = read(src)
     ok = {"body", "cameras", "images", "views", "lines", "model", "strips"}
@@ -399,7 +487,10 @@ def run(src, dst):
             check(m.shape[:2] == im.shape[:2], f"{v}: the picture of the model must be as large as the photo")
             twins[v] = light(m)
             files[v].append(m)
-    plan, sharp = {r["line"]: r["mm"] for r in read(folder / "gaps.json")}, pressed(folder)
+    gaps = read(folder / "gaps.json")
+    plan, sharp, round_ = {r["line"]: r["mm"] for r in gaps}, pressed(folder), soft(folder)
+    sided = {r["line"]: (r["edge"], float(r["asked_mm"])) for r in gaps if r.get("edge")}
+    own = skin_of(folder)
     want = spec.get("lines") or ["*"]
     out, issues, frames, course = [], [], {}, {}
     for name, P in lines_of(folder).items():
@@ -412,17 +503,20 @@ def run(src, dst):
             Q = P * [1, side, 1]
             _, sides = frame(Q, C, N, tree)
             frames[name, side] = Q, sides
+            how = dict(beside=aside(Q, sides, C, tree, own, *sided[name]) if name in sided else 0.0, wide=widest(sided.get(name, (0, plan.get(name)))[1]))
             for e in eyes:
                 m = None
                 if e.name in twins:
                     keep, e.lin = e.lin, twins[e.name]
-                    m = ask(e, Q, sides)
+                    m = ask(e, Q, sides, crease=name in round_, **how)
                     e.lin = keep
                 like = m["jump_way"] if m and m["jump"] > 0.12 and m["jump_mm"] < 4 else 0
-                r = ask(e, Q, sides, like=like)
+                r = ask(e, Q, sides, like=like, own=m and m["places"], crease=name in round_, **how)
                 if not r:
                     continue
-                rows.append(dict(r, side="left" if side < 0 else "right", like=like))
+                rows.append(dict(r, side="left" if side < 0 else "right", like=like, beside_mm=how["beside"], wide=how["wide"], own=m and m["places"]))
+                if m and name in round_:
+                    rows[-1]["jump_along"] = beside_model(r, m)
                 if m:
                     rows[-1]["model"] = m["gap"]
                     same.append((m["gap"] - plan.get(name, 0), r["length"] / r["mm_per_px"] ** 2))
@@ -432,7 +526,7 @@ def run(src, dst):
             for r in rows:
                 if "hollow" in r:
                     Q, sides = frames[name, 1 if r["side"] == "right" else -1]
-                    r.update(ask(next(e for e in eyes if e.name == r["photo"]), Q, sides, side=lead if r["side"] == "right" else 1 - lead, like=r["like"]))
+                    r.update(ask(next(e for e in eyes if e.name == r["photo"]), Q, sides, side=lead if r["side"] == "right" else 1 - lead, like=r["like"], beside=r["beside_mm"], wide=r["wide"], own=r["own"]))
         rows.sort(key=lambda r: r["mm_per_px"] / np.sqrt(r["length"]))
         row = dict(line=name, planned_mm=plan.get(name), length_mm=round(ALONG * (len(P) - 1)), at_mm=P[len(P) // 2].round().astype(int).tolist(), **verdict(rows))
         good = [r for r in rows if r["found"] >= 0.6 and r["mm_per_px"] < 7]
@@ -444,6 +538,7 @@ def run(src, dst):
             edge = edge if abs(edge) < 5 else EDGE
             row["gap_mm"] = round(max(0.3, row["seen_mm"] - edge), 1)
             row["edges_mm"] = round(edge, 1)
+        row["crease_mm"] = strayed(rows, len(P)) if name in round_ else None
         row["along_mm"] = along(rows, len(P))
         row["changes"] = changes(row["along_mm"]) if row["says"] == "joint" else None
         out.append(dict(row, rows=rows))
@@ -466,15 +561,15 @@ def run(src, dst):
         sheet += [head] + [x for f in files[e.name] for x in (unrolled(e, f, Q, sides), np.full((3, 1150, 3), 255, np.uint8))]
     if sheet:
         cv.imwrite(str(dst / "strips.jpg"), np.vstack(sheet), [cv.IMWRITE_JPEG_QUALITY, 90])
-    with np.load(folder / "finished.npz", allow_pickle=False) as z:
-        skin = C, N, np.array([str(p).split("~")[0].split(".")[0] for p in z["panel"][z["kind"] == 0]])
-    rows, stands = brink.run(eyes, ends, X[:, 2].min() + LOW * np.ptp(X[:, 2]), skin)
+    dents = hollow.find(eyes, (X, q, owner, C, N), own, painted(folder, own)) if want == ["*"] else []
+    hollow.told(dents, issues)
+    rows, stands = brink.run(eyes, ends, X[:, 2].min() + LOW * np.ptp(X[:, 2]), (C, N, own))
     brink.told(rows, issues, stands)
     im = brink.picture(eyes, {v: f[0] for v, f in files.items()}, rows)
     if im is not None:
         cv.imwrite(str(dst / "outline.jpg"), im, [cv.IMWRITE_JPEG_QUALITY, 90])
     seen = [r for r in out if r["photos"]]
-    report = dict(status=result(issues), issues=issues, lines=out, asked=dict(body=str(folder), cameras=str((base / spec["cameras"]).resolve()), images={v: str(f) for v, f in photos.items()}, model={v: str(f) for v, f in model.items()}),
+    report = dict(status=result(issues), issues=issues, lines=out, dents=dents, asked=dict(body=str(folder), cameras=str((base / spec["cameras"]).resolve()), images={v: str(f) for v, f in photos.items()}, model={v: str(f) for v, f in model.items()}),
                                     brief=dict(lines=len(out), shown=len(seen), joints_confirmed=sum(1 for r in seen if r["planned_mm"] and r["says"] == "joint"), joints_planned=sum(1 for r in seen if r["planned_mm"]),
                                                off_mm=round(float(np.median([r["off_mm"] for r in seen if r["off_mm"] is not None and r["planned_mm"] and r["says"] == "joint"] or [0])), 1) if seen else None, outline_off_mm=round(float(np.median([r["off_mm"] for r in rows if r["off_mm"] is not None] or [0])), 1), strips="strips.jpg", next="pull"), outline=[dict(r, places=[{k: v for k, v in x.items() if k != "px"} for x in r["places"]]) for r in rows], stands=stands)  # fmt: skip
     write(dst / "report.json", report)
@@ -503,6 +598,8 @@ def told(r, issues):
     if r.get("belongs_to"):
         return flag(issues, "JOINT_OF_ANOTHER", r["line"], f"The joint seen {r['off_mm']} mm beside this line is that of {r['belongs_to']}. The photos do not show this one: glass or black plastic hides it. Its place comes from the lines around it, not from pull.", "REVIEW", at_mm=r["at_mm"])
     n, p, at = r["line"], r["planned_mm"], dict(at_mm=r["at_mm"])
+    if trace(r):
+        return flag(issues, "LINE_LOST", n, f"Planned {r['planned_mm']} mm wide, and all the photos show here is a trace of {r['gap_mm']} mm, {r['off_mm']} mm beside the line. The real joint most likely runs farther off, out of reach, or two bright surfaces hide it. Nothing pulls this line: cut it large out of all photos with zoom, also those from the other end of the car, click it, solve it with stroke.", "REVIEW", mm=r["off_mm"], **at)
     if p and r["says"] in ("no joint", "border") and r["photos"] >= 2:
         flag(issues, "JOINT_NOT_THERE", n, f"The plan opens a joint here, {r['photos']} photos show none. Look at strips.jpg. If it is really not there, take the line out of gaps; two materials may still meet there.", "REVIEW", **at)
     if not p and r["says"] == "joint" and r["photos"] >= 2 and r["share"] >= 0.75 and r["gap_mm"] >= 2.0:
@@ -514,5 +611,8 @@ def told(r, issues):
         flag(issues, "GAP_NOT_LIKE_PHOTO", n, f"Drawn {p} mm wide, the photos say {r['gap_mm']} mm. Write the width into gaps, or the photo into your doubts if a lamp or a black edge lies beside it.", "REVIEW", mm=r["gap_mm"], **at)
     if r.get("edge_mm") is not None and r["edge_mm"] > 4 and not p:
         flag(issues, "EDGE_BESIDE_ITSELF", n, f"The metal turns sharply here and the light jumps {r['edge_mm']} mm beside the line. A ledge or a bevel drawn beside its place comes out as mush. pull moves it, across and in depth. Where the photo shows more than 15 mm, draw it anew in three photos with stroke.", "REVIEW", mm=r["edge_mm"], **at)
+    stray = [(abs(x), i) for i, x in enumerate(r.get("crease_mm") or []) if x is not None and abs(x) > 7]
+    if stray:
+        flag(issues, "CREASE_ELSEWHERE", n, f"Three photos and more see this crease up to {max(stray)[0]} mm beside the line, along {len(stray) * EVEN:.0f} mm. Nothing pulls a soft crease, so it stays there in every round: cut it large out of these photos with zoom, click it, solve it with stroke.", "REVIEW", mm=max(stray)[0], at_along_mm=round((max(stray)[1] + 0.5) * EVEN), **at)
     if r["off_mm"] is not None and r["off_mm"] > 3 and r["says"] == "joint" and r["photos"] >= 2:
         flag(issues, "LINE_BESIDE_ITSELF", n, f"The line lies {r['off_mm']} mm beside the joint in the photos. Run pull on this report: it moves all lines and cameras at once.", "REVIEW", mm=r["off_mm"], **at)

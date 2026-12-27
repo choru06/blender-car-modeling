@@ -26,6 +26,7 @@ Usually nothing has to be set. When something is wrong:
 | cuts | Lines that are cut into finished metal and never shape it: door shuts, glass in its seal, the fuel door. ["DoorF", "GlassF_*"] |
 | rim | rim.json of [settle](settle.md): where the photos show the metal against the background. The sheets come out, or go back, to it. [pull](witness.md) writes a newer one. Its readings that several photos share are marked agreed: they are followed even where they lie far from what lines and light alone would give |
 | crown | Panels that are one bowl and never hollow. By itself all with the role roof, windscreen, rear or side glass in anatomy. [] turns it off, for a roof with pressed ribs name the smooth part |
+| bowls | More panels, or patterns of them, that never hollow, on top of crown. pull adds each panel of which photos show that it bends one way only, see SHEET_BENDS_BACK in [witness](witness.md) |
 | certain | certain.json of `adjust`: how well each line point is known, every way on its own. Used while lines are still being settled |
 | sheets | Name the panels that are one surface, when `live` put them together wrongly. The names are free |
 | over | What a sheet is a height over: side, top, flat, or belt, a ring around the car for sheets that turn a corner |

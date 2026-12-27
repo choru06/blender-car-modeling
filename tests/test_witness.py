@@ -17,8 +17,10 @@ sys.path.insert(0, str(SCRIPTS))
 
 import brink  # noqa: E402
 import cage  # noqa: E402
+import hollow  # noqa: E402
 import pull  # noqa: E402
 import witness  # noqa: E402
+from tracer import pack  # noqa: E402
 
 SIZE = (1200, 800)
 
@@ -64,8 +66,8 @@ def photo(cam, second=8.0, ledge=False):
     return np.repeat((np.clip(g, 0, 1) * 255).round().astype(np.uint8)[..., None], 3, 2)
 
 
-def world(folder, second=8.0, planned=4.0, ledge=False):
-    """A finished body with one line, drawn straight and in the wrong place, and its photos"""
+def world(folder, second=8.0, planned=4.0, ledge=False, edge=None, radius=4):
+    """A finished body with one line, drawn straight and in the wrong place, and its photos. edge: the panel that keeps the line, so that all of the gap lies on the other side"""
     body = folder / "body"
     body.mkdir()
     n = 41
@@ -79,19 +81,19 @@ def world(folder, second=8.0, planned=4.0, ledge=False):
     line = [[float(t), 800.0, 500.0] for t in np.linspace(-700, 700, 60)]
     lines = {"Gap": line, **({"Ledge": [[p[0], 800.0, 750.0] for p in line]} if ledge else {})}
     (body / "lines.json").write_text(json.dumps(lines))
-    (body / "gaps.json").write_text(json.dumps([{"line": "Gap", "mm": planned}]))
+    (body / "gaps.json").write_text(json.dumps([{"line": "Gap", "mm": planned, **({"edge": edge, "asked_mm": planned} if edge else {})}]))
     nodes = {"a": line[0], "b": line[-1], **({"c": lines["Ledge"][0], "d": lines["Ledge"][-1]} if ledge else {})}
     (body / "nodes.json").write_text(json.dumps(nodes))
-    (body / "report.json").write_text(json.dumps({"character_lines": [{"line": "Ledge", "asked_radius_mm": 4, "turn_deg": 30}]}))
+    (body / "report.json").write_text(json.dumps({"character_lines": [{"line": "Ledge", "asked_radius_mm": radius, "turn_deg": 30}]}))
     cams = {"P1": camera(0, 700, 2400), "P2": camera(-1500, 1300, 2300), "P3": camera(1600, 400, 2300), "P4": camera(500, 1500, 2300)}
     for v, c in cams.items():
         cv.imwrite(str(folder / f"{v}.png"), photo(c, second, ledge))
     (folder / "request.json").write_text(json.dumps({"cameras": cams, "images": {v: f"{v}.png" for v in cams}}))
     (folder / "drawn.json").write_text(json.dumps(lines))
-    plan = {"lines": "drawn.json", "cameras": "request.json", "nodes": nodes, "panels": {"Low": ["Gap: a > b"], "High": ["Gap: b > a"]}, "look": [["*", "paint"]], "gaps": {"Gap": planned}, "edits": []}
+    plan = {"lines": "drawn.json", "cameras": "request.json", "nodes": nodes, "panels": {"Low": ["Gap: a > b"], "High": ["Gap: b > a"]}, "look": [["*", "paint"]], "gaps": {"Gap": {"mm": planned, "edge": edge} if edge else planned}, "edits": []}
     if ledge:
         plan["panels"] = {"Low": ["Gap: a > b"], "High": ["Gap: b > a", "Ledge: c > d"], "Top": ["Ledge: d > c"]}
-        plan["folds"] = {"Ledge": {"radius_mm": 4}}
+        plan["folds"] = {"Ledge": {"radius_mm": radius}}
     (folder / "live.json").write_text(json.dumps(plan))
     (folder / "witness.json").write_text(json.dumps({"body": "body", "cameras": "request.json", "images": "request.json"}))
     (folder / "w").mkdir()
@@ -324,6 +326,29 @@ class Plain(unittest.TestCase):
         self.assertLessEqual(np.linalg.norm(there["gc"] - X[-1]), 5.01)
         self.assertEqual(len(told), 1)
 
+    def test_in_the_middle_it_stays_on_the_profile(self):
+        """Photos from behind say 7 mm deeper, and know it badly. The profile of the car ends there and was read from the side"""
+        X = self.edge()
+        real = X - np.c_[7 * (1 - (X[:, 1] / 610) ** 2), np.zeros((len(X), 2))]
+        rng, n = np.random.default_rng(2), len(X)
+        side, back = np.tile([0, 0, 1.0], (n, 1)), np.tile([1.0, 0, 0], (n, 1))
+        obs = [dict(line="GateLow", photo=v, k=np.arange(n), px=((real - X)[:, 2] + t * (real - X)[:, 0]) / 3 + rng.normal(0, 0.1, n), Jb=np.full(n, 1 / 3), Jn=np.full(n, t / 3), cam=np.zeros((n, 7)), w=np.ones(n), across=side, deep=back)
+               for v, t in enumerate((0.15, 0.3, -0.12))]  # fmt: skip
+        profile = np.c_[np.full(30, X[0, 0]), np.zeros(30), np.linspace(X[0, 2] + 300, X[0, 2], 30)]
+        there = dict(gc=X[-1].copy(), gcc=X[0].copy())
+        free = pull.plain({"GateLow": X}, there, obs, None, np.zeros((3, 7)), {"GateLow": X})[0]["GateLow"]
+        self.assertGreater(abs(free[0, 0] - X[0, 0]), 3)
+        out, there, _ = pull.plain({"GateLow": X, "C_Gate": profile}, there, obs, None, np.zeros((3, 7)), {"GateLow": X})
+        self.assertLess(abs(out["GateLow"][0, 0] - X[0, 0]), 0.1)
+        np.testing.assert_allclose(out["C_Gate"][-1], out["GateLow"][0], atol=0.01)
+        np.testing.assert_allclose(there["gcc"], out["GateLow"][0], atol=0.01)
+
+    def test_a_sweep_does_not_carry_the_whole_line_off(self):
+        """Every reading is half a mm off in height, all of them the same way. Seen from eye height that asks for 17 mm of depth, and a tailgate got its upper edge out there"""
+        X = self.edge(deep=3.0)
+        out, _, _ = self.ask(X, X + [17.0, 0, 0], (0.03, 0.05, 0.04))
+        self.assertLess(np.median(np.abs(out["GateLow"][:, 0] - X[:, 0])), 5.0)
+
     def test_what_the_photos_show_stays(self):
         X = self.edge(high=6.0)
         out, there, told = self.ask(X, X)
@@ -352,6 +377,18 @@ class Weigh(unittest.TestCase):
         self.assertLess(flat["mm"], 0.5)
         step = cv.GaussianBlur(np.where(u < 0, 0.5, 0.2).reshape(1, -1), (0, 0), 5)[0]
         self.assertLess(witness.weigh(u, step, 3.0)[0]["mm"], 0.8)
+
+
+class Wide(unittest.TestCase):
+    def test_a_dark_slot_of_18_mm_is_a_joint(self):
+        """Between a hood and the strip under the windscreen"""
+        u = np.arange(-60, 60.1, 0.5)
+        f = cv.GaussianBlur(np.where(np.abs(u - 1) < 9, 0.03, 0.4).astype(np.float32).reshape(1, -1), (0, 0), 3)
+        self.assertGreater(abs(witness.weigh(u, f, 2.0)[0]["mm"] - 18), 2)
+        wide = witness.weigh(u, f, 2.0, width=np.arange(0, witness.widest(9) + 0.01, 0.25))[0]
+        self.assertAlmostEqual(wide["mm"], 18, delta=1.2)
+        self.assertAlmostEqual(wide["at"], 1, delta=0.6)
+        self.assertEqual(witness.widest(None), 15)
 
 
 class Joint(unittest.TestCase):
@@ -398,6 +435,19 @@ class Pull(unittest.TestCase):
             self.assertTrue((t / "p" / plan["cameras"]).exists())
 
 
+    def test_a_line_that_is_one_edge_of_its_joint(self):
+        """A strip keeps its line and all of the gap goes to the panel beside it. The photos show the middle of the dark, half a gap away"""
+        for edge, up in (("High", 4.0), ("Low", -4.0)):
+            with tempfile.TemporaryDirectory() as t:
+                t = Path(t)
+                row = world(t, planned=8.0, edge=edge)["lines"][0]
+                self.assertAlmostEqual(row["off_mm"], abs(np.mean(true_joint(np.linspace(-700, 700, 99))) + up - 500), delta=2.0)
+                (t / "pull.json").write_text(json.dumps({"plan": "live.json", "witness": "w", "unseen": 1, "cameras_stay": True}))
+                (t / "p").mkdir()
+                self.assertEqual(pull.run(t / "pull.json", t / "p")["lines"]["Gap"]["kind"], "dark")
+                P = np.array(json.loads((t / "p" / "lines.json").read_text())["Gap"])
+                self.assertLess(np.median(np.abs(P[:, 2] - true_joint(P[:, 0]) - up)), 1.2)
+
     def test_a_sharp_edge_goes_to_where_the_light_jumps(self):
         """No joint and no other material, only metal that turns on a tight radius. The same edge drawn as a soft crease goes with its neighbours"""
         for radius in (4, 30):
@@ -419,6 +469,76 @@ class Pull(unittest.TestCase):
                     self.assertLess(off.max(), 3.0)
 
 
+    def test_a_round_crease_goes_there_too(self):
+        """A shoulder on a radius of 16 mm was never corrected by any photo. Where three name the same place it is now"""
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            report = world(t, ledge=True, radius=16)
+            row = next(r for r in report["lines"] if r["line"] == "Ledge")
+            self.assertGreater(sum(x is not None for x in row["crease_mm"]), 0.7 * len(row["crease_mm"]))
+            self.assertIn("CREASE_ELSEWHERE", [i["code"] for i in report["issues"] if i["where"] == "Ledge"])
+            (t / "pull.json").write_text(json.dumps({"plan": "live.json", "witness": "w", "unseen": 1, "cameras_stay": True}))
+            (t / "p").mkdir()
+            r = pull.run(t / "pull.json", t / "p")
+            P = np.array(json.loads((t / "p" / "lines.json").read_text())["Ledge"])
+            off = np.abs(P[:, 2] - true_ledge(P[:, 0]))
+            self.assertEqual(r["lines"]["Ledge"]["kind"], "crease")
+            self.assertLess(np.median(off), 2.0)
+
+
+class Crease(unittest.TestCase):
+    """Where a round crease lies: only what three photos say alike"""
+
+    def rows(self, at, sides=("left", "right", "left", "right")):
+        return [dict(photo=f"P{i}", side=s, jump=0.3, tone=0.2, mm_per_px=3.0, jump_along=[[k, float(x) * (1 if s == "right" else -1)] for k, x in enumerate(a)]) for i, (a, s) in enumerate(zip(at, sides))]
+
+    def test_three_that_agree(self):
+        self.assertEqual(len(witness.strayed(self.rows([[12] * 40, [13] * 40, [11] * 40]), 40)), int(np.ceil(40 * witness.ALONG / witness.EVEN)))
+        self.assertTrue(all(abs(x - 12) < 1 for x in witness.strayed(self.rows([[12] * 40, [13] * 40, [11] * 40, [-20] * 40]), 40)))
+
+    def test_light_that_wanders_is_no_crease(self):
+        self.assertEqual(set(witness.strayed(self.rows([[12] * 40, [-9] * 40, [1] * 40, [22] * 40]), 40)), {None})
+        self.assertEqual(set(witness.strayed(self.rows([[12] * 40, [13] * 40]), 40)), {None})
+
+    def test_what_the_model_shows_beside_its_own_line_is_taken_off(self):
+        there = [[k, 5.0] for k in range(0, 40, 4)]
+        photo, model = dict(jump=0.3, jump_way=1, jump_along=[[k, 6.0] for k in range(0, 40, 4)]), dict(jump=0.3, jump_way=1, jump_along=there)
+        self.assertTrue(all(abs(x - 1) < 0.1 for _, x in witness.beside_model(photo, model)))
+        self.assertEqual(witness.beside_model(photo, dict(model, jump_way=-1)), photo["jump_along"])
+
+
+class Dent(unittest.TestCase):
+    """A sheet that bends back where the light in every photo goes on falling"""
+
+    def ask(self, real, made, away=(0, -1500, 1600, 500)):
+        z, x = np.arange(20, 980, 8.0), np.arange(-700, 700, 20.0)
+        X = np.array([[a, 800.0, b] for a in x for b in z])
+        t = np.radians(np.tile(made(z), len(x)))
+        N = np.c_[0 * t, np.cos(t), np.sin(t)]
+        eyes = []
+        for i, a in enumerate(away):
+            cam = camera(a, 700, 2400)
+            M = np.array(cam["matrix_world"])
+            u, v = np.meshgrid(np.arange(SIZE[0]), np.arange(SIZE[1]))
+            d = np.stack([(u - SIZE[0] / 2) / cam["f_px"], -(v - SIZE[1] / 2) / cam["f_px"], -np.ones_like(u, float)], -1) @ M[:3, :3].T
+            high = (M[2, 3] + (0.8 - M[1, 3]) / d[..., 1] * d[..., 2]) * 1000
+            lin = (0.2 * np.exp(0.06 * real(np.clip(high, 0, 1000)))).astype(np.float32)
+            eyes.append(SimpleNamespace(name=f"P{i}", lin=lin, sees=lambda P: P[:, 1] > 0, e=SimpleNamespace(c=pack(cam), size=SIZE)))
+        return hollow.find(eyes, (None, None, None, X, N), np.full(len(X), "Gate"), ["Gate"])
+
+    def test_a_hollow_no_photo_shows(self):
+        falls = lambda z: 12 * (z - 200) / 800  # degrees to the sky, less and less on the way down
+        dent = lambda z: np.where(z > 450, 12 * (z - 450) / 550, 6 * (450 - z) / 450)
+        found = self.ask(falls, dent)
+        self.assertEqual(len(found), 1)
+        self.assertGreater(found[0]["wide_mm"], 1000)
+        self.assertGreater(found[0]["deg"], 4)
+        self.assertEqual(len(found[0]["photos"]), 4)
+        self.assertEqual(self.ask(dent, dent), [], "the real car has it as well")
+        self.assertEqual(self.ask(falls, falls), [])
+        self.assertEqual(self.ask(falls, dent, (0, 500)), [], "two photos are too few")
+
+
 class Rules(unittest.TestCase):
     def test_two_lines_do_not_fall_for_one_edge(self):
         x = np.arange(0, 400, 4.0)
@@ -431,12 +551,45 @@ class Rules(unittest.TestCase):
     def test_what_is_pulled(self):
         plan = {"panels": {"Door": ["Gap: a > b", "Trim: b > c"], "Strip": ["Trim: c > b"], "Roof": ["Slot: a > c", "Crease: c > d"]}, "look": [["Strip", "chrome"], ["*", "paint"]], "gaps": {"Gap": 4, "Slot": {"mm": 8, "edge": "Roof"}}}
         seen = [dict(line="Gap", planned_mm=4, says="joint", gap_mm=5.0), dict(line="Trim", planned_mm=None, says="border"), dict(line="Slot", planned_mm=8, says="joint", gap_mm=7.0), dict(line="Crease", planned_mm=None, says="no joint")]
-        self.assertEqual(pull.kinds_of(plan, seen), {"Gap": "dark", "Trim": "step"})
+        self.assertEqual(pull.kinds_of(plan, seen), {"Gap": "dark", "Trim": "step", "Slot": "dark"})
         askew = [dict(line="Gap", planned_mm=4, says="unclear", gap_mm=None, share=0.57, photos=6, seen_mm=10.4)]
         self.assertEqual(pull.kinds_of(plan, askew), {"Gap": "dark"})
         edge = [dict(line="Crease", planned_mm=None, says="no joint", share=0.0, photos=5)]
         for fold, kind in (({"radius_mm": 5}, "step"), ({"radius_mm": 14}, None), ({"radius_mm": 5, "turn_deg": [2, 3]}, None), ({"radius_mm": 5, "step_mm": 6}, None)):
             self.assertEqual(pull.kinds_of({**plan, "folds": {"Crease": fold}}, edge).get("Crease"), kind, fold)
+
+        self.assertFalse(pull.went_astray(1.1, 1.24), "that is noise")
+        self.assertTrue(pull.went_astray(1.9, 4.3))
+        round_ = [dict(line="Crease", planned_mm=None, says="no joint", crease_mm=[None, 6.0, 5.5])]
+        self.assertEqual(pull.kinds_of(plan, round_), {"Crease": "crease"})
+        trace = dict(line="Gap", planned_mm=4, says="joint", gap_mm=0.3, off_mm=4.3, photos=4, share=1.0, at_mm=[0, 0, 0])
+        self.assertEqual(pull.kinds_of(plan, [trace]), {}, "a seam of light beside the line is not its joint")
+        issues = []
+        witness.told(trace, issues)
+        self.assertEqual([i["code"] for i in issues], ["LINE_LOST"])
+
+    def test_depth_is_known_only_from_photos_that_stand_apart(self):
+        see = lambda *ways: [dict(line="Edge", Jn=np.full(9, 0.5 * w), Jb=np.full(9, 0.5), w=np.ones(9)) for w in ways]
+        self.assertGreater(pull.leverage(see(-1.0, 0.0, 1.0), "Edge"), 0.7)
+        self.assertLess(pull.leverage(see(0.05, 0.1, 0.12), "Edge"), 0.05)
+        self.assertEqual(pull.leverage([], "Edge"), 1.0)
+        plan = {"panels": {"Gate": ["Edge: a > b", "Side: b > a"], "Low": ["Far: a > b"]}, "surface": {"fixed": ["Edge", "Side", "Far"]}}
+        obs = see(0.05, 0.1, 0.12) + [dict(o, line="Side") for o in see(-1.0, 0.0, 1.0)] + [dict(o, line="Far") for o in see(0.05, 0.1, 0.12)]
+        self.assertEqual(pull.unsure(plan, ["Gate"], obs, {"Edge": 0, "Side": 0, "Far": 0}), ["Edge"], "a ledge seen from behind only, beside a sheet with a dent")
+
+    def test_a_line_nobody_has_read_is_named(self):
+        x = np.linspace(0, 400, 101)
+        lines = {n: np.c_[x, 0 * x + 800, 0 * x + 500] for n in ("Read", "Wide", "Kept", "Neighbour", "C_Row")} | {"Short": np.c_[x[:20], x[:20], x[:20]]}
+        seen = [dict(line=n, planned_mm=4, says="joint", photos=4, seen_mm=14.0, off_mm=5.0) for n in lines]
+        seen[3].update(says="joint of another", belongs_to="Read")
+        rows = pull.unread({}, seen, {"Read": "dark"}, {}, [], [], ["Kept"], lines)
+        self.assertEqual({r["line"] for r in rows}, {"Wide", "Kept", "Neighbour"})
+        why = {r["line"]: r["why"] for r in rows}
+        self.assertIn("14.0 mm wide", why["Wide"])
+        self.assertIn("Read", why["Neighbour"])
+        self.assertIn("stay", why["Kept"])
+        crease = [dict(line="Read", planned_mm=None, says="no joint", photos=6, off_mm=1.5, crease_mm=[-14.9, -19.3, None])]
+        self.assertEqual([(r["line"], r["off_mm"]) for r in pull.unread({}, crease, {}, {"Read": 15.9}, [], [], [], lines)], [("Read", 19.3)])
 
     def test_corner_lies_on_the_line_that_runs_through(self):
         x = np.linspace(0, 400, 101)
@@ -463,6 +616,17 @@ class Rules(unittest.TestCase):
         self.assertGreater(abs(there["k"][0]), 8.0)
         self.assertLess(abs(there["k"][2]), 0.3)
         self.assertLess(np.linalg.norm(new["Short"][0] - there["k"]), 0.01)
+
+    def test_a_rounded_corner_does_not_creep_inwards(self):
+        """The metal rounded the tip where two gaps meet by 7 mm. No photo asks for a move, so the next drawing has its corner where the last one had it"""
+        x = np.linspace(0, 200, 51)
+        drawn = {"Up": np.c_[x, 0 * x + 800, 500 + x], "Down": np.c_[x, 0 * x + 800, 500 - x]}
+        lines = {n: P + [5, 0, 0] * np.maximum(1 - np.linalg.norm(P - P[0], axis=1) / 40, 0)[:, None] for n, P in drawn.items()}
+        move = {n: dict(xyz=np.zeros_like(P)) for n, P in lines.items()}
+        meet = {"tip": (lines["Up"][0], [("Up", 0), ("Down", 0)])}
+        new, there = pull.placed(drawn, lines, move, meet, (), {"tip": [0, 800, 500]})
+        np.testing.assert_allclose(there["tip"], [0, 800, 500], atol=0.1)
+        np.testing.assert_allclose(new["Up"][0], [0, 800, 500], atol=0.1)
 
     def test_a_line_gets_no_steps_from_its_own_ruler(self):
         x = np.linspace(0, 400, 101)
@@ -625,6 +789,61 @@ class Brink(unittest.TestCase):
         self.assertEqual([x["photos"] for x in stands], [["P1", "P2", "P3"]])
         self.assertAlmostEqual(stands[0]["mm"], 14, delta=1.0)
 
+    def test_the_air_before_a_round_crown_is_no_shape(self):
+        """A pillar with a crown of 60 mm radius. Four photos see it from all around, each touches it elsewhere, and the sights cross 10 mm before it. If the model has the same crown nothing is missing,
+        if it lies 9 mm lower it is 9 mm that are missing, not 19"""
+        from tracer import pack, shoot
+
+        t = np.linspace(-1, 1, 61)
+        axis = np.c_[150 * t, 0 * t + 740, 500 + 0 * t]
+        turn = np.radians(np.arange(-90, 91, 6.0))
+        for low in (0.0, 9.0):
+            eyes, looks = [], []
+            touch = lambda E, down: (lambda u: axis - [0, down, 0] + 60 * u)(self.square(E, axis - [0, down, 0]))
+            for i, (y, z) in enumerate([(1500, 2300), (900, 2800), (1100, -1900), (1700, -1500)]):
+                cam = camera(300.0 * (i - 1.5), z, 900.0)
+                E = np.array(cam["matrix_world"])[:3, 3] * 1000
+                real, own = touch(E, 0.0), touch(E, low)
+                a, b = (shoot(pack(cam), SIZE, X) for X in (own, real))
+                way = shoot(pack(cam), SIZE, own + [0, 5.0, 0]) - a
+                tangent = np.gradient(a, axis=0)
+                n = np.c_[-tangent[:, 1], tangent[:, 0]]
+                n *= (np.sign((n * way).sum(1)) / np.linalg.norm(n, axis=1))[:, None]
+                mm = np.linalg.norm(own - E, axis=1) / cam["f_px"]
+                eyes.append(SimpleNamespace(name=f"P{i}", e=SimpleNamespace(cam=cam)))
+                looks.append([(dict(at=own, p=a, n=n, mm=mm), ((b - a) * n).sum(1) * mm + (0 if low else 4.5), np.ones(61))])
+            skin = (np.vstack([axis - [0, low, 0] + 60 * np.array([0, np.cos(w), np.sin(w)]) for w in turn]), np.vstack([np.tile([0, np.cos(w), np.sin(w)], (61, 1)) for w in turn]), np.full(61 * len(turn), "Pillar"))
+            stands = brink.crossed(eyes, looks, skin)
+            if low:
+                self.assertEqual(len(stands), 1)
+                self.assertAlmostEqual(stands[0]["mm"], 9, delta=2.5)
+            else:
+                self.assertLess(max([abs(x["mm"]) for x in stands] or [0]), 8)
+
+    def test_photos_that_are_content_have_a_vote(self):
+        P = np.c_[np.arange(0, 600, 20.0), np.full(30, 700.0), np.full(30, 1300.0)]
+        up = np.tile([0, 0.6, 0.8], (30, 1))
+        eye = lambda deg, move: (P, np.tile([0, np.cos(np.radians(deg)), np.sin(np.radians(deg))], (30, 1)), np.full(30, float(np.dot(move, [0, np.cos(np.radians(deg)), np.sin(np.radians(deg))]))))
+        drawn = np.full(30, 9.0)
+        crowd = [eye(w, [0, 5.4, 7.2]) for w in (40, 55, 70)]
+        np.testing.assert_allclose(brink.voted(crowd, P, P, up, drawn), 9, atol=0.6)
+        still = brink.voted(crowd + [eye(w, [0, 0, 0]) for w in (25, 38, 45, 52, 58)], P, P, up, drawn)
+        self.assertLess(np.abs(still).max(), 1.5)
+        np.testing.assert_array_equal(brink.voted(crowd[:2], P, P, up, drawn), drawn)
+        side = brink.voted([eye(w, [0, 6, 0]) for w in (30, 50, 75)], P, P, up, drawn)
+        np.testing.assert_allclose(side, 3.6, atol=0.4)
+
+    def square(self, E, axis):
+        """The way from the axis to where a line of sight touches the cylinder, for an axis along x"""
+        d = E - axis
+        d[:, 0] = 0
+        far = np.linalg.norm(d, axis=1, keepdims=True)
+        d /= far
+        side = np.cross([1.0, 0, 0], d)
+        side *= np.where(side[:, 1:2] < 0, -1, 1)
+        k = 60 / far
+        return k * d + np.sqrt(1 - k * k) * side
+
     def test_what_stands_out_silences_the_single_readings_around_it(self):
         stands, _ = self.pod()
         found = [dict(at=[0.0, -800, 500], panel="Lamp", mm=-3.0), dict(at=[0.0, 800, 900], panel="Lamp", mm=1.0), dict(at=[0.0, 800, 500], panel="Door", mm=2.0)]
@@ -632,6 +851,24 @@ class Brink(unittest.TestCase):
         self.assertEqual([f for f in out if "photo" not in f], found[1:])
         self.assertTrue(all(f["panel"] == "Lamp" and abs(f["mm"] - 14) < 1.5 for f in out if "photo" in f))
         self.assertIs(brink.given(found, []), found)
+
+    def test_photos_that_see_one_place_speak_with_one_voice(self):
+        row = lambda x, mm, photo, way=(0, 0, 1.0): dict(at=[x, 560.0, 1540.0], out=list(way), mm=mm, photo=photo, panel="RoofS", sure=0.25)
+        found = [row(x, 2.0, "P1") for x in np.arange(0, 600, 5.0)] + [row(x + 2, 7.0, "P2") for x in np.arange(0, 600, 25.0)] + [row(300.0, -4.0, "P3", (0, 0.9, 0))]  # not quite of length one, as a mean of ways is
+        out = brink.one_voice(found)
+        mid = np.array([f["mm"] for f in out if 80 < f["at"][0] < 520 and f["photo"] != "P3"])
+        self.assertAlmostEqual(np.median(mid), 4.5, delta=0.5)
+        self.assertLess(np.ptp(mid), 1.5)
+        self.assertEqual(out[-1]["mm"], -4.0, "seen from another side it is another question")
+        self.assertEqual(brink.one_voice([]), [])
+
+    def test_where_the_readings_end_the_sheet_is_asked_softly(self):
+        row = lambda x, mm: dict(at=[x, 560.0, 1540.0], out=[0, 0, 1.0], mm=mm, photo="P1", panel="RoofS_Crown" if x < 1200 else "RoofS", sure=0.25)
+        out = brink.ending([row(x, 5.0) for x in np.arange(1000, 1801, 10.0)])
+        self.assertGreater(out[0]["sure"], 2)
+        self.assertGreater(out[-1]["sure"], 2)
+        self.assertTrue(all(f["sure"] < 0.4 for f in out if 1150 < f["at"][0] < 1650))
+        self.assertLess(max(f["sure"] for f in brink.ending([row(x, 0.2) for x in np.arange(1000, 1801, 10.0)])), 0.4, "where nothing is asked nothing can step")
 
     def test_a_picture_without_a_background_knows_where_the_model_ends(self):
         """The model ends 1.5 mm outside its own sheet on one side of the picture, and a rail stands on the other. Neither can be seen in a dark picture before a dark wall, both are in the mask"""
