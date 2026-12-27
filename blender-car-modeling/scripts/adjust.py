@@ -557,7 +557,7 @@ def _from(plan, f, dst):
     return os.path.relpath((Path(plan).resolve().parent / f).resolve(), Path(dst).resolve()).replace(os.sep, "/")
 
 
-def rebased(d, old, new, keys=("lines", "cameras", "details", "paint", "surface", "images", "body", "net", "held", "design", "project_gaps")):
+def rebased(d, old, new, keys=("lines", "cameras", "details", "paint", "surface", "images", "body", "net", "held", "design", "project_gaps", "layout")):
     """A live file that goes to another folder: whatever names a file beside the old place is named from the new one"""
     old, new = Path(old).resolve(), Path(new).resolve()
 
@@ -580,8 +580,11 @@ def rebased(d, old, new, keys=("lines", "cameras", "details", "paint", "surface"
 
         saved = d["net"]
         result["net"] = [net_file(x) for x in saved] if isinstance(saved, list) else net_file(saved)
-    if "held" in keys and isinstance(d.get("held"), str) and (old / d["held"]).is_file():
-        result["held"] = Path(os.path.relpath((old / d["held"]).resolve(), new)).as_posix()
+    for key in ("held", "layout", "lines", "cameras", "design", "images"):
+        # Extensionless files are valid. A named built-in layout must stay a name.
+        if key in keys and isinstance(d.get(key), str):
+            f = old / d[key]
+            result[key] = Path(os.path.relpath(f.resolve(), new)).as_posix() if f.is_file() else d[key]
     if "project_gaps" in keys and isinstance(d.get("project_gaps"), dict):
         master = d["project_gaps"].get("master")
         if isinstance(master, str) and (old / master).is_dir():

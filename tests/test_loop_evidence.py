@@ -8,6 +8,7 @@ import pytest
 
 from test_loop_integration import Loop, measure, turn
 import bite
+import cage
 import converge
 import strength
 from quality import read, result, write
@@ -200,3 +201,57 @@ def test_unverified_old_plan_cannot_certify_the_retained_body(tmp_path):
     path.write_text(json.dumps(saved))
     loop.run("resumed", **{"from": "first"})
     assert loop.calls == ["live", "witness"] * 2
+
+
+@pytest.mark.parametrize("action, source", [("live", "lines.json"), ("witness", "live.json"),
+                                            ("witness", "photo.jpg"), ("witness", "pose.json")])
+def test_mid_build_change_cannot_certify_a_different_plan(tmp_path, action, source):
+    class Changing(DrawnLoop):
+        def __call__(self, stage, job, folder):
+            report = super().__call__(stage, job, folder)
+            if stage == action:
+                path = self.root / source
+                if source == "lines.json":
+                    path.write_text(json.dumps(dict(Belt=[[0, 0, 0], [300, 0, 7]])))
+                else:
+                    path.write_bytes(path.read_bytes() + b" ")
+            return report
+
+    with pytest.raises(ValueError, match="changed"):
+        Changing(tmp_path).run("during", plan="live.json")
+    assert not (tmp_path / "during/best.json").exists()
+    assert not (tmp_path / "during/report.json").exists()
+
+
+@pytest.mark.parametrize("layout", ["custom.json", "plain", "hatch"])
+def test_export_and_reopen_layout(tmp_path, layout):
+    loop = DrawnLoop(tmp_path)
+    plan = dict(read(tmp_path / "live.json"), layout=layout)
+    if layout != "hatch":
+        write(tmp_path / layout, dict(nodes={"Left": [10, 20, 30]}, panels={"Side": []}))
+    (tmp_path / "live.json").write_text(json.dumps(plan))
+    first = loop.run("first", plan="live.json")
+    moved = Path(first["best"]["plan"])
+    actual = cage.merge(read(moved), moved.parent)
+    original = cage.merge(plan, tmp_path)
+    assert (actual["nodes"], actual["panels"]) == (original["nodes"], original["panels"])
+    if layout == "hatch":
+        assert read(moved)["layout"] == layout
+    again = loop.run("again", **{"from": "first"}, plan=str(moved))
+    assert again["brief"]["best"] == first["brief"]["best"]
+    assert loop.calls == ["live", "witness"] * 2
+
+
+def test_an_edited_trial_cannot_replace_the_earlier_checkpoint(tmp_path):
+    class Changing(TurnLoop):
+        def __call__(self, stage, job, folder):
+            result = super().__call__(stage, job, folder)
+            if stage == "live" and folder.parent.name == "round1":
+                job.write_bytes(job.read_bytes() + b" ")
+            return result
+
+    loop = Changing(tmp_path, (4, 4))
+    result = loop.run("guard", rounds=1, moves=[["strength"]])
+    assert not result["rounds"][1]["kept"] and "changed" in result["rounds"][1]["why"]
+    assert result["status"] != "PASS"
+    assert Path(read(tmp_path / "guard/best.json")["body"]) == tmp_path / "guard/round0/body"

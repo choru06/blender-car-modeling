@@ -621,16 +621,33 @@ def run(src, dst, tool):
             return None
         return record if record == observations(b) else None
 
-    def keep(b, record=None, inputs=None):
+    def version(plan, cameras):
+        return sources(plan), digest(cameras)
+
+    def unchanged(b):
+        check(b["version"] == version(b["plan"], b["cams"])
+              and all(digest(path) == evidence["images"][k] for k, path in images.items()),
+              "converge: inputs changed during the build. Run again with the updated plan and references.")
+
+    def build(plan, cams, folder):
+        before = version(plan, cams)
+        tool("live", plan, folder / "body")
+        b = dict(look(folder / "body", cams, folder), plan=plan, version=before)
+        unchanged(b)
+        return b
+
+    def keep(b, record=None):
         """Keep plan provenance with the body even if the observation record is lost."""
         paths = {k: str(b[k]) for k in ("body", "plan", "cams", "witness", "strength", "structure") if k in b}
-        paths["plan_sources"] = inputs or sources(b["plan"])
-        checkpoint("observations.json", record or observations(b))
+        paths["plan_sources"] = b["version"][0]
+        record = record or observations(b)
+        unchanged(b)
+        checkpoint("observations.json", record)
         checkpoint("best.json", paths)
 
     first = dst / "round0"
     first.mkdir()
-    record, inputs, reason = None, None, "the start"
+    record, reason = None, "the start"
     if spec.get("from"):
         earlier = there(spec["from"])
         saved = read(earlier / "best.json")
@@ -641,8 +658,8 @@ def run(src, dst, tool):
             best["cams"] = there(spec["cameras"])
         check(all(k in best and best[k].exists() for k in ("plan", "body", "cams")) and (best["body"] / "report.json").is_file(),
               "converge: retained plan, body or cameras missing. Give plan, cameras and body instead")
-        inputs = sources(best["plan"])
-        if inputs != saved.get("plan_sources"):
+        before = version(best["plan"], best["cams"])
+        if before[0] != saved.get("plan_sources"):
             reason = "rebuilt the starting body: plan or sources changed or unverified"
             best["body"] = first / "body"
             tool("live", best["plan"], best["body"])
@@ -654,6 +671,7 @@ def run(src, dst, tool):
             best = dict(look(best["body"], best["cams"], first), plan=best["plan"])
     else:
         plan, cams = there(spec["plan"]), there(spec["cameras"])
+        before = version(plan, cams)
         if spec.get("body"):
             body = there(spec["body"])
             check((body / "finished.npz").exists() and (body / "report.json").exists(), "converge: body is the folder of a finished live body")
@@ -661,8 +679,9 @@ def run(src, dst, tool):
             body = first / "body"
             tool("live", plan, body)
         best = dict(look(body, cams, first), plan=plan)
+    best["version"] = before
     start = best
-    keep(best, record, inputs)
+    keep(best, record)
     note("0", "as it came", best["is"], True, reason)
 
     def propose(steps, folder, share):
@@ -742,8 +761,7 @@ def run(src, dst, tool):
             folder.mkdir()
             try:
                 plan, cams = propose(steps, folder, share)
-                tool("live", plan, folder / "body")
-                done = dict(look(folder / "body", cams, folder), plan=plan)
+                done = build(plan, cams, folder)
                 break
             except (RuntimeError, ValueError, FileNotFoundError) as error:
                 note(folder.name[5:], steps, None, False, "did not build: " + str(error)[-260:])
@@ -760,8 +778,7 @@ def run(src, dst, tool):
                 folder.mkdir()
                 try:
                     plan = settled(sifted(done["plan"], best["plan"], gain, asked, turns, folder, ridges=crown, one_way=flat), folder)
-                    tool("live", plan, folder / "body")
-                    part = dict(look(folder / "body", best["cams"], folder), plan=plan)
+                    part = build(plan, best["cams"], folder)
                     ok, why = judge(part["is"], best["is"])
                     note(folder.name[5:], [*steps, "only " + ", ".join(sorted({*gain, *turns, *crown, *flat}))], part["is"], ok, why)
                     if ok or loss(part["is"]) < loss(done["is"]) and part["is"]["fails"] <= done["is"]["fails"]:
@@ -782,8 +799,7 @@ def run(src, dst, tool):
             folder.mkdir()
             try:
                 plan = soothe(done["plan"], best["plan"], spots, folder)
-                tool("live", plan, folder / "body")
-                done = dict(look(folder / "body", done["cams"], folder), plan=plan)
+                done = build(plan, done["cams"], folder)
             except (RuntimeError, ValueError, FileNotFoundError) as error:
                 note(folder.name[5:], steps, None, False, "did not build: " + str(error)[-260:])
                 break
@@ -795,6 +811,7 @@ def run(src, dst, tool):
         else:
             tried += 1
 
+    unchanged(best)
     out = dst / "best"
     out.mkdir()
     from adjust import rebased
@@ -828,5 +845,6 @@ def run(src, dst, tool):
     brief["look_at"] = ["pictures/pairs.jpg", "pictures/close.jpg"] if spec.get("pictures", True) else ["rounds.json"]
     if not spec.get("pictures", True):
         brief["next"] = "Review rounds.json and the retained witness report. Inspect the next correction in best/live.json."
+    unchanged(best)
     write(dst / "report.json", report)
     return report
