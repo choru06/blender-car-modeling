@@ -98,6 +98,32 @@ def test_perspective_and_bounds_shift_multi_panel_trial(tmp_path):
         trial.review(points)
 
 
+def test_motion_can_be_invisible_or_supported_by_only_one_camera(tmp_path):
+    plan = dict(TOP, features=dict(roof=dict(edge="up", mark=[[160, 52]])))
+    secret = dict(TOP, ortho="side")
+    s = make(tmp_path, plan, secret)
+    s.grid(grid([-500, 500], [100, 450]), [0, 0, 1], "Roof", mirror=True)
+    trial = s.probe("Roof")
+    _, depth = trial.review(trial.points + [0, 0, 12], limit=0)
+    assert depth["max_motion_mm"] == 12 and depth["changed"] == 0
+    assert depth["response"] == {"plan": dict(shifted=0, closer=0, farther=0, lost=0, gained=0, peak_per_1000=0)}
+    _, wider = trial.review(trial.points + [0, 30, 0])
+    assert wider["response"]["plan"] == dict(shifted=1, closer=1, farther=0, lost=0, gained=0, peak_per_1000=9.375)
+    _, lost = trial.review(trial.points + [530, 0, 0])
+    assert lost["response"]["plan"]["lost"] == 1 and lost["response"]["plan"]["shifted"] == 0
+    assert not lost["response"]["plan"]["closer"]
+
+
+def test_response_counts_an_overshoot_without_claiming_a_gain(tmp_path):
+    s = make(tmp_path, dict(TOP, features=dict(roof=dict(edge="up", mark=[[160, 50]]))))
+    s.grid(grid([-500, 500], [100, 450]), [0, 0, 1], "Roof", mirror=True)
+    p = s.probe("Roof")
+    p.points[:, 1] += 100  # editing this working copy should not erase the baseline
+    _, review = p.review(p.points)
+    assert review["max_motion_mm"] == 100
+    assert review["response"]["plan"] == dict(shifted=1, closer=0, farther=0, lost=0, gained=0, peak_per_1000=31.25)
+
+
 def test_probe_guardrails_and_fold_location(tmp_path):
     s = make(tmp_path,dict(TOP,features=dict(left=dict(edge="up",mark=[[160,130]],side="left"))))
     s.grid(grid([-450,450],[0,300]),[0,0,1],"panel",mirror=True)

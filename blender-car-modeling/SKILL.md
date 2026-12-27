@@ -9,6 +9,8 @@ Use `python -B <skill>/scripts/car.py ACTION input.json new_folder --compact`. E
 
 **Fast script path** · Add `scripts` to `PYTHONPATH`. Use [Guides](references/photo-guides.md) for matches and `pick()` on skins. [Fit rails](references/rail-residual.md) with your own controls. Give NumPy patches to [Study](references/mesh-study.md). Use `contact_sheet()`, `diagnose(2)`, `probe("Hood")` for local trials and `topology()` in one process. Save with `save_blend("Body.blend")`.
 
+Compare `probe.review(points)` motion with each camera's `response`. If only one angle changes, verify depth with another guide or a measured section.
+
 **Live plan** · Run [converge](references/loop.md) on the first usable body. Reuse its best net. Inspect `never_read`, local crease errors and paired shots with parts fitted. Check shoulders across the door gap and taper at both ends. Use `critique` to decide the next edit. Revert a worse trial.
 
 **Whole shell** · [Worked route](references/shape.md)

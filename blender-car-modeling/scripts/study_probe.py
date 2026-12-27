@@ -180,8 +180,10 @@ class Probe:
         candidate._parts = parts = self._source._parts.copy()
         candidate._model = None
         folds = []
+        peak = 0.0
         for name, s in self.slices.items():
             before = parts[name]
+            peak = max(peak, float(np.linalg.norm(P[s] - before.points, axis=1).max()))
             parts[name] = part = replace(before, points=P[s].copy())
             if name in self._mirrored:
                 parts[name + "~"] = body_sketch.reflected(part)
@@ -193,14 +195,29 @@ class Probe:
               "Guide photo or camera changed. Start a new probe.")
         after = shape_view.evaluate(candidate._packed()["points"], cases)
         local = []
-        changed = 0
+        response = {}
         for a, b in zip(self._before, after):
             old, new = residuals(a), residuals(b)
-            changed += sum(a != b for a, b in zip(old, new))
-            event = warning(compare(old, new, b))
+            diff = compare(old, new, b)
+            # A large depth move can be invisible from one camera. Separate a
+            # projected shift from an improvement, a lost mark and new coverage.
+            stats = response.setdefault(b["info"]["view"], dict(
+                shifted=0, closer=0, farther=0, lost=0, gained=0, peak_per_1000=0.0))
+            stats["lost"] += len(diff["lost"])
+            stats["gained"] += len(diff["gained"])
+            for x, y in zip(old, new):
+                if x is None or y is None or x == y:
+                    continue
+                stats["shifted"] += 1
+                stats["closer"] += abs(y) < abs(x)
+                stats["farther"] += abs(y) > abs(x)
+                stats["peak_per_1000"] = max(stats["peak_per_1000"], round(abs(y - x), 5))
+            event = warning(diff)
             if event:
                 event.pop("support_edge", None)
                 local.append(dict(view=b["info"]["view"], feature=b["info"]["feature"], **event))
         local.sort(key=lambda x: (x.get("lost", 0), x.get("increase", 0)), reverse=True)
+        changed = sum(r["shifted"] + r["lost"] + r["gained"] for r in response.values())
         return candidate, dict(before=shape_view.scores(self._before), after=shape_view.scores(after),
+                               max_motion_mm=round(peak, 5), response=response,
                                changed=changed, folds=folds, regressions=len(local), first=local[:limit])

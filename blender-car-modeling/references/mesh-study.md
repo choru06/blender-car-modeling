@@ -44,8 +44,13 @@ p[hood.slices["Hood"], 2] += 2    # example experiment, not a design rule
 errors = hood.residuals(p)
 roof = errors[hood.marks["P1", "roof"]]   # use your own guide and feature
 candidate, report = hood.review(p)
-print(report["changed"], report["folds"], report["first"])
+print(report["max_motion_mm"], report["response"], report["folds"], report["first"])
 ~~~
+
+Compare `max_motion_mm` with each guide in `response`. A 12 mm depth change can shift zero marks in a side elevation. When only one picture reacts, protect that depth and seek a new working angle or a measured section. Keep held views separate.
+
+- `shifted` counts moved intersections present in both trials. `peak_per_1000` is their largest screen displacement per 1000 px of image width. `closer` and `farther` compare absolute errors. Moving past a mark to the same distance on the other side changes neither count.
+- `lost` and `gained` count changes in coverage. These and `shifted` sum to `changed` across views. A camera response describes this edit only. It does not establish that a fold is correct or that two shots are independent.
 
 Use the residual vector inside your own parameter loop. It follows guide, feature and mark order. Positive is right or down, the opposite sign from the corrective shift in `diagnose`. A miss is NaN. Never discard missed samples to improve a score. A fixed part may take over the visible contour after a move. Unchanged marks give no evidence about a hidden edit.
 
