@@ -1,5 +1,7 @@
 # Photo folder to an approved 3D guide file
 
+Use this route for an approved line master and [frozen panel cuts](frozen.md). For independent modelling from photos, start with [the exterior study](shape.md) or [live surfaces](live.md). Those routes let the agent iterate directly.
+
 The agent handles input preparation, measurement and file generation. The user's only routine intervention is a decision on the displayed 3D line revision. Never send their photos elsewhere. Use public vehicle identifiers to find missing dimensions, official trim specifications and additional views. Keep references, variant differences and access rights explicit. Use the user's language for the review.
 
 ## First pass

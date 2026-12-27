@@ -11,6 +11,70 @@ from shape import identity
 from shape_change import compare, residuals, warning
 
 
+_FOLD_OPENING = np.deg2rad(30)
+
+
+def _normals(points, quads):
+    a, b, c, d = points[quads].transpose(1, 0, 2)
+    n = np.cross(c - a, d - b)
+    return n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+
+
+def _adjacent(quads, size):
+    # Match undirected edges by vertex ID. Only two incident faces define a hinge.
+    a, b = quads.ravel(), np.roll(quads, -1, axis=1).ravel()
+    key = np.minimum(a, b) * size + np.maximum(a, b)
+    order = np.argsort(key, kind="stable")
+    starts = np.flatnonzero(np.r_[True, np.diff(key[order]) != 0, True])
+    pairs = starts[:-1][np.diff(starts) == 2]
+    i, j = order[pairs], order[pairs + 1]
+    # Express both normals with consistent winding even for hand-authored quads.
+    return i // 4, j // 4, np.where(a[i] == b[j], 1, -1), key[i]
+
+
+def _fold_hint(before, part):
+    """Count suspect source faces once and identify a shared edge when available."""
+    old, new, q = before.points, part.points, part.quads
+    bad = squareness(new, q) <= 0
+    n0, n1 = _normals(old, q), _normals(new, q)
+    turn = (n0 * n1).sum(1)
+    flipped = np.flatnonzero(turn < -np.cos(_FOLD_OPENING))
+    if len(flipped):
+        # A congruent face can simply have rotated. Check all four sides and
+        # both diagonals, then let the shared-edge test catch a rigid flap.
+        u, v = np.triu_indices(4, 1)
+        faces = q[flipped]
+        a, b = faces[:, u], faces[:, v]
+        d0 = np.linalg.norm(old[a] - old[b], axis=2)
+        d1 = np.linalg.norm(new[a] - new[b], axis=2)
+        bad[flipped] |= ~np.isclose(d0, d1).all(1)
+
+    i, j, sign, edges = _adjacent(q, len(new))
+
+    def opening(n):
+        # A flat sheet opens 180 degrees. Overlapping faces open zero.
+        return np.arccos(np.clip(-sign * (n[i] * n[j]).sum(1), -1, 1))
+
+    # Require substantial closure even for a crease already near the cutoff.
+    # Leave a small margin for roundoff at zero opening after a rigid turn.
+    hinges = np.flatnonzero(opening(n1) + 1e-7 < np.minimum(_FOLD_OPENING, opening(n0) / 2))
+    detail = {}
+    if len(hinges):
+        # Point to the face that turned farther from its original normal.
+        a, b = i[hinges], j[hinges]
+        swap = turn[a] > turn[b]
+        primary = np.where(swap, b, a)
+        bad[primary] = True
+        face = int(primary[0])
+        edge = divmod(int(edges[hinges[0]]), len(new))
+        detail = dict(neighbor=int(a[0] if swap[0] else b[0]), edge=list(edge))
+    elif bad.any():
+        face = int(np.flatnonzero(bad)[0])
+    else:
+        return None
+    return dict(part=part.name, folded=int(bad.sum()), face=face, **detail)
+
+
 class Probe:
     """Keep triangle selection and stationary screen extrema while varying an artist's own vertices."""
 
@@ -109,7 +173,7 @@ class Probe:
         return np.concatenate(result)
 
     def review(self, points, *, limit=3):
-        """Rebuild a separate snapshot. Check full guide projections and local quad corners."""
+        """Rebuild a snapshot and check guide projections, quad corners and changes in orientation."""
         check(type(limit) is int and limit >= 0, "Use a nonnegative integer limit")
         P = self._validate(points)
         candidate = copy(self._source)
@@ -121,10 +185,9 @@ class Probe:
             parts[name] = part = replace(before, points=P[s].copy())
             if name in self._mirrored:
                 parts[name + "~"] = body_sketch.reflected(part)
-            score = squareness(part.points, part.quads)
-            bad = np.flatnonzero(score <= 0)
-            if len(bad):
-                folds.append(dict(part=name, folded=len(bad), face=int(bad[0])))
+            hint = _fold_hint(before, part)
+            if hint:
+                folds.append(hint)
         cases = candidate._guides(self._views, features=True)
         check(identity(cases, self._views, candidate._dimensions) == self._evidence,
               "Guide photo or camera changed. Start a new probe.")

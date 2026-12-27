@@ -5,11 +5,11 @@ description: Design, build, correct or audit editable Blender vehicles from phot
 
 # Build the specific vehicle
 
-Use `python -B <skill>/scripts/car.py ACTION input.json new_folder --compact`. Inspect the named image. Work on copies. Blender metres, geometry mm, nose −X, right +Y, ground Z=0.
+Use `python -B <skill>/scripts/car.py ACTION input.json new_folder --compact`. Exit 2 means inspect the report and named image. Work on saved copies. Keep private photos local. Blender metres, geometry mm, nose −X, right +Y, ground Z=0.
 
 **Fast script path** · Add `scripts` to `PYTHONPATH`. Use [Guides](references/photo-guides.md) for matches and `pick()` on skins. [Fit rails](references/rail-residual.md) with your own controls. Give NumPy patches to [Study](references/mesh-study.md). Use `contact_sheet()`, `diagnose(2)`, `probe("Hood")` for local trials and `topology()` in one process. Save with `save_blend("Body.blend")`.
 
-**Live plan** · Run [converge](references/loop.md) on the first usable body. Reuse its best net. Inspect `never_read`, local crease errors and paired shots with parts fitted. Check shoulders across the door gap and taper at both ends. Use `critique` to decide the next edit.
+**Live plan** · Run [converge](references/loop.md) on the first usable body. Reuse its best net. Inspect `never_read`, local crease errors and paired shots with parts fitted. Check shoulders across the door gap and taper at both ends. Use `critique` to decide the next edit. Revert a worse trial.
 
 **Whole shell** · [Worked route](references/shape.md)
 
@@ -20,10 +20,11 @@ Use `python -B <skill>/scripts/car.py ACTION input.json new_folder --compact`. I
 
 | Local task | Read only this |
 |---|---|
+| Package, elevations or interior | [Registered designs](references/designs.md) · [Ortho](references/ortho.md) · [Cabin](references/cabin.md) |
 | Scripted patches, arch loops, camera rays | [Artist tools](references/artist.md) |
 | Ambiguous ridge or recess | [Relief](references/relief.md) · [Optional photo cues](references/cues.md) |
 | Guide network and topology | [Live](references/live.md) · [Flow](references/topology.md) |
 | Existing assembly | [Joints](references/shape-joints.md) · [Structure](references/structure.md) · [Checks](references/verification.md) |
 | Detail or export | [Part atlas](references/atlas/index.md) · [Delivery](references/production.md) · [Tools](references/tools.md) |
 
-Keep observations, inferences and unknowns separate. PASS covers measured checks only. Never infer photographic equivalence or production readiness from a score.
+Keep observations, authored choices and unknowns separate. Preserve check views and tolerances. PASS covers measured checks only. Report missing work. Never infer photographic equivalence or production readiness from a score.

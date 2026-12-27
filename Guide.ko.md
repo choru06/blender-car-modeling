@@ -6,7 +6,7 @@
 
 큰 외형을 맞춘 뒤에도 램프와 범퍼가 달라 보이면 소등 상태에서 검은 띠의 끝점, 번호판 윗면과 아랫면, 슬롯 두께를 확인한다. 사진에서 지정한 센서나 몰딩 위치는 `Guides.pick(view, pixels, sheet)`으로 선택한 외판에 옮겨 본다. 빗나간 점을 가장자리로 밀어 넣지 않는다. 다른 각도에서도 같은 부품에 놓이는지 확인하고, 좌우가 다른 충전구와 덮개처럼 움직이는 곳은 장식까지 붙인 뒤 다시 열어 본다.
 
-앞뒤 아치나 유리선만 다듬을 때는 [RailResidual](blender-car-modeling/references/rail-residual.md)에 직접 고른 선을 넣는다. 바퀴 중심과 아치 양끝을 고정하고 꼭대기 높이, 어깨 폭 등 소수의 변수만 조절한다. 실제 시험에서 작업용 사진이 한 장인 앞 아치는 그 사진과 가까워졌지만 별도 시점의 P95가 2.22에서 2.83px로 늘었다. 두 각도로 작업한 뒤 아치는 다른 두 장의 P95가 8.57에서 7.73px로 줄었다. 단위는 사진 폭 1,000px 기준이며 이 수치는 외곽선 일부만 측정한 사례다. 작업용 사진 한 장의 개선만으로 폭과 깊이를 함께 바꾸지 않는다.
+앞뒤 아치나 유리선만 다듬을 때는 [RailResidual](blender-car-modeling/references/rail-residual.md)에 직접 고른 선을 넣는다. 바퀴 중심과 아치 양끝을 고정하고 꼭대기 높이, 어깨 폭 등 소수의 변수만 조절한다. 직접 설정한 최적화로 작업용 사진 한 장을 따라가면 그 사진에는 잘 맞아도 앞 아치의 다른 각도 오차가 늘었다. 같은 입력에서 `propose()`는 이 수정을 보류했다. 두 시점의 뒤 아치에서는 어깨가 최대 3.37mm 움직였고, 별도 사진 두 장의 15개 지점에서 P95가 8.57에서 8.11로 줄었다. 단위는 사진 폭 1,000px 기준이며 한 부위의 사례다.
 
 `Study.diagnose(2)`는 전체 가이드 점수와 먼저 살펴볼 두 지점을 돌려준다. 부품명, 소유 그룹, 입력 패치 내부의 정점 번호, 화면상 수정 방향을 확인한다. 개별 샘플이 필요할 때만 `samples=True`를 추가한다. 좌표계를 다시 짜거나 판정용 렌더를 매번 띄우지 않아도 된다.
 
@@ -161,12 +161,12 @@ python -B $T study ./quarter-test --compact
 
 ## 재현
 
-Windows의 Blender 5.3.1과 Python 3.14에서 시험했다. 호스트 Python에 NumPy, OpenCV, SciPy가 필요하다. Pillow가 있으면 일부 광학 메타데이터를 읽는다. 검증 패키지는 pytest도 사용한다.
+Windows의 Blender 5.3.1과 Python 3.14에서 시험했다. 아래는 저장소 루트에서 실행한다. 새 폴더에 결과를 남긴다.
 
 ~~~powershell
-$T = "$HOME/.codex/skills/blender-car-modeling/scripts/car.py"
-python -B $T doctor
-python -B run_suite.py regression-clean
+python -m pip install -r requirements-dev.txt
+python -B ./blender-car-modeling/scripts/car.py doctor
+python -B run_suite.py --lean regression-clean
 ~~~
 
-두 번째 명령은 검증용 ZIP을 푼 폴더에서만 실행한다. 회귀 검사는 정답이 알려진 수치·블렌더 예제와 고의 오류를 포함한다. 실제 자동차의 제조 공차, 모든 반사 오인, 완전 자동 3D 복원, G2·G3 전역 연속성을 보증하지 않는다. 리뷰 HTML은 사진을 포함하므로 공유할 때 주의한다.
+`--lean`은 단계별 임시 파일을 지우고 로그와 소요 시간을 보존한다. 생성한 모든 예제가 필요하면 이 옵션을 뺀다. 회귀 검사는 정답이 알려진 수치·블렌더 예제와 고의 오류를 포함한다. 실제 자동차의 제조 공차, 모든 반사 오인, 완전 자동 3D 복원, G2·G3 전역 연속성을 보증하지 않는다. 리뷰 HTML은 사진을 포함하므로 공유할 때 주의한다.

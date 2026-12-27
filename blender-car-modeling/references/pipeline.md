@@ -2,7 +2,7 @@
 
 For a new vehicle start with [evidence, primary forms and matched views](shape.md). Use the following curve-driven workflow when the chosen control representation is a live network. For a hand-built Blender asset return to the same marked images with `shape --blend`. The timing and tolerance examples below are historical targets. Set project budgets using the actual camera uncertainty and shot resolution.
 
-Version 2.27. Tested with Blender 5.3.1. Entry point: `python -B <skill>/scripts/car.py <tool>`. Run `doctor` once. All commands are in the [command guide](tools.md).
+Tested with Blender 5.3.1. Entry point: `python -B <skill>/scripts/car.py <tool>`. Run `doctor` once. All commands are in the [command guide](tools.md).
 
 The goal is a car that other people can use for film, games and product pictures: right proportions, crisp lines, calm sheets, real gaps, parts of their own, an interior behind the glass. Not a draft that looks like one.
 

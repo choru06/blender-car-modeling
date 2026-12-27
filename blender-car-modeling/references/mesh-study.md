@@ -32,7 +32,7 @@ print(s.topology(), s.diagnose(2))
 
 Only the submitted geometry is measured. Review runs without Blender, fitting or subdivision.
 
-With a single guide photo, test one well-constrained parameter at a time. Keep depth or width fixed if the ray cannot distinguish them. In a two-arch study the one-view front rail fit reduced its guide P95 from 2.09 to 1.34 but increased a separate view's P95 from 2.22 to 2.83. The two-view rear rail reduced separate P95 from 8.57 to 7.73. All values use a width of 1000 pixels. These are local trials on already drawn rails. Never promote a candidate on the guide score alone.
+With a single guide photo, test one well-constrained parameter at a time. Keep depth or width fixed if the ray cannot distinguish them. In a two-arch study, unconstrained manual fits on existing rails gave these P95 errors per 1000 pixels of image width. The one-view front fit improved its guide from 2.09 to 1.34 while a separate view worsened from 2.22 to 2.83. The two-view rear fit improved a separate view from 8.57 to 7.73. Both trials bypassed [`RailResidual.propose()`](rail-residual.md), which refuses single-guide input. Never promote a candidate on the guide score alone.
 
 ## Try one region repeatedly
 
@@ -50,6 +50,17 @@ print(report["changed"], report["folds"], report["first"])
 Use the residual vector inside your own parameter loop. It follows guide, feature and mark order. Positive is right or down, the opposite sign from the corrective shift in `diagnose`. A miss is NaN. Never discard missed samples to improve a score. A fixed part may take over the visible contour after a move. Unchanged marks give no evidence about a hidden edit.
 
 The probe snapshots the assembly and cameras. It reuses the projected extrema of stationary parts. Move every affected seam partner together. A mirror follows its source automatically. Keep centre vertices on the symmetry plane. If a side-filtered triangle crosses the centre, start a new study. Use `review` to re-evaluate the full guide assembly on a separate candidate, check the edited faces and name local losses. It never reads check marks or adopts the result. A changed external guide camera or image invalidates the comparison. Before saving, inspect the candidate overlay and test the whole body against independent views, joins and reflections.
+
+### Check folds even when the guide is unchanged
+
+`changed`, `regressions` and `first` describe guide samples only. Always inspect `report["folds"]` separately, even with `limit=0`. Moving the last row of a two-quad strip from Y = 10 to 1 mm across the middle row at 5 mm can leave the near outline and all eight right angles intact. For rows at Y = 0, 5, 1 mm, inspect face 1 against `neighbor` 0 along `edge` [2, 3].
+
+Only `review()` runs the orientation checks. It reports one example per affected source `part`. `folded` counts distinct flagged faces. `face`, `neighbor` and the two vertex IDs in `edge` are zero-based and local to the input patch. Mirrors share the source warning.
+
+- A flat or folded corner still flags the quad. A normal turning more than 150° from the probe snapshot also flags it if a side or diagonal changed length. This lets a rigidly rotated face pass.
+- At an edge shared by two quads, the opening is 180° for a flat sheet and 0° when folded back onto itself. If it drops below 30° and below half its original value, the report points to the face that turned farther, its neighbor and the shared edge. This catches rigid flaps and tolerates small edits to sharp creases.
+
+Treat these as local warnings. An intentional new tight return can trigger one. An isolated face that keeps all six lengths can look like a rigid turn. The checks do not detect every intersection, test nonmanifold hinges, compare separate patches across seams or assess the subdivided surface.
 
 ## Save once after review
 

@@ -1,6 +1,6 @@
 # Check what the artist will actually receive
 
-This local extension targets v2.27. Keep the reference model and the proposed edit in separate folders. Use a small region, one unedited comparison and a different view when deciding whether to accept a change.
+Keep the reference model and the proposed edit in separate folders. Use a small region, one unedited comparison and a different view when deciding whether to accept a change.
 
 ## Reference lines
 
@@ -22,9 +22,9 @@ Inspect the adjacent panels, the cross section and a second angle. For broad sur
 }
 ~~~
 
-Direction is relative to the outward panel normal. With a named kind, use nonnegative magnitudes in degrees. `ridge` is raised and `hollow` is recessed. `auto` estimates a sign from the initial cage, so it is unsuitable as proof. Without a kind, v2.28 uses a signed angle. For example, `{"turn_deg":-7}` and `{"turn_deg":7,"turn_kind":"hollow"}` both request an inward turn. The last matching rule wins. Split a run at a real inflection. A height step uses its own controls.
+Direction is relative to the outward panel normal. With a named kind, use nonnegative magnitudes in degrees. `ridge` is raised and `hollow` is recessed. `auto` estimates a sign from the initial cage, so it is unsuitable as proof. Without a kind, use a signed angle. For example, `{"turn_deg":-7}` and `{"turn_deg":7,"turn_kind":"hollow"}` both request an inward turn. The last matching rule wins. Split a run at a real inflection. A height step uses its own controls.
 
-`strength` estimates changes from fitted light on each photo. The same file or camera centre cannot supply two votes. Keep reference images distinct and select genuinely different angles. For each section the tool needs at least four station samples per view, sufficient sensitivity to a turn, a target of at least 1.5° and twice the estimated uncertainty, and an overlapping pair of supporting views for at least half the strong sections. A conflicting strong sign, an opposite explicit request, a step, or a crowded run holds the change. See `turns.json`. These thresholds are heuristics. The same light model may be wrong in multiple photos. The opinion never certifies a shape.
+`strength` estimates changes from fitted light on each photo. The same file or camera centre cannot supply two votes. Keep reference images distinct and select genuinely different angles. Each supporting pair needs at least four shared stations with viewing rays at least 8° apart. The tool checks for sufficient sensitivity to a turn, a target of at least 1.5° and twice the estimated uncertainty, and an overlapping pair of supporting views for at least half the strong sections. A conflicting strong sign, an opposite explicit request, a step, or a crowded run holds the change. See `turns.json`. These thresholds are heuristics. The same light model may be wrong in multiple photos. The opinion never certifies a shape.
 
 Inspect `signed_sections` from the full `live` build. It samples outward normals on the actual post-roll sheets near both flanks, about 9 mm from the line. `TURN_REVERSED` flags a majority reversal. `TURN_UNCONFIRMED` marks weak, mixed or sparse profiles. Look for thin lips and neighbouring surfaces in that band. Inspect the painted highlight after changing a crease radius.
 

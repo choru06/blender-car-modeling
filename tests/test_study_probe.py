@@ -119,6 +119,78 @@ def test_probe_guardrails_and_fold_location(tmp_path):
         p.review(p.points, limit=-1)
 
 
+@pytest.fixture
+def strip_study(tmp_path):
+    return make(tmp_path, dict(TOP, features=dict(rim=dict(edge="down", mark=[[160, 100]]))))
+
+
+def test_review_finds_reversed_strip_with_unchanged_guide(strip_study):
+    strip_study.grid(grid([-450, 450], [0, 5, 10]), [0, 0, 1], "skin")
+    p = strip_study.probe("skin")
+    q = p.points.copy()
+    q[-2:, 1] = 1
+    np.testing.assert_array_equal(p.residuals(q), [0.0])
+    candidate, report = p.review(q, limit=0)
+    assert candidate.topology() == {}  # Both faces still have four right angles.
+    assert report["changed"] == report["regressions"] == 0
+    assert report["folds"] == [dict(part="skin", folded=1, face=1, neighbor=0, edge=[2, 3])]
+    assert not p.review(p.points)[1]["folds"]
+
+
+def test_review_checks_shared_edge_even_when_neither_face_reverses(strip_study):
+    strip_study.grid(grid([-450, 450], [0, 5, 10]), [0, 0, 1], "skin", mirror=True)
+    p = strip_study.probe("skin")
+    q = p.points.copy()
+    q[[0, 1, 4, 5], 2] += 50  # Two ~84 degree turns in opposite directions.
+    _, report = p.review(q)
+    fold, = report["folds"]
+    assert fold["part"] == "skin" and fold["edge"] == [2, 3]
+    assert {fold["face"], fold["neighbor"]} == {0, 1}
+
+
+def test_review_uses_shared_vertex_ids_for_congruent_flaps(strip_study):
+    sheet = grid([-450, 0, 450], [0, 5, 10])
+    # Adjacent rows are nonconsecutive in the face list. Face 2 has reversed winding.
+    strip_study.add("skin", sheet.reshape(-1, 3), [[0, 1, 4, 3], [1, 2, 5, 4], [6, 7, 4, 3], [4, 5, 8, 7]])
+    p = strip_study.probe("skin")
+    q = p.points.copy()
+    q[-3:, 1] = 0
+    assert p.review(q)[1]["folds"] == [dict(part="skin", folded=2, face=2, neighbor=0, edge=[3, 4])]
+
+
+def test_review_distinguishes_isolated_reversal_from_rigid_rotation(strip_study):
+    strip_study.grid(grid([-450, 450], [0, 5]), [0, 0, 1], "skin")
+    p = strip_study.probe("skin")
+    rotated = p.points * [1, -1, -1] + [25, 10, 1600]
+    assert not p.review(rotated)[1]["folds"]
+    q = p.points.copy()
+    q[-2:, 1] = -4
+    assert p.review(q)[1]["folds"] == [dict(part="skin", folded=1, face=0)]
+
+
+def test_review_preserves_authored_crease_and_rigid_turn(strip_study):
+    sheet = grid([-450, 450], [0, 5, 1])
+    sheet[-1, :, 2] += 1
+    strip_study.grid(sheet, [0, 0, 1], "crease")
+    p = strip_study.probe("crease")
+    q = p.points.copy()
+    q[-2:, 2] += 0.2
+    assert not p.review(q)[1]["folds"]
+    assert not p.review(p.points * [1, -1, -1] + [5, 10, 1600])[1]["folds"]
+    q[-2:, 2] = 800  # Closing the remaining gap now makes the strip overlap.
+    assert p.review(q)[1]["folds"][0]["edge"] == [2, 3]
+
+
+def test_small_crease_adjustment_across_cutoff_is_not_a_fold(strip_study):
+    sheet = grid([-450, 450], [0, 5, 1])
+    sheet[-1, :, 2] += 4 * np.tan(np.deg2rad(31))
+    strip_study.grid(sheet, [0, 0, 1], "crease")
+    p = strip_study.probe("crease")
+    q = p.points.copy()
+    q[-2:, 2] = 800 + 4 * np.tan(np.deg2rad(29))
+    assert not p.review(q)[1]["folds"]
+
+
 def test_aliased_holdout_cannot_enter_cache(tmp_path):
     s=make(tmp_path,dict(TOP,features=dict(test=dict(edge="up",mark=[[150,0]]))),TOP)
     s.grid(grid([-90,90],[0,30]),[0,0,1],"sill")
