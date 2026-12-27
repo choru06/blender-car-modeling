@@ -7,9 +7,21 @@ description: Design, build, correct or audit editable Blender vehicles from phot
 
 Use `python -B <skill>/scripts/car.py ACTION input.json new_folder --compact`. Exit 2 means inspect the report and named image. Work on saved copies. Keep private photos local. Blender metres, geometry mm, nose −X, right +Y, ground Z=0.
 
-**Fast script path** · Add `scripts` to `PYTHONPATH`. Use [Guides](references/photo-guides.md) for matches and `pick()` on skins. [Fit rails](references/rail-residual.md) with your own controls. Give NumPy patches to [Study](references/mesh-study.md). Use `contact_sheet()`, `diagnose(2)`, `probe("Hood")` for local trials and `topology()` in one process. Save with `save_blend("Body.blend")`.
+**Start at the mesh.** For calibrated photos put `scripts` on the host `PYTHONPATH`. Reuse the projection, topology and export helpers in your own modelling code. This takes a positive-Y half panel in mm.
 
-Compare `probe.review(points)` motion with each camera's `response`. If only one angle changes, verify depth with another guide or a measured section.
+~~~python
+from mesh_study import Study
+s = Study("given.json")  # dimensions and guide views
+s.grid(hood_rows, [0, 0, 1], name="Hood", mirror=True)
+# Add other panels with grid() or s.add(name, points, quads, role=...).
+print(s.diagnose(2), s.topology())
+s.review_sheet("pass1")
+s.save_blend("Body.blend")
+~~~
+
+**Already in Blender?** Run `shape given.json pass1 --blend Body.blend --sheet --compact`. Open [sheet.jpg](references/image-review.md). Fix the worst visible defect and repeat in a new folder with `--previous pass1`. Inspect the same crop and another angle. Check for a different supporting part before moving a contour. Keep the final verification views separate.
+
+**Fast edits** · Use [Guides](references/photo-guides.md) for matches, [fit rails](references/rail-residual.md) with your controls and [probe](references/mesh-study.md) one panel at a time. Compare `probe.review(points)` motion with each camera's `response`. If only one angle changes, verify depth from a second guide or a measured section.
 
 **Live plan** · Run [converge](references/loop.md) on the first usable body. Reuse its best net. Inspect `never_read`, local crease errors and paired shots with parts fitted. Check shoulders across the door gap and taper at both ends. Use `critique` to decide the next edit. Revert a worse trial.
 

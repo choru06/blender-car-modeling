@@ -20,9 +20,22 @@ A Codex skill for building and checking editable vehicles in Blender. [Agent ins
 | 관측 고정 | `aim`, `mark` | 카메라와 확대 전 원본의 픽셀을 확인하고 기준을 고정한다. |
 | 큰 외형 수정 | `shape` | 직접 설계한 패치나 기존 Blender 모델을 같은 각도에서 비교한다. 형상 보정은 허용한 방향과 범위에서만 제안한다. |
 | 빠른 국부 수정 | [`Study.probe`](blender-car-modeling/references/mesh-study.md#try-one-region-repeatedly), [`RailResidual.propose`](blender-car-modeling/references/rail-residual.md) | 고정된 부분은 재사용하고 지정한 패치나 선의 변화만 시험한다. 검증 사진은 수정에 쓰지 않는다. |
+| 수정 전후 비교 | [`shape --sheet`](blender-car-modeling/references/image-review.md) | 고정 카메라의 실루엣, 깊이 변화, 경계와 문제 부위 확대를 한 장에 모은다. |
 | 구조와 표면 확인 | [경계](blender-car-modeling/references/shape-joints.md), `relief`, `structure`, `audit` | 연결부와 실제 틈, 음각·양각, 이동 범위와 셰이딩을 따로 확인한다. |
 
 빠른 반복에는 `"preview":false,"storage":"report"`를 쓴다. `shape --previous`는 이전 결과와 같은 점을 대조한다. 전체 오차가 줄어도 새로 틀어진 점이나 사라진 점부터 확인한다. `finished=false`는 가려진 단면, 유리 두께, 반사와 개폐 간섭 같은 판단이 남아 있다는 뜻이다.
+
+## 실차와 모델을 한 장에서 검토하기
+
+카메라와 제원이 있는 [기준 파일](blender-car-modeling/references/shape.md#freeze-the-drawing)을 쓰면 별도 렌더 장면 없이 검사할 수 있다. 작업 사진과 마지막으로 확인할 사진은 서로 다른 파일에 둔다.
+
+~~~powershell
+$T = './blender-car-modeling/scripts/car.py'
+python -B $T shape given.json before --blend First.blend --sheet --compact
+python -B $T shape given.json after --blend Body.blend --sheet --previous before --compact
+~~~
+
+`after/sheet.jpg`에서 이전에 지적된 부위와 현재 가장 큰 오류를 확인한다. 범퍼가 끝난 다음 측정선이 휠 아치를 가리키면 `FORM_SUPPORT_JUMP`가 두 부품을 알려 준다. 부품의 끝점과 가려진 영역부터 확인한다. 직접 그린 실루엣, 외부 마스크, GrabCut 자동 분할을 쓸 수 있다. 자동 분할은 자동차 밑 그림자까지 잡을 수 있어 보조 자료로만 표시한다. [같은 각도와 크기로 비교하는 방법](Guide.ko.md#opencv로-수정-전후를-한-장에-비교하기)
 
 ## 작업에 맞는 경로 고르기
 

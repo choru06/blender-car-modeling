@@ -350,7 +350,7 @@ def job(a, folder):
         if any((a.trial,a.registration,a.request,a.controls,a.hints)):
             raise ValueError("shape takes a design JSON, optional --blend and --previous")
         from shape import run
-        return run(src,folder,background,a.blend,a.previous)
+        return run(src, folder, background, a.blend, a.previous, sheet_mode=getattr(a, "sheet", False))
     if tool in ("study", "infer"):
         if any((a.blend, a.trial, a.registration, a.request, a.controls, a.previous)):
             raise ValueError(tool + " uses a fresh output directory")
@@ -571,7 +571,8 @@ def compact(gate):
     if gate.get("codes"):
         blocking = ("SHEET_CROSS", "TURN_REVERSED", "SHEET_HOLLOW", "CANNOT_OPEN", "OPEN_INTERSECTION",
                     "PULL_LAYOUT", "FOLDED_QUAD", "SHEET_NICKED", "SHEET_BLOTCHED", "SHEET_WAVY",
-                    "LINE_LOST", "CREASE_ELSEWHERE", "TURN_BREAKS", "FORM_CHECK_WORSE", "FORM_REGRESSION")
+                    "LINE_LOST", "CREASE_ELSEWHERE", "TURN_BREAKS", "FORM_SUPPORT_JUMP", "FORM_MASK_WORSE",
+                    "FORM_CHECK_WORSE", "FORM_REGRESSION")
         codes = gate["codes"]
         short["codes"] = ([k for k in blocking if k in codes] + [k for k in codes if k not in blocking])[:3]
     focus = short["first"] if "first" in short else (b.get("first") or b.get("missing"))
@@ -666,6 +667,7 @@ def main():
     parser.add_argument("--registration", type=Path)
     parser.add_argument("--request", type=Path)
     parser.add_argument("--previous", type=Path)
+    parser.add_argument("--sheet", action="store_true", help="shape: one registered OpenCV comparison and a projection cache")
     parser.add_argument("--fetch", action="store_true", help="references only. Download explicitly named public Commons photos")
     verbosity = parser.add_mutually_exclusive_group()
     verbosity.add_argument("--full", action="store_true", help="Print the complete result summary")
@@ -685,6 +687,8 @@ def main():
         parser.error("--fetch applies only to references")
     if a.cage_only and a.action != "live":
         parser.error("--cage-only applies only to live")
+    if a.sheet and a.action != "shape":
+        parser.error("--sheet applies only to shape")
     if a.action == "doctor":
         return doctor(a.blender)
     if a.action == "study":

@@ -7,11 +7,13 @@ and reciprocal distance for a calibrated camera. Coplanar ties favour the last f
 import numpy as np
 
 
-def visible(xy, z, tri, size, side=None):
+def visible(xy, z, tri, size, side=None, *, return_depth=False):
     """Return a triangle index at each pixel centre, or -1 outside the mesh.
 
     z must increase towards the viewer. side, if supplied, is a per-vertex
     signed filter in world space used to hide a distant mirrored door.
+    With return_depth, also return the winning interpolated z in the input
+    convention (including reciprocal depth), with -inf for empty pixels.
     """
     w, h = size
     best = np.full(h * w, -np.inf)
@@ -59,4 +61,5 @@ def visible(xy, z, tri, size, side=None):
             np.maximum.at(best, pixels, value)
             win = value == best[pixels]
             ids[pixels[win]] = f[win] + offset
-    return ids.reshape(h, w)
+    ids = ids.reshape(h, w)
+    return (ids, best.reshape(h, w)) if return_depth else ids

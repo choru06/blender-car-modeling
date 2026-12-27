@@ -179,7 +179,7 @@ def difference(previous, current, digest, issues):
     return comparison
 
 
-def run(src, dst, background, blend=None, previous=None):
+def run(src, dst, background, blend=None, previous=None, *, sheet_mode=False):
     spec, base = read(src), src.parent
     check(
         set(spec)
@@ -203,9 +203,16 @@ def run(src, dst, background, blend=None, previous=None):
             "envelope",
             "geometry_frame",
             "preview",
+            "sheet",
         },
         "Unknown shape option",
     )
+    board = spec.get("sheet", sheet_mode)
+    check(type(board) is bool or isinstance(board, dict), "sheet takes true, false or review options")
+    use_sheet = sheet_mode or isinstance(board, dict) or board is True
+    if use_sheet:
+        from review_sheet import render, turnaround
+
     storage = spec.get("storage", "lean")
     check(storage in ("lean", "report", "full"), "storage must be lean, report or full")
     choice = [k for k in ("sketch", "geometry", "live") if k in spec]
@@ -273,7 +280,7 @@ def run(src, dst, background, blend=None, previous=None):
     issues = []
     if not views:
         scale = 1050000 / d["length"]
-        views = {"side": dict(ortho="side", size=[1216, 540], origin=[608, 470], px_per_m=scale)}
+        views = turnaround(d) if use_sheet else {"side": dict(ortho="side", size=[1216, 540], origin=[608, 470], px_per_m=scale)}
         flag(
             issues,
             "FORM_NO_REFERENCE",
@@ -292,7 +299,7 @@ def run(src, dst, background, blend=None, previous=None):
         "preview takes true, false or view names",
     )
     selected = cases if preview is True else ([q for q in cases if q[0] in preview] if preview else [])
-    check(selected or any(q[4] for q in cases), "Marks or a preview are needed to review the shape")
+    check(use_sheet or selected or any(q[4] for q in cases), "Marks or a preview are needed to review the shape")
     rows = evaluate(data["points"], cases)
     original = scores(rows)
     corrections = None
@@ -389,7 +396,28 @@ def run(src, dst, background, blend=None, previous=None):
             )
     width = spec.get("board_width", 720)
     check(type(width) is int and 160 <= width <= 2048, "board_width must be 160..2048")
-    images = sheet(data, selected, rows, dst, width)
+    inspection = None
+    if use_sheet:
+        config = dict(board) if isinstance(board, dict) else {}
+        if isinstance(preview, list):
+            config.setdefault("views", preview)
+        inspection = render(dst, data, cases, rows, digest, config, base, previous)
+        images = []
+        if inspection["transfers"]:
+            suspect = inspection["transfers"][0]
+            flag(issues, "FORM_SUPPORT_JUMP", location(suspect),
+                 "A neighboring scan changed support abruptly. Check the panel end and visibility before moving a part.",
+                 "REVIEW", index=suspect["index"], support_part=suspect["part"], other_part=suspect["other_part"])
+        for name in inspection["mask_worse"]:
+            flag(issues, "FORM_MASK_WORSE", name,
+                 "Mask overlap or boundary distance worsened. Inspect the silhouette and mask before adopting the edit.",
+                 "REVIEW")
+        for name in inspection["unverified_masks"]:
+            flag(issues, "FORM_MASK_UNCHECKED", name,
+                 "GrabCut can include road shadows or other cars. Inspect and replace with a verified mask for scoring.",
+                 "REVIEW")
+    else:
+        images = sheet(data, selected, rows, dst, width)
     if spec.get("blender") and blend:
         check(
             corrections is not None,
@@ -434,7 +462,7 @@ def run(src, dst, background, blend=None, previous=None):
         location(r)
         + " "
         + (str(r["missed"]) + " missed" if r["missed"] else str(r["peak"]) + " /1000 " + r["sense"])
-        + (" @ " + r["support_part"] if r["state"] == "OUTSIDE" and r.get("support_part") else "")
+        + (" @ " + r["support_part"] if (r["state"] == "OUTSIDE" or use_sheet) and r.get("support_part") else "")
         for r in rank[:3]
     ]
     priority = [
@@ -447,6 +475,13 @@ def run(src, dst, background, blend=None, previous=None):
         or i["code"] in ("FORM_FOLDED", "FORM_NATIVE", "FORM_CHECK_WORSE", "FORM_REGRESSION", "FORM_ENVELOPE")
     ]
     first = (priority + first)[:3]
+    if inspection and inspection["transfers"]:
+        s = inspection["transfers"][0]
+        first.insert(0, f'{location(s)} #{s["index"]} check support: {s["other_part"]} -> {s["part"]}')
+    if inspection and inspection["mask_worse"]:
+        first.insert(0, "Inspect mask regression in " + ", ".join(inspection["mask_worse"]))
+    if inspection and inspection["unverified_masks"]:
+        first.insert(1, "Verify automatic masks in " + ", ".join(inspection["unverified_masks"]))
     if native and native.get("file"):
         first.insert(0, native["file"] + " " + str(len(native["edited"])) + " meshes")
     status = result(issues)
@@ -479,9 +514,12 @@ def run(src, dst, background, blend=None, previous=None):
             topology=topo,
             profile=stats,
             first=first,
-            look_at=["board.jpg"] if images else ["report.json"],
+            look_at=["sheet.jpg"] if inspection else (["board.jpg"] if images else ["report.json"]),
             next="Resolve the major volume and opening errors, then recheck at the same angles.",
         ),
     )
+    if inspection:
+        review["sheet"] = dict(file="sheet.jpg", details="sheet.json", paired=inspection["paired"],
+                               use=inspection["use"], views=list(inspection["views"]), focus=inspection["focus"])
     write(dst / "report.json", review)
     return review

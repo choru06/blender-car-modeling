@@ -7,6 +7,7 @@ Start with `--compact` for console output. Read report.json when the short reply
 | `references list.json photos --compact` | [Reference selection](shape.md#collect-and-select), source tracking, missing angles, optional map subsets and verified reuse. Add `--fetch` only for named public Commons files. |
 | `mark rough.json marks --compact` | [Image-only edges](shape.md#freeze-the-drawing) for review before comparing models. Keep the original corners when uncertain. |
 | `shape pass.json q2 --previous q1 --compact` | [Exterior study](shape.md) from authored rails, saved geometry or live sheets. Use `--blend car.blend` for a native asset. Optional [joint checks](shape-joints.md). |
+| `shape given.json q2 --blend Body.blend --sheet --previous q1 --compact` | [Single OpenCV sheet](image-review.md) for fixed views, mask differences, part changes, axial depth and paired defect crops. Omit `--previous` for the first sheet. |
 | `cues selection.json views --compact` | [Scan, infer or query](cues.md). Read one contact sheet or a short answer from a saved view. Optional estimators use local weights. |
 | `relief check.json section --compact` | [Recess or raised feature](relief.md). Compare master surfaces, registered ties, local reflections or map profiles. |
 | `atlas "wheel arch" --compact` | Search [one illustrated case](atlas/index.md) by an English or Korean part name. Local PNG and open OBJ patch. No job folder. |

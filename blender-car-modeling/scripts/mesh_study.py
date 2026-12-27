@@ -112,6 +112,15 @@ class Study:
 
         return Probe(self, names)
 
+    def review_sheet(self, folder, previous=None, *, width=720, views=None, masks=None, cache=True, limit_mm=12):
+        """One fixed-camera guide board with silhouette, surface and depth checks. No Blender launch."""
+        from review_sheet import study
+
+        options = dict(width=width, masks={} if masks is None else masks, cache=cache, limit_mm=limit_mm)
+        if views is not None:
+            options["views"] = views
+        return study(self, folder, previous, **options)
+
     def diagnose(self, limit=5, *, samples=False):
         """Return leading guide corrections and optionally each signed sample. Never inspect held marks."""
         check(type(limit) is int and limit >= 0 and type(samples) is bool, "Use a nonnegative limit and boolean samples")
