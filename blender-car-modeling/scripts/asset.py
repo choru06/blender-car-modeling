@@ -29,7 +29,7 @@ def run(src, dst, background):
     car = (base / spec["car"]).resolve(strict=True)
     told = car.parent / "report.json"
     inherited = read(told).get("issues", []) if told.is_file() else []
-    wobbly = [i["where"] for i in inherited if i["code"] in ("SHEET_HOLLOW", "SHEET_WAVY", "SHEET_BLOTCHED", "SHEET_NICKED") and i["severity"] == "FAIL"]
+    wobbly = [i["where"] for i in inherited if i["code"] in ("SHEET_HOLLOW", "SHEET_WAVY", "SHEET_BLOTCHED", "SHEET_NICKED", "SHEET_CRUMPLED") and i["severity"] == "FAIL"]
     check(not wobbly, "The body has wobbly faces: " + ", ".join(wobbly[:6]) + ". No such car is handed over. See references/finish.md")
     if any(i["severity"] == "FAIL" for i in inherited):
         report = dict(status="FAIL", scope="Export held by the upstream assembly checks.", issues=inherited,

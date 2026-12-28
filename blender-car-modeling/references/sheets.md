@@ -23,7 +23,7 @@ Usually nothing has to be set. When something is wrong:
 
 | Field | Meaning |
 | --- | --- |
-| cuts | Lines that are cut into finished metal and never shape it: door shuts, glass in its seal, the fuel door. ["DoorF", "GlassF_*"] |
+| cuts | Lines that are cut into finished metal and never shape it: door shuts, glass in its seal, the fuel door. ["DoorF", "GlassF_*"]. What photos know of their depth goes to the sheet through `sure`. Named in `fixed` as well, a cut is still no anchor: the finished sheet is not pulled to it, or both doors dip into their gap |
 | rim | rim.json of [settle](settle.md): where the photos show the metal against the background. The sheets come out, or go back, to it. [pull](witness.md) writes a newer one. Its readings that several photos share are marked agreed: they are followed even where they lie far from what lines and light alone would give |
 | crown | Panels that are one bowl and never hollow. By itself all with the role roof, windscreen, rear or side glass in anatomy. [] turns it off, for a roof with pressed ribs name the smooth part |
 | bowls | More panels, or patterns of them, that never hollow, on top of crown. pull adds each panel of which photos show that it bends one way only, see SHEET_BENDS_BACK in [witness](witness.md) |

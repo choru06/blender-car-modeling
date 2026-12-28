@@ -7,8 +7,10 @@ import unittest
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "blender-car-modeling" / "scripts"))
+import direct  # noqa: E402
 import edit  # noqa: E402
 import finish  # noqa: E402
+import hollow  # noqa: E402
 import iron  # noqa: E402
 import law  # noqa: E402
 import strength  # noqa: E402
@@ -105,6 +107,103 @@ class Finish(unittest.TestCase):
     def top(self, r):
         P = r["points"]
         return P[(np.abs(P[:, 0] - 160) < 25) & (P[:, 1] > 100) & (P[:, 1] < 220)]
+
+    def two_doors(self, turn, pressed):
+        """A side with a character line that runs over the gap between two doors, each with a net of its own. The line asks for more turn than the sheets have"""
+        k = np.tan(np.radians(5.0))
+        P, Q, i = sheet(nx=13, z=lambda x, y: -k * np.abs(y - 160))
+        rear = Q[:, 0] >= i(6, 0)
+        own = np.unique(Q[rear])
+        twin = np.arange(len(P))
+        seam = np.array([i(6, b) for b in range(7)])
+        twin[seam] = len(P) + np.arange(7)
+        P = np.vstack([P, P[seam]])
+        Q = np.where(rear[:, None], twin[Q], Q)
+        self.assertTrue(set(seam) <= set(own))
+        sides = [(i(6, b), i(6, b + 1)) for b in range(6)]
+        cut = sides + [(int(twin[a]), int(twin[b])) for a, b in sides]
+        edge = [(i(a, 3), i(a + 1, 3)) for a in range(6)] + [(int(twin[i(a, 3)]), i(a + 1, 3)) for a in range(6, 12)]
+        gap = np.stack([np.full(80, 240.0), np.linspace(40, 280, 80), -k * np.abs(np.linspace(40, 280, 80) - 160)], 1)
+        line = np.stack([np.linspace(0, 480, 120), np.full(120, 160.0), np.zeros(120)], 1)
+        d = plan(P, Q, ["Rear" if r else "Front" for r in rear], part=cut, roll=edge, lines={"Shut": (cut, gap), "Edge": (edge, line)}, turn=turn)
+        if pressed:
+            d["pressed"] = np.array(["Shut"])
+        r = finish.skin(d, {"Shut": gap, "Edge": line}, [["*", "paint"]], 3)
+        X = r["points"][r["kind"][:, None].repeat(4, 1).ravel() == 0] if len(r["kind"]) * 4 == len(r["points"]) else r["points"][np.unique(r["quads"][r["kind"] == 0])]
+        top = lambda x: X[(np.abs(X[:, 0] - x) < 9) & (np.abs(X[:, 1] - 160) < 12), 2].max()
+        return r, top(230) - top(140), top(250) - top(340)
+
+    def test_a_character_line_runs_over_a_door_gap_as_if_it_were_not_there(self):
+        r, front, rear = self.two_doors(18, True)
+        self.assertEqual(r["told"]["sewn"], 6)
+        self.assertLess(max(abs(front), abs(rear)), 0.25)
+        gaps = r["points"][np.unique(r["quads"][r["kind"] == 0])]
+        self.assertFalse(((np.abs(gaps[:, 0] - 240) < 1.5) & (gaps[:, 1] > 60) & (gaps[:, 1] < 260)).any(), "it is still cut open")
+        r, front, rear = self.two_doors(18, False)
+        self.assertEqual(r["told"]["sewn"], 0)
+        self.assertGreater(max(front, rear), 0.4, "each door by itself ends in a free edge, and there the line stands out")
+
+    def test_a_slit_that_cannot_be_sewn_has_corners_at_its_ends(self):
+        """Beside the gap one part has three edges and the other two: the middle ones do not match"""
+        y = [0.0, 40, 80, 120, 160]
+        P = np.array([[x, b, 0] for x in (0.0, 40) for b in y] + [[x, b, 0] for x in (40.0, 80) for b in (0, 40, 120, 160)])
+        Q = np.array([[i, i + 5, i + 6, i + 1] for i in range(4)] + [[10 + i, 14 + i, 15 + i, 11 + i] for i in range(3)])
+        rim = [(5, 6), (6, 7), (7, 8), (8, 9), (10, 11), (11, 12), (12, 13)]
+        d = plan(P, Q, ["A"] * 4 + ["B"] * 3, part=rim, lines={"Shut": (rim, None)})
+        same, sewn = finish.shut(d, [["*", "paint"]])
+        self.assertEqual((sewn, same is d), (0, True))
+        d["pressed"] = np.array(["Shut"])
+        out, sewn = finish.shut(d, [["*", "paint"]])
+        self.assertEqual(sewn, 2)
+        self.assertEqual(out["pin"].tolist(), [6, 8])
+        self.assertEqual(len(np.unique(out["quads"])), 14)
+        self.assertEqual(finish.shut(d, [["A", "glass"], ["*", "paint"]])[1], 0, "glass is no part of the metal")
+
+    def test_a_calm_sheet_does_not_curl_towards_the_ledge_below_it(self):
+        z, y = np.meshgrid(np.arange(0, 121, 40.0), np.arange(0, 121, 40.0), indexing="ij")
+        X = np.stack([0 * z.ravel(), y.ravel(), z.ravel()], 1)
+        i = lambda a, b: 4 * a + b
+        Q = np.array([[i(a, b), i(a, b + 1), i(a + 1, b + 1), i(a + 1, b)] for a in range(3) for b in range(3)])
+        net = finish.Net(Q, X, {}).finer()
+        own = np.array(["Low", "Low", "Low", "Gate", "Gate", "Gate", "Top", "Top", "Top"])
+        for row_ in (1, 2):  # the ledge below the gate, the fold above it
+            e = (i(row_, 1), i(row_, 2))
+            for still in ({"Gate"}, set()):
+                (v, one, two, _deg, _mm, _way, *side), = finish.beside_lines(net.X, net.g, Q, None, {e: (20.0, 20.0)}, own, still)
+                above = net.X[one[0], 2] > net.X[v[0], 2]
+                if row_ == 1 and still:  # only the face below the ledge leans
+                    self.assertEqual(side[0][:, 0].tolist(), [0, 1] if above else [1, 0])
+                else:
+                    self.assertEqual(side, [])
+
+    def test_a_sheet_that_bends_one_way_does_not_fall_away_from_its_ledge(self):
+        """A face over a ledge that is asked to turn by 20 degrees more than the two sheets do. Bent alike on both sides the big face comes down 100 mm above the ledge and rises again to meet it"""
+        from types import SimpleNamespace
+
+        y, z = np.meshgrid(np.arange(0, 401, 40.0), np.arange(0, 281, 40.0), indexing="ij")
+        P = np.stack([0 * y.ravel(), y.ravel() + 100, z.ravel()], 1)
+        i = lambda a, b: 8 * a + b
+        Q = np.array([[i(a, b), i(a + 1, b), i(a + 1, b + 1), i(a, b + 1)] for a in range(10) for b in range(7)])
+        own = np.where(P[Q].mean(1)[:, 2] > 80, "Gate", "Ledge")
+        pairs, side = [(i(a, 2), "Edge", a / 10) for a in range(11)], np.ones(len(P))
+        flat = SimpleNamespace(slope=lambda p: np.tile([1.0, 0, 0], (len(p), 1)))
+        made = SimpleNamespace(made={"A": flat}, belongs=np.array(["A"] * len(Q)), beside={}, spec={"bowls": ["Gate"]})
+        lean = lambda who: direct.Turned(P, Q, pairs, side, {"Edge": {"turn_deg": 20, "turn_kind": "ridge"}}, made, set(), own=who).corners(P)[:, 0]
+        both, one = lean(None).reshape(11, 8)[5], lean(own).reshape(11, 8)[5]
+        above, below = slice(3, 7), slice(0, 2)
+        self.assertGreater(np.abs(both[above]).max(), 1.0)
+        np.testing.assert_allclose(one[above], 0, atol=1e-9)
+        np.testing.assert_allclose(one[below], both[below], atol=1e-9)
+
+    def test_metal_does_not_turn_at_a_gap(self):
+        x, y = np.meshgrid(np.arange(-150, 151, 6.0), np.arange(0, 401, 10.0), indexing="ij")
+        i = lambda a, b: a * x.shape[1] + b
+        Q = np.array([[i(a, b), i(a + 1, b), i(a + 1, b + 1), i(a, b + 1)] for a in range(50) for b in range(40)])
+        own = np.where(Q[:, 0] < i(25, 0), "Front", "Rear")
+        line = {"Shut": np.stack([0 * np.linspace(0, 400, 50), np.linspace(0, 400, 50), 0 * np.linspace(0, 400, 50)], 1)}
+        for z, want in ((-(x**2) / 1600, 0.0), (np.abs(x) * np.tan(np.radians(2.0)) - x**2 / 1600, -4.0), (-np.abs(x) * np.tan(np.radians(2.0)), 4.0)):
+            r, = hollow.seams(np.stack([x.ravel(), y.ravel(), z.ravel()], 1), Q, own, line, ["Shut"])
+            self.assertAlmostEqual(r["deg"], want, delta=0.3)
 
     def test_character_line_is_rolled_with_its_radius(self):
         """The top of a rolled edge lies r (1 / cos(t/2) - 1) below the sharp one"""
@@ -208,6 +307,21 @@ class Iron(unittest.TestCase):
         np.testing.assert_allclose(Y[line | rim], bad[line | rim])  # the crease itself and the rim stay
         far = np.abs(X[:, 0] - 120) > 75
         np.testing.assert_allclose(Y[far], bad[far])
+
+    def test_healing_a_nick_leaves_the_good_sheet_beside_it(self):
+        """A try that takes the nick away but turns the sheet beside it is told from one that does not. Metal that lies back over itself is to go in any case"""
+        X, q, line, ny = self.creased()
+        S, bad = iron.seams(q), X.copy()
+        bad[20 * ny + 12] += [0, 0, 3.0]
+        turn = iron.nicks(bad, q, line, S).max()
+        self.assertTrue(25 < turn < 90, turn)
+        self.assertLess(iron.swayed(bad, X, q, line, S), 1.0)
+        crumpled = X.copy()
+        crumpled[:, 2] += np.where(X[:, 1] > 8, 1.5 * np.sin(X[:, 0] / 5) * np.exp(-(((X[:, 0] - 120) / 40) ** 2)), 0)
+        self.assertGreater(iron.swayed(bad, crumpled, q, line, S), iron.SWAY)
+        bad[20 * ny + 12] += [0, 14, 0]
+        self.assertGreater(iron.nicks(bad, q, line, S).max(), 90)
+        self.assertEqual(iron.swayed(bad, crumpled, q, line, S), 0.0)
 
     def test_where_creases_crowd_into_a_corner_they_melt(self):
         """Two creases cross, and the points around the crossing have been pushed over each other. A crossing does not slide, so moving what lies beside it does not help.
@@ -405,7 +519,7 @@ class Seats(unittest.TestCase):
         glass, wall = near(low(r, "Pane", [0])), near(low(r, "Frame", [1, 2]))
         self.assertLess(wall[:, 2].min(), glass[:, 2].min(), "one looks at the wall of the moulding, not into the car")
         frame = lambda z: near(low(z, "Frame", [0]))
-        np.testing.assert_allclose(np.sort(frame(r)[:, 2]), np.sort(frame(flat)[:, 2]), atol=1e-6)
+        np.testing.assert_allclose(np.sort(frame(r)[:, 2]), np.sort(frame(flat)[:, 2]), atol=1e-4)  # one solve for all edges leaves some millionths
 
 
 class Strength(unittest.TestCase):

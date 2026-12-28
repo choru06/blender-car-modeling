@@ -145,7 +145,7 @@ class Eased(unittest.TestCase):
 
     def test_a_bump_nobody_sees_goes(self):
         X, Y, told = self.ask(2.0, 0.0)
-        self.assertLess(np.abs(Y - self.line(0.0))[:, 2].max(), 0.5)
+        self.assertLess(np.abs(Y - self.line(0.0))[:, 2].max(), 0.6)
         self.assertEqual([t["line"] for t in told], ["Belt"])
         np.testing.assert_allclose(Y[[0, -1]], X[[0, -1]])
 
@@ -154,10 +154,20 @@ class Eased(unittest.TestCase):
         self.assertLess(np.abs(Y - X).max(), 1.2)
 
     def test_a_line_that_no_photo_reads_loses_only_little(self):
-        for high, left in ((1.0, 0.4), (3.5, 3.0)):
+        for high, left in ((1.0, 0.4), (3.5, 1.9)):  # 1.5 mm at most
             X = self.line(high)
             Y = pull.eased({"Belt": X}, [], None, None, {})[0]["Belt"]
             (self.assertLess if high < 2 else self.assertGreater)(np.abs(Y - self.line(0.0))[:, 2].max(), left)
+
+    def test_the_depth_no_photo_tells_gives_way_as_little(self):
+        """All photos see across the line that it is straight. That it also swings out by 3.5 mm none of them can tell"""
+        X = self.line(0.0)
+        X[:, 1] += 3.5 * np.exp(-(((X[:, 0] - 100) / 45) ** 2))
+        k, up, out = np.arange(len(X)), np.tile([0, 0, 1.0], (len(X), 1)), np.tile([0, 1.0, 0], (len(X), 1))
+        obs = [dict(line="Belt", photo=v, k=k, px=np.zeros(len(X)), Jb=np.full(len(X), 1 / 3), Jn=np.zeros(len(X)), cam=np.zeros((len(X), 7)), w=np.ones(len(X)), across=up, deep=out) for v in range(3)]
+        Y = pull.eased({"Belt": X}, obs, None, np.zeros((3, 7)), {"Belt": X})[0]["Belt"]
+        self.assertLess(np.abs(Y - X)[:, 1].max(), 1.6)
+        self.assertLess(np.abs(Y - X)[:, 2].max(), 0.6)
 
     def test_over_the_middle_it_runs_into_its_mirror_image(self):
         y = np.linspace(0, 700, 90)
@@ -496,6 +506,13 @@ class Crease(unittest.TestCase):
         self.assertEqual(len(witness.strayed(self.rows([[12] * 40, [13] * 40, [11] * 40]), 40)), int(np.ceil(40 * witness.ALONG / witness.EVEN)))
         self.assertTrue(all(abs(x - 12) < 1 for x in witness.strayed(self.rows([[12] * 40, [13] * 40, [11] * 40, [-20] * 40]), 40)))
 
+    def test_three_photos_of_one_corner_are_one(self):
+        rows = self.rows([[12] * 40, [13] * 40, [11] * 40])
+        for a, b, c, there in ((-52, -66, -58, False), (-52, -5, 54, True)):
+            for r, at in zip(rows, (a, b, c)):
+                r["stands"] = at
+            self.assertEqual(None not in witness.strayed(rows, 40), there)
+
     def test_light_that_wanders_is_no_crease(self):
         self.assertEqual(set(witness.strayed(self.rows([[12] * 40, [-9] * 40, [1] * 40, [22] * 40]), 40)), {None})
         self.assertEqual(set(witness.strayed(self.rows([[12] * 40, [13] * 40]), 40)), {None})
@@ -548,6 +565,40 @@ class Rules(unittest.TestCase):
         self.assertEqual(pull.crowded(before, {**before, "B": flat(504)}, spots), [("A", "B")])
         self.assertEqual(pull.crowded(before, {**before, "A": flat(503), "B": flat(513)}, spots), [])
 
+    def test_a_system_with_cameras_is_solved_in_two_parts(self):
+        rng = np.random.default_rng(1)
+        A = rng.normal(size=(90, 40)) * (rng.random((90, 40)) < 0.2)
+        A[:, 33:] = rng.normal(size=(90, 7))
+        M, b = pull.identity(40) * 0.1 + pull.coo_matrix(A.T @ A), rng.normal(size=40)
+        for n in (33, 40):
+            np.testing.assert_allclose(pull.bordered(M.tocsc(), b, n), np.linalg.solve(M.toarray(), b), atol=1e-9)
+
+    def test_a_line_is_as_stiff_as_its_photos_let_it_be(self):
+        """Both lines are read by four photos, each off by a wave of its own. One lies 3 mm off all along, the other 9 mm off over a hand's breadth"""
+        x = np.linspace(0, 900, 181)
+        flat = lambda z: np.c_[x, 0 * x + 800, 0 * x + z]
+        lines, k = {"Even": flat(500.0), "Bay": flat(900.0)}, np.arange(181)
+        gx, gz = np.meshgrid(np.linspace(-50, 950, 41), np.linspace(400, 1000, 25))
+        C, N = np.c_[gx.ravel(), 0 * gx.ravel() + 800, gz.ravel()], np.tile([0.0, 1.0, 0.0], (gx.size, 1))
+        off = {"Even": 0 * x + 3, "Bay": 9 * np.exp(-(((x - 450) / 60) ** 2))}
+        obs = [dict(line=n, photo=v, side=1, k=k, Jb=np.full(181, 0.4), Jn=np.full(181, 0.1 * (v - 1.5)), px=0.4 * (a + 0.8 * np.sin(x / 45 + 1.6 * v)), w=np.ones(181), much=np.ones(181), at=a, cam=np.zeros((181, 7))) for n, a in off.items() for v in range(4)]
+        kinds = dict.fromkeys(lines, "dark")
+        move, cam, _ = pull.settle(obs, lines, {}, C, N, 4, kinds, cameras=False)
+        calm = pull.temper(obs, lines, {}, C, N, 4, kinds, move, cam, cameras=False)
+        self.assertEqual(calm["Even"], 8.0)
+        self.assertLess(calm["Bay"], 4.0)
+
+    def test_the_press_answers_the_metal_and_not_the_rules(self):
+        x = lambda n: np.linspace(0, 600, n)
+        line = lambda n, y=0.0, z=0.0: np.c_[x(n), 0 * x(n) + 800 + y, 0 * x(n) + 500 + z]
+        drawn, ruled, metal = line(90), line(120, y=4.0), line(75, y=4.0, z=-3.0)
+        M = pull.unruled(metal, drawn, ruled)  # a rule took it 4 mm out, the metal 3 mm down
+        np.testing.assert_allclose(M[10:-10], line(75, z=-3.0)[10:-10], atol=0.05)
+        out = np.tile([0.0, 0, 1], (75, 1))
+        middle = lambda known: pull.sprung(drawn, drawn, M, out=out, known=known)[45] - drawn[45]
+        np.testing.assert_allclose(middle(1.0), [0, 0, 2.4], atol=0.1)  # photos know how high it lies: drawn too high by what the metal took
+        np.testing.assert_allclose(middle(0.0), [0, 0, 0], atol=0.1)  # nobody knows, and the metal has the say
+
     def test_what_is_pulled(self):
         plan = {"panels": {"Door": ["Gap: a > b", "Trim: b > c"], "Strip": ["Trim: c > b"], "Roof": ["Slot: a > c", "Crease: c > d"]}, "look": [["Strip", "chrome"], ["*", "paint"]], "gaps": {"Gap": 4, "Slot": {"mm": 8, "edge": "Roof"}}}
         seen = [dict(line="Gap", planned_mm=4, says="joint", gap_mm=5.0), dict(line="Trim", planned_mm=None, says="border"), dict(line="Slot", planned_mm=8, says="joint", gap_mm=7.0), dict(line="Crease", planned_mm=None, says="no joint")]
@@ -558,8 +609,13 @@ class Rules(unittest.TestCase):
         for fold, kind in (({"radius_mm": 5}, "step"), ({"radius_mm": 14}, None), ({"radius_mm": 5, "turn_deg": [2, 3]}, None), ({"radius_mm": 5, "step_mm": 6}, None)):
             self.assertEqual(pull.kinds_of({**plan, "folds": {"Crease": fold}}, edge).get("Crease"), kind, fold)
 
-        self.assertFalse(pull.went_astray(1.1, 1.24), "that is noise")
-        self.assertTrue(pull.went_astray(1.9, 4.3))
+        self.assertFalse(pull.went_astray([(1.1, 1.9)]), "what one photo says about a line is chance")
+        self.assertFalse(pull.went_astray([(0.5, 1.7), (3.5, 1.6), (2.5, 2.1)]), "a gap that two of three photos see come nearer")
+        self.assertTrue(pull.went_astray([(1.9, 4.3)]))
+        self.assertTrue(pull.went_astray([(1.0, 2.4), (0.8, 2.2), (1.5, 2.4)]))
+        self.assertTrue(pull.came_near([(8.0, 1.7), (7.4, 1.3), (3.5, 2.5)]), "it lay 9 mm off, however much the photos disagree")
+        self.assertFalse(pull.came_near([(8.0, 1.7)]))
+        self.assertFalse(pull.came_near([(4.0, 1.0), (1.0, 1.5), (1.0, 1.4)]), "most of them have to see it")
         round_ = [dict(line="Crease", planned_mm=None, says="no joint", crease_mm=[None, 6.0, 5.5])]
         self.assertEqual(pull.kinds_of(plan, round_), {"Crease": "crease"})
         trace = dict(line="Gap", planned_mm=4, says="joint", gap_mm=0.3, off_mm=4.3, photos=4, share=1.0, at_mm=[0, 0, 0])

@@ -293,14 +293,14 @@ OTHER_WAY = 8.0  # degrees the metal has to turn by itself against the asked way
 UNLIKE = 18.0  # degrees between the asked turn and the one the lines give. So much is another shape, not another strength
 
 
-def bowl(f, inside, at, out):
+def bowl(f, inside, at, out, near=45.0):
     """Rows that say how much a sheet bends the wrong way, mm over 100 mm, in four directions at every place inside it. Near its border a shorter look has to do. More than 0 is a hollow"""
     tree, rows = cKDTree(inside), []
     for way in ((1, 0), (0, 1), (0.71, 0.71), (0.71, -0.71)):
         open_ = np.ones(len(at), bool)
         for reach in (50.0, 20.0):
             e = reach * np.array(way)
-            k = open_ & (tree.query(at + e)[0] < 45.0) & (tree.query(at - e)[0] < 45.0)
+            k = open_ & (tree.query(at + e)[0] < near) & (tree.query(at - e)[0] < near)
             if k.any():
                 rows.append((f.rows(at[k] + e) - 2 * f.rows(at[k]) + f.rows(at[k] - e)) * (50.0 / reach) ** 2)
             open_ &= ~k
@@ -408,7 +408,10 @@ class Sheets:
             self.made[g] = Form(chart, np.vstack([uv, cen]), [], step, turning)
             told_one_way = np.isin(who[face], list(bowls))  # a sheet may run on into panels nobody asked about, as below the ledge of a tailgate
             if isinstance(chart, Flat) and told_one_way.any():
-                self.crown[g] = bowl(self.made[g], np.vstack([uv, cen]), cen[told_one_way], 1.0 if m @ chart.R[2] > 0 else -1.0)
+                # Asked in nine places of every square. Asked in its middle only, a sheet may turn up again over the last hand's breadth before a ledge
+                R4, nine = P[quads[face]], (1 / 6, 0.5, 5 / 6)
+                dense = chart(np.concatenate([(1 - a) * (1 - b) * R4[:, 0] + a * (1 - b) * R4[:, 1] + a * b * R4[:, 2] + (1 - a) * b * R4[:, 3] for a in nine for b in nine]))[0]
+                self.crown[g] = bowl(self.made[g], dense, dense[np.tile(told_one_way, 9)], 1.0 if m @ chart.R[2] > 0 else -1.0, 25.0)
             self.soft[g] = float(say.get("calm", calm))
             self.rest[g] = self.at_rest(g, metal_of(spec.get("metal"), {p for p, r in root.items() if r == g}))
             for v in ids:

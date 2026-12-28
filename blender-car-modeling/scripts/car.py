@@ -570,7 +570,7 @@ def compact(gate):
         short["verdict"] = b["verdict"]["say"]
     if gate.get("codes"):
         blocking = ("SHEET_CROSS", "TURN_REVERSED", "SHEET_HOLLOW", "CANNOT_OPEN", "OPEN_INTERSECTION",
-                    "PULL_LAYOUT", "FOLDED_QUAD", "SHEET_NICKED", "SHEET_BLOTCHED", "SHEET_WAVY",
+                    "PULL_LAYOUT", "FOLDED_QUAD", "SHEET_CRUMPLED", "SHEET_NICKED", "SHEET_BLOTCHED", "SHEET_WAVY", "LINE_WOBBLES",
                     "LINE_LOST", "CREASE_ELSEWHERE", "TURN_BREAKS", "FORM_SUPPORT_JUMP", "FORM_MASK_WORSE",
                     "FORM_CHECK_WORSE", "FORM_REGRESSION")
         codes = gate["codes"]

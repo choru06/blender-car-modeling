@@ -20,6 +20,8 @@ import edit
 import fairing
 import finish
 import form
+import crumple
+import hollow
 import iron
 import law
 import ridge
@@ -35,11 +37,12 @@ import weave
 from edit import near
 from quality import check, flag, read, result, write
 
+SEAM = 2.5  # degrees that metal cut out of one sheet may seem to turn at its gap
 ROLES_OF_GLASS = {"windscreen", "rear_glass", "door_glass", "fixed_glass", "roof_glass"}
 FIELDS = {"held", "net", "anatomy", "pockets", "rounds", "weave", "bands", "frames", "rules", "forms", "surface", "lines", "layout", "names", "drop", "nodes", "panels", "folds", "look", "rows", "sag_mm", "longest_mm", "weld_mm", "level", "object", "edits", "fades", "details", "cameras", "fair", "gaps", "even_mm", "paint", "joint_mm", "strips", "inset", "sweeps", "calm", "loose", "trust", "hold", "one_side", "flush", "finish", "finish_level", "seats", "ridges", "proud", "faces"}
 
 
-FIELDS.update({"project_gaps", "design"})
+FIELDS.update({"project_gaps", "design", "taut_mm"})
 
 
 def close_ends(C, tol):
@@ -753,6 +756,21 @@ def as_known(on, P, C, certain, given):
     return best
 
 
+def one_metal(quads, owner, on, look):
+    """The lines that have the same material on both sides for most of their way: a gap between two doors, not a pane in its frame"""
+    beside = defaultdict(list)
+    for q, o in zip(np.asarray(quads).tolist(), owner):
+        for i in range(4):
+            beside[tuple(sorted((q[i], q[(i + 1) % 4])))].append(finish.stuff(str(o), look))
+    out = set()
+    for n, seq in on.items():
+        two = [beside.get(tuple(sorted((int(a), int(b)))), ()) for a, b in zip(seq[:-1], seq[1:])]
+        two = [x for x in two if len(x) == 2]
+        if two and np.mean([a == b for a, b in two]) > 0.6:
+            out.add(n.rstrip("~"))
+    return out
+
+
 def on_sheets(m, C, on, pairs, side, W, fold_spec, middle, given, done, paint, look, along, folds, surface, gaps=()):
     """Primary sheets that cross in the drawn edges. See sheets.py"""
     P, quads = m["points"], m["quads"]
@@ -762,6 +780,7 @@ def on_sheets(m, C, on, pairs, side, W, fold_spec, middle, given, done, paint, l
     shut = {int(v) for n, seq in on.items() if any(fnmatchcase(n.rstrip("~"), k) for k in gaps) for v in seq} - {int(v) for n, seq in on.items() if n.rstrip("~") in fold_spec for v in seq}
     loose = float(surface.get("camera_mm", 1.5))  # found cameras are a pixel or two off each other, and all of that lands in the depth
     held = {n for n in C if not n.startswith(("F_", "C_")) and any(fnmatchcase(n, k) for k in surface.get("fixed", ()))} - set(done)  # their place in space is known, so every sheet has to come to them
+    held -= {n for n in one_metal(quads, m["owner"], on, look) if any(fnmatchcase(n, k) for k in surface.get("cuts", ()))}  # but a gap is cut into metal that is finished. Its depth, where photos know it, tells the sheet where to run, see sure. It never pulls the finished sheet to itself: both doors would dip into their gap by 2 mm, and every reflection break there
     known = {int(v) for n, seq in on.items() if n.rstrip("~") in held for v in seq}
     given = set(given) | known
     slack = dict.fromkeys(held, float(surface.get("fixed_mm", 2.5)))
@@ -782,7 +801,7 @@ def on_sheets(m, C, on, pairs, side, W, fold_spec, middle, given, done, paint, l
                 W[v] = np.linalg.inv(np.linalg.inv(W[v]) + np.outer(N[v], N[v]) * 5.0**2)
                 continue
             S = np.eye(3) - np.outer(N[v], N[v])
-            W[v] = S @ W[v] @ S + np.outer(N[v], N[v]) / sheets.CUT_MM**2
+            W[v] = S @ W[v] @ S + np.outer(N[v], N[v]) / sure.get(v, sheets.CUT_MM) ** 2
     patterns = fold_spec.patterns()
     made = sheets.Sheets(P, quads, m["owner"], on, W, patterns, middle, given, surface)
     made.fixed, made.weighed = known, set(exact)
@@ -817,7 +836,7 @@ def on_sheets(m, C, on, pairs, side, W, fold_spec, middle, given, done, paint, l
         for n in C0:
             C[n] = C0[n].copy()
         Q, went = direct.set_on_sheets(P, quads, made, pairs, side, C, done, middle, slack)
-        turned = direct.Turned(Q, quads, pairs, side, patterns, made, middle)
+        turned = direct.Turned(Q, quads, pairs, side, patterns, made, middle, own=m["owner"])
         Q = turned.corners(Q)
         V = direct.control(Q, quads, folds)
         if surface.get("laid", True):
@@ -908,7 +927,7 @@ def renet(m, n, C, fold_spec, gaps, carve):
     folds = {tuple(sorted(map(int, e))): float(w) for e, w in zip(n["sharp"], n["steps"])} | {(v,): a for v, a in n["pins"].items()}, n["cut"]
     free = {f"{k}_{i}" for k in carve for i in range(4)}
     Q, went = direct.set_on_sheets(P, quads, over, pairs, side, C, set(C) - free, middle)
-    turned = direct.Turned(Q, quads, pairs, side, fold_spec, over, middle)
+    turned = direct.Turned(Q, quads, pairs, side, fold_spec, over, middle, own=n["owner"])
     Q = turned.corners(Q)
     V = fairing.lay_even(Q, quads, folds, turned.onto(over.onto, Q), n["on_line"], C, middle)
     X = fairing.skin(V, quads, folds)
@@ -1141,6 +1160,12 @@ def on_their_lines(nodes, panels, C):
     return out
 
 
+def told_by_number(nodes, C):
+    """The corners that stand at a number, like Belt@x=-300: they do not come along with a line, so the lines that end there have to stay"""
+    by = {k for k, v in nodes.items() if isinstance(v, str) and "=" in v}
+    return [p for k, p in cage.places(nodes, C).items() if k in by] if by else []
+
+
 def build(spec, C, sag, cams=None, paint=None, parts=None, ties=(), quick=False):
     look = spec.get("look", [])
 
@@ -1151,7 +1176,7 @@ def build(spec, C, sag, cams=None, paint=None, parts=None, ties=(), quick=False)
 
     lines = drawing()
     folds = folded(spec.get("folds", {}), lines.curves)
-    plan = dict(nodes=spec.get("nodes", {}), panels=spec["panels"], stage="surface", creases={n: {k: v for k, v in r.items() if k in ("radius_mm", "fade_mm")} for n, r in folds.items()}, rows=spec.get("rows", {}),
+    plan = dict(nodes=spec.get("nodes", {}), panels=spec["panels"], stage="surface", creases={n: cage.from_the_front({k: v for k, v in r.items() if k in ("radius_mm", "fade_mm")}, C.get(n)) for n, r in folds.items()}, rows=spec.get("rows", {}),
                 snap_mm=5, push_mm=25, longest_mm=spec.get("longest_mm", 300), **({"even_mm": spec["even_mm"]} if spec.get("even_mm") else {}))  # fmt: skip
     if spec.get("strips"):
         plan["strips"] = spec["strips"]
@@ -1244,21 +1269,24 @@ def build(spec, C, sag, cams=None, paint=None, parts=None, ties=(), quick=False)
         return [dict(car, kind="whole")], lines
     # Now that all sheets and lines stand the final nets are laid. Paint sets the steps, narrow strips take them on both sides,
     # and what is one plain panel, like glass, comes last, because it can take any
+    if later:  # solving sheets and lines together leaves small waves in the lines. Light breaks on them, so they go before anything is built on them
+        before = {n: X.copy() for n, X in C.items()}
+        faired = {n for n in C if not n.startswith(("F_", "C_"))}
+        law.run_on(C, sorted(faired))  # and where two lines go on into each other both swerve to the point they share
+        carry(C, before, {n for n in faired if len(C[n]) != len(before[n]) or np.abs(C[n] - before[n]).max() > 0.01})
+        most = float(spec.get("taut_mm", 1.0)) if spec.get("rules", True) else 0.0
+        if most:
+            law.strung(C, sorted(faired), most, pins=told_by_number(plan["nodes"], C))
+        for n in faired if not most else ():
+            C[n] = law.fair(C[n])
+        tie(C, ties)
+        plan["nodes"] = follow(plan["nodes"], before, C, faired)
     if later and spec.get("bands"):  # the sheets have moved each line a little in its own way. A moulding gets its one width back
         before = {n: X.copy() for n, X in C.items()}
         banded(C, spec["bands"])
         carry(C, before, set(spec["bands"]))
         tie(C, ties)
         plan["nodes"] = follow(plan["nodes"], before, C, set(spec["bands"]))
-    if later:  # solving sheets and lines together leaves small kinks in the lines. Light breaks on them, so they go before anything is built on them
-        before = {n: X.copy() for n, X in C.items()}
-        faired = {n for n in C if not n.startswith(("F_", "C_"))}
-        law.run_on(C, sorted(faired))  # and where two lines go on into each other both swerve to the point they share
-        carry(C, before, {n for n in faired if len(C[n]) != len(before[n]) or np.abs(C[n] - before[n]).max() > 0.01})
-        for n in faired:
-            C[n] = law.fair(C[n])
-        tie(C, ties)
-        plan["nodes"] = follow(plan["nodes"], before, C, faired)
     over_there = [p for k, _part, even, _carve in later for p in banks(made[k], even, C)]
     loose_lids, nets, nets_told = [], [], []
     for k, part, even, carve in sorted(later, key=lambda x: (x[0] > 0, len(x[1]["panels"]) == 1 and not slim(made[x[0]], x[2]), -groups[x[0]][2])):
@@ -1561,6 +1589,12 @@ def prepare(spec, base):
     told = dict(widths=[], run_on=[])
     if spec.get("rules", True):  # what is nearly equal is made equal, see rules.py
         told["run_on"] = rules.run_on(C)
+        most = float(spec.get("taut_mm", 1.0))
+        check(0 <= most <= 4, "taut_mm: how far a line may leave its reading to run straight or in one bow, from 0 to 4 mm")
+        old = {n: X.copy() for n, X in C.items()}
+        told["taut"] = law.strung(C, [n for n in sorted(C) if not n.startswith(("F_", "C_"))], most, pins=told_by_number(spec["nodes"], C)) if most else {}
+        if most:
+            spec["nodes"] = follow(spec["nodes"], old, C, set(told["taut"]))
         own = spec["rules"] if isinstance(spec.get("rules"), dict) else {}
         check(not set(own) - {"leave"}, 'rules: false, or {"leave": [lines whose width is meant to change]}')
         sheet = spec.get("surface") if isinstance(spec.get("surface"), dict) else {}
@@ -1575,6 +1609,8 @@ def prepare(spec, base):
     for name, f in (spec.get("faces") or {}).items():  # one pressed face: its lines lie on one form, in every body made of this plan. A pull moves them in depth again and again where no photo knows it
         check(isinstance(f, dict) and set(f) <= edit.OPS["form"], f"faces.{name}: " + ", ".join(sorted(edit.OPS["form"])))
         told.setdefault("faces", {})[name] = edit.one_form(C, f, spec["nodes"])
+    if spec.get("faces"):  # a corner in the middle of a line that was drawn along by its end goes with it
+        spec["nodes"] = on_their_lines(spec["nodes"], spec["panels"], C)
     if spec.get("ridges"):
         def corner_(k, spec, C):
             v = spec["nodes"].get(k, k)
@@ -2163,8 +2199,9 @@ def run(src, dst, background, spec=None, *, cage_only=False):
     deep = behind(m, list(part), way, deep)
     probe, low = probes(m, part, lips)
     deep = {e: max(d, low.get(e, 0.0) + 0.6) for e, d in deep.items()}  # the wall of a gap reaches below whatever lies lowest beside it
+    pressed = sorted(n for n in used if any(fnmatchcase(n, k) for k in (spec["surface"].get("cuts", ()) if isinstance(spec.get("surface"), dict) else ())))  # lines that are cut into one finished sheet, see finish.shut
     np.savez(dst / "plan.npz", lip_edge=np.array([r[0] for r in lips], int).reshape(-1, 2), lip_panel=np.array([r[1] for r in lips] or [""]), lip_mm=np.array([r[2] for r in lips], float), lip_up=np.array([r[3] for r in lips], float), lip_kind=np.array([r[4] for r in lips] or [""]), keep_edge=np.array([r[0] for r in keep], int).reshape(-1, 2), keep_panel=np.array([r[1] for r in keep] or [""]), keep_stays=np.array([r[2] for r in keep], bool),
-             part_probe=probe, part_lines=np.array(sorted({n for e in part for n in where_open.get(e, ()) if n in C}) or [""]), part=np.array(list(part), int).reshape(-1, 2), joint_way=way, part_mm=np.array(list(part.values()), float), part_deep=np.array([deep.get(e, 99.0) for e in part], float), points=m["points"], control=m["control"], quads=m["quads"], owner=m["owner"], sharp=np.array(m["sharp"]).reshape(-1, 2),
+             pressed=np.array(pressed or [""]), bowls=np.array(sorted(spec["surface"].get("bowls") or ()) if isinstance(spec.get("surface"), dict) else [], str), part_probe=probe, part_lines=np.array(sorted({n for e in part for n in where_open.get(e, ()) if n in C}) or [""]), part=np.array(list(part), int).reshape(-1, 2), joint_way=way, part_mm=np.array(list(part.values()), float), part_deep=np.array([deep.get(e, 99.0) for e in part], float), points=m["points"], control=m["control"], quads=m["quads"], owner=m["owner"], sharp=np.array(m["sharp"]).reshape(-1, 2),
              strength=m["strength"], bevel=m["bevel"], **edge_book(m, spec.get("carve", ()), pairs, rules), side=side, pin=np.array(list(m["pins"]), int), pin_steps=np.array(list(m["pins"].values()), float), pair_v=[p[0] for p in pairs], pair_line=[p[1] for p in pairs], pair_t=[p[2] for p in pairs])  # fmt: skip
     if m.get("kept_nets"):
         stay.save(dst / "net.npz", m["kept_nets"])
@@ -2236,6 +2273,18 @@ def run(src, dst, background, spec=None, *, cage_only=False):
         for w in told.get("ringed", ())[:12]:
             if w["points"] > 6:
                 flag(issues, "SHEET_BLOTCHED", w["panel"], f"The face turns to and back by {w['deg']} degrees here amid the sheet, so every light closes to a ring on it: a blotch, a dent or a lump. A real shape of that kind has a line of its own or shows in a photo. The lines around it stand too deep or too high, or one is too strong for the sheet beside it: see strength and lines_against_sheets.", "FAIL" if w["deg"] > BLOTCH else "REVIEW", at_mm=w["at_mm"], deg=w["deg"])
+        metal, whole_ = np.asarray(final["kind"]) == 0, told["whole"]["points"]
+        for w in crumple.faces(final["points"], np.asarray(final["quads"], int)[metal], np.asarray(final["panel"])[metal], [(whole_[R["line"]], R["d"]) for R in told["runs"]])[:16]:
+            much = "Beside its crease the light on this face" if w.get("beside") else "The light on this face"
+            flag(issues, "SHEET_CRUMPLED", w["panel"], f"{much} {'goes up, down and up again' if w['kind'] == 'wave' else 'goes up and down again'} by {w['deg']} degrees within a hand's breadth. That is {'a wave or a crumple' if w['kind'] == 'wave' else 'a dent or a lump'}, and no car has one. Look at the place, then at its lines: one that wriggles, two that do not agree in depth, or a corner without its line.", "FAIL" if crumple.fails(w) else "REVIEW", at_mm=w["at_mm"], deg=w["deg"], cm2=w["cm2"])
+        for n in sorted(used):
+            sway = law.sways(C[n]) if n in C and not n.startswith(("F_", "C_")) else (0.0, 0.0, None)
+            if sway[0] > 1.5 and law.sways(law.taut(C[n], 1.0))[0] < 0.5 * sway[0]:  # an S that is higher than a mm is drawn, and what goes away within one is a shaky hand
+                flag(issues, "LINE_WOBBLES", n, f"On the finished metal this line turns to, back and to again by {sway[0]:.1f} degrees within {sway[1]:.0f} mm, and a straight or evenly bowed one lies less than a mm beside it. A car line is a straight one with a little bow in it. Run pull with straighten, or draw it with fewer points.", "FAIL" if sway[0] > 3 else "REVIEW", at_mm=np.round(sway[2]).astype(int).tolist(), deg=round(sway[0], 1))
+        metal = np.asarray(final["kind"]) == 0
+        for r in hollow.seams(final["points"], np.asarray(final["quads"], int)[metal], np.asarray(final["panel"])[metal], C, [n for n in pressed if n in C]):
+            if abs(r["deg"]) > SEAM and r["wide_mm"] >= 80:
+                flag(issues, "GAP_FOLDS", r["line"], f"The metal turns by {abs(r['deg'])} degrees at this gap, {'a valley' if r['deg'] < 0 else 'a ridge'} over {r['wide_mm']} mm. Both parts were cut out of one pressed side, so light has to run over the gap as if it were not there. The gap lies too {'deep' if r['deg'] < 0 else 'far out'} for the sheet beside it: let pull read it in more photos. If the metal really turns there, it is no mere cut: take the line out of surface.cuts and give it a fold.", "REVIEW", at_mm=r["at_mm"], deg=r["deg"], mm=r["wide_mm"])
         bowls = sorted(p for p, r in anatomy.roles_of(m["owner"], spec.get("anatomy"))[0].items() if r == "roof" or r in ROLES_OF_GLASS)
         for w in iron.hollows(np.asarray(final["points"], float), np.asarray(final["quads"], int)[np.asarray(final["kind"]) == 0], np.asarray(final["panel"])[np.asarray(final["kind"]) == 0], bowls):
             if w["mm"] > 1.0:

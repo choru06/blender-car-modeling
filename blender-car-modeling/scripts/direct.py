@@ -393,7 +393,9 @@ class Turned:
     """The turn a line was given. A calm sheet turns at its lines as much as two big sheets happen to; a car's line is drawn harder than that.
     Both sheets bend towards their own line: the line stays where it is, the metal beside it falls away (a ridge, +) or rises (a valley, -) by a few mm"""
 
-    def __init__(self, P, quads, pairs, side, folds, made, middle, reach=130.0):
+    def __init__(self, P, quads, pairs, side, folds, made, middle, reach=130.0, own=None):
+        still = set((getattr(made, "spec", None) or {}).get("bowls") or ())  # these bend one way only, see below
+        own = np.array([str(o).split("~")[0].split(".")[0] for o in own]) if own is not None else None
         self.reach, self.fields, self.report = reach, [], {}
         rows, where = defaultdict(list), defaultdict(set)
         for v, n, u in pairs:
@@ -427,17 +429,21 @@ class Turned:
             at = {v: s[i] / s[-1] for i, v in enumerate(seq)}
             L = law.even(X, 400)
             tree = cKDTree(L)
-            mask, front = np.zeros(len(quads), bool), [f for e in E for f in faces[tuple(sorted(e))]]
-            while front:  # the squares on both sides, as far as no other hard line stops them
-                f = front.pop()
-                if mask[f] or tree.query(centre[f])[0] > reach + 40:
-                    continue
-                mask[f] = True
-                q = quads[f].tolist()
-                for i in range(4):
-                    e = tuple(sorted((q[i], q[(i + 1) % 4])))
-                    if e not in wall:
-                        front += [g for g in faces[e] if not mask[g]]
+            def beside(front):  # the squares on one side or on both, as far as no other hard line stops them
+                mask = np.zeros(len(quads), bool)
+                while front:
+                    f = front.pop()
+                    if mask[f] or tree.query(centre[f])[0] > reach + 40:
+                        continue
+                    mask[f] = True
+                    q = quads[f].tolist()
+                    for i in range(4):
+                        e = tuple(sorted((q[i], q[(i + 1) % 4])))
+                        if e not in wall:
+                            front += [g for g in faces[e] if not mask[g]]
+                return mask
+
+            mask = beside([f for e in E for f in faces[tuple(sorted(e))]])
             got = []
             for a, b in E:
                 f, g = faces[tuple(sorted((a, b)))]
@@ -460,8 +466,14 @@ class Turned:
             more = np.clip(goal - np.interp(t, got[:, 0], got[:, 1]), -30, 30)
             w = np.exp(-(((np.arange(-60, 61)) / 400 * s[-1] / 45.0) ** 2))
             more = np.convolve(np.pad(more, 60, "edge"), w / w.sum(), "valid")
+            part = np.ones(len(quads))
+            if own is not None and still and more.max() > 0:
+                # A sheet that bends one way does not fall away from a ridge below or beside it, for then it would have to come up again to reach it: a dent all along, and no line around it is wrong.
+                # The narrow face on the other side turns, and what is still missing it gives in the last ironing, see finish.beside_lines
+                firm = {f for a, b in E for f in faces[tuple(sorted((a, b)))] if own[f] in still and (centre[f] - (P[a] + P[b]) / 2)[2] > -0.5 * np.linalg.norm(centre[f] - (P[a] + P[b]) / 2)}
+                part[beside(sorted(firm))] = 0.0
             rest = np.array([v for v in held if n not in where[v]], int)
-            self.fields.append(dict(mask=mask, tree=tree, more=np.radians(more) / 2, L=L, rest=cKDTree(P[rest]) if len(rest) else None))
+            self.fields.append(dict(part=part, mask=mask, tree=tree, more=np.radians(more) / 2, L=L, rest=cKDTree(P[rest]) if len(rest) else None))
             self.report[n] = dict(sheets_deg=round(float(np.median(got[:, 1])), 1), asked_deg=np.round(ask, 1).tolist())
 
     def across(self, P):
@@ -484,7 +496,7 @@ class Turned:
             along = f["L"][np.where(i == 0, 1, -2)] - f["L"][np.where(i == 0, 0, -1)]
             along /= np.linalg.norm(along, axis=1)[:, None] + 1e-9
             past = np.where(tip, np.maximum(-((p[k] - f["L"][i]) * along).sum(1), 0), 0)
-            by[k] += f["more"][i] * shape * np.exp(-((past / 50.0) ** 2))
+            by[k] += f["more"][i] * np.where(f["more"][i] > 0, f["part"][face[k]], 1.0) * shape * np.exp(-((past / 50.0) ** 2))
         return by
 
     def corners(self, P):

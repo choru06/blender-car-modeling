@@ -515,6 +515,202 @@ def fair(X, reach=90.0, most=0.8):
     return X + np.stack([np.interp(s, u, c) for c in go.T], 1)
 
 
+def sways(X, least=0.4, soft=8.0, step=5.0):
+    """How far the way of a line turns to, back and to again: the smallest of three turns that follow each other, in degrees, and over how many mm. A straight line, a bow, an S and a round corner have none"""
+    X = np.asarray(X, float)
+    if len(X) < 5 or edit.measure(X)[-1] < 8 * step:
+        return 0.0, 0.0, None
+    from scipy.ndimage import gaussian_filter1d
+
+    P, _, u = _in_steps(X, step)
+    P = gaussian_filter1d(P, soft / u[1], axis=0, mode="nearest")
+    T = np.diff(P, axis=0)[2:-2]
+    if len(T) < 5:
+        return 0.0, 0.0, None
+    T /= np.linalg.norm(T, axis=1)[:, None] + 1e-12
+    worst = (0.0, 0.0, None)
+    for way in np.linalg.svd(T - T.mean(0))[2][:2]:  # the two directions it turns to most
+        x = np.degrees(np.arcsin(np.clip(T @ way, -1, 1)))
+        k = extremes(x, least)
+        turn = np.abs(np.diff(x[k]))
+        for j in range(len(turn) - 2):
+            if turn[j : j + 3].min() > worst[0]:
+                worst = float(turn[j : j + 3].min()), float((k[j + 3] - k[j]) * u[1]), P[k[j + 1] + 2]
+    return worst
+
+
+def extremes(x, least):
+    """Places where a row of numbers turns round by more than least, its first and last included"""
+    k, d, top, low = [0], 0, 0, 0
+    for j in range(1, len(x)):
+        top, low = j if x[j] > x[top] else top, j if x[j] < x[low] else low
+        if d >= 0 and x[top] - x[j] > least:
+            if d == 0:
+                k = [low] if low < top and x[top] - x[low] > least else [0]
+            if k[-1] != top:
+                k.append(top)
+            d, low = -1, j
+        elif d <= 0 and x[j] - x[low] > least:
+            if d == 0:
+                k = [top] if top < low and x[top] - x[low] > least else [0]
+            if k[-1] != low:
+                k.append(low)
+            d, top = 1, j
+    if d:
+        k.append(top if d > 0 else low)
+    return np.array(k)
+
+
+def taut(X, most=1.0, ends=None, step=5.0, rounds=900):
+    """The same line with as few changes of its bend as will do: straight runs and even bows, like a string that is pulled taut in a tube of `most` mm round what was read.
+
+    A photo tells a line to a mm or two, and what a line wriggles by inside of that nobody has seen. Every car line is a straight one with a little bow in it. So of all lines within the tube the one is
+    taken whose bend changes at the fewest places (l1 trend filter of Kim, Koh, Boyd and Gorinevsky, third differences, solved by ADMM). A real corner or a real S is higher than the tube and stays.
+    ends: two points the line goes to instead of its own, or None for one that stays"""
+    X = np.asarray(X, float)
+    if len(X) < 5 or edit.measure(X)[-1] < 6 * step or most <= 0:
+        go = np.zeros((2, 3)) if ends is None else np.array([0 * X[0] if p is None else np.asarray(p, float) - X[e] for e, p in zip((0, -1), ends)])
+        t = (edit.measure(X) / max(edit.measure(X)[-1], 1e-9))[:, None]
+        return X + (1 - t) * go[0] + t * go[1]
+    P, s, u = _in_steps(X, max(step, edit.measure(X)[-1] / 320))
+    n, h = len(P), u[1]
+    tube = np.full(n, float(most))
+    front = [min(60, n - 1) if abs(P[e, 1]) < 1e-6 and abs(P[0, 1] - P[-1, 1]) > 1 else 0 for e in (0, -1)]  # across the middle a line runs on as its own mirror image
+    if ends is not None:
+        for e, p in zip((0, -1), ends):
+            if p is not None:
+                go = np.asarray(p, float) - P[e]
+                near = np.abs(u - u[e])
+                P = P + np.clip(1 - near / 90.0, 0, 1)[:, None] ** 2 * go
+    for e, over, p in zip((0, -1), front, (None, None) if ends is None else ends):
+        if not over or p is not None:  # on the middle of the car a line does not end
+            tube[e] = 1e-3
+    m = np.array([1, -1, 1])
+    Q = np.vstack([P[1 : front[0] + 1][::-1] * m, P, P[-front[1] - 1 : -1][::-1] * m if front[1] else P[:0]])
+    tube = np.r_[tube[1 : front[0] + 1][::-1], tube, tube[-front[1] - 1 : -1][::-1] if front[1] else tube[:0]][:, None]
+    n = len(Q)
+    middle, size = Q.mean(0), float(most)
+    Q, tube, rho = (Q - middle) / size, tube / size, 50.0
+    c = np.array([-1.0, 3, -3, 1])
+    D = lambda Y: np.diff(Y, 3, axis=0)
+    back = lambda z: sum(c[i] * np.pad(z, ((i, 3 - i), (0, 0))) for i in range(4))
+    band = np.zeros((4, n))  # 1 + rho D'D, upper form
+    for a in range(4):
+        for b in range(a, 4):
+            band[3 - (b - a), b : n - 3 + b] += rho * c[a] * c[b]
+    band[3] += 1.0
+    from scipy.linalg import cho_solve_banded, cholesky_banded
+
+    F = cholesky_banded(band)
+    z = D(Q)
+    y, w, v = np.zeros_like(z), np.zeros_like(Q), Q.copy()
+    for turn in range(rounds):
+        Y = cho_solve_banded((F, False), v - w + rho * back(z - y))
+        d = D(Y)
+        q = d + y
+        r = np.linalg.norm(q, axis=1, keepdims=True)
+        z = q * np.maximum(1 - 1 / (rho * np.maximum(r, 1e-12)), 0)
+        y = q - z
+        q = Y + w - Q
+        r = np.linalg.norm(q, axis=1, keepdims=True)
+        v = Q + q * np.minimum(1, tube / np.maximum(r, 1e-12))
+        w = Y + w - v
+        if turn % 50 == 49 and np.abs(Y - v).max() < 0.01 and np.abs(d - z).max() < 1e-4:
+            break
+    Y = (Y * size + middle)[front[0] : front[0] + len(P)]
+    for e, over, p in zip((0, -1), front, (None, None) if ends is None else ends):
+        if not over or p is not None:
+            Y[e] = P[e]
+        else:
+            Y[e, 1] = 0.0
+    go = Y - _in_steps(X, max(step, edit.measure(X)[-1] / 320))[0]
+    return X + np.stack([np.interp(s, u, c_) for c_ in go.T], 1)
+
+
+def strung(C, names, most=1.0, corner=25.0, near=1.5, pins=()):
+    """Every line of a drawing taut, see taut. Lines that go on into each other are one string, so there is no corner at a door gap where the car has none. What ends on another line goes along with it.
+    pins: places that are told by a number, like Belt@x=-300. What ends within 4 mm of one goes there, or it would slip away from it a little in every round.
+    C is changed in place -> what each line swayed by before and after, degrees"""
+    pin = lambda p: next((np.asarray(q, float) for q in pins if np.linalg.norm(np.asarray(q, float) - p) < 4.0), None)
+    names = [n for n in names if n in C and len(C[n]) > 1]
+    was = {n: np.asarray(C[n], float).copy() for n in names}
+    ends = [(n, e) for n in names for e in (0, -1)]
+    at = np.array([was[n][e] for n, e in ends]) if ends else np.zeros((0, 3))
+    long_ = {n: edit.measure(was[n])[-1] for n in names}
+
+    def way(n, e):
+        X = was[n] if e == 0 else was[n][::-1]
+        d = X[min(int(np.searchsorted(edit.measure(X), min(40.0, 0.5 * long_[n]))), len(X) - 1)] - X[0]
+        return d / (np.linalg.norm(d) + 1e-9)
+
+    meet = []
+    for i, (n, e) in enumerate(ends):
+        if long_[n] < 24 or abs(at[i, 1]) < 0.05 or pin(at[i]) is not None:
+            continue
+        for j in range(i + 1, len(ends)):
+            o, f = ends[j]
+            if o != n and long_[o] >= 24 and np.linalg.norm(at[i] - at[j]) < near:
+                a = float(np.degrees(np.arccos(np.clip(-way(n, e) @ way(o, f), -1, 1))))
+                if a < corner:
+                    meet.append((a, (n, e), (o, f)))
+    goes = {}
+    for _, a, b in sorted(meet):
+        if a not in goes and b not in goes:
+            goes[a], goes[b] = b, a
+    strings, seen = [], set()
+    for n in sorted(names, key=lambda k: ((k, 0) in goes and (k, -1) in goes, -long_[k])):
+        if n in seen:
+            continue
+        chain, here = [], (n, 0 if (n, 0) not in goes else -1)
+        while here and here[0] not in seen:
+            seen.add(here[0])
+            chain.append(here)
+            here = goes.get((here[0], -1 if here[1] == 0 else 0))
+        strings.append(chain)
+    owner = {n: i for i, chain in enumerate(strings) for n, _ in chain}
+
+    def rests(p, mine):
+        """The line in whose middle a point lies -> its name and where"""
+        best = None
+        for n in names:
+            if n in mine or long_[n] < 24:
+                continue
+            i = int(np.linalg.norm(was[n] - p, axis=1).argmin())
+            a, b = was[n][max(i - 1, 0) : i + 1], was[n][i : i + 2]
+            d = min((edit.near(x, p)[1] for x in (a, b) if len(x) > 1), default=9e9)
+            s = edit.measure(was[n])
+            if d < near and near < s[i] < s[-1] - near and (best is None or d < best[0]):
+                best = d, n, s[i] / s[-1]
+        return best and best[1:]
+
+    tips = [((c[0][0], c[0][1]), (c[-1][0], -1 if c[-1][1] == 0 else 0)) for c in strings]
+    on = [[rests(was[n][e], {k for k, _ in strings[i]}) for n, e in two] for i, two in enumerate(tips)]
+    left, done, moved = sorted(range(len(strings)), key=lambda i: -sum(long_[n] for n, _ in strings[i])), set(), {}
+    while left:
+        i = next((i for i in left if all(r is None or owner[r[0]] in done for r in on[i])), left[0])
+        left.remove(i)
+        goal = []
+        for (n, e), r in zip(tips[i], on[i]):
+            p, known = was[n][e], next((q for o, q in moved.values() if np.linalg.norm(o - was[n][e]) < near), None)
+            if (held := pin(p)) is not None:
+                goal.append(held)
+                continue
+            goal.append(edit.at(C[r[0]], r[1]) + (p - edit.at(was[r[0]], r[1])) if r and owner[r[0]] in done else known)
+        whole, cut = [], [0]
+        for n, e in strings[i]:
+            X = was[n] if e == 0 else was[n][::-1]
+            whole.append(X if not whole else X[1:])
+            cut.append(cut[-1] + len(X) - (1 if len(whole) > 1 else 0))
+        cut = [0] + [c - 1 for c in cut[1:]]
+        Y = taut(np.vstack(whole), most, goal)
+        for (n, e), a, b in zip(strings[i], cut[:-1], cut[1:]):
+            C[n] = Y[a : b + 1] if e == 0 else Y[a : b + 1][::-1]
+            for f in (0, -1):
+                moved.setdefault((n, f), (was[n][f], C[n][f]))
+        done.add(i)
+    return {n: (round(sways(was[n])[0], 1), round(sways(C[n])[0], 1)) for n in names}
+
+
 def _wriggle(P, u=None):
     """Degrees a way turns to and fro on top of what it turns in all. 0 for a straight stretch, a bow or a round corner"""
     P = np.vstack([P[:1], (P[:-2] + 2 * P[1:-1] + P[2:]) / 4, P[-1:]])

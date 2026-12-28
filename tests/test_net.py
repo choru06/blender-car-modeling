@@ -294,6 +294,19 @@ def test_the_net_stays_when_a_line_moves():
     assert stay.moved(P2, Q2, on, C, new)[0] is None
 
 
+def test_one_leaning_square_does_not_cost_the_whole_net(monkeypatch):
+    P, Q, i = grid(np.linspace(0, 1200, 27), np.linspace(500, 900, 21))
+    on, C = outline(i, defaultdict(set), {}, P)
+    n = len(P)
+    P2, Q2 = np.vstack([P, P * [1, -1, 1]]), np.vstack([Q, Q[:, ::-1] + n])
+    on.update({(a + n, b + n): set(x) for (a, b), x in list(on.items())})
+    for bad, stays in (([0.18], True), ([0.18, 0.15], True), ([0.02], False), ([0.18] * 3, False)):
+        calls = iter([np.full(len(Q2), 0.67), np.r_[bad, np.full(len(Q2) - len(bad), 0.67)]])
+        monkeypatch.setattr(stay.weave, "squareness", lambda *_: next(calls))
+        X, why = stay.moved(P2, Q2, on, C, {k: X.copy() for k, X in C.items()})
+        assert (X is not None) == stays, (bad, why)
+
+
 def test_a_folded_square_is_freed():
     """Rows that run into a slanted line: one point hangs over its neighbours, another on the line sits past the next one. Both find their place, the corners and the line stay, both halves alike"""
     xs, zs = np.linspace(0, 600, 11), np.linspace(500, 900, 8)
