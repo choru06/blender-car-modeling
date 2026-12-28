@@ -75,6 +75,55 @@ def _conditioned(j):
     return len(singular) == j.shape[1] and singular[-1] >= max(_MIN_RESPONSE, singular[0] / 30)
 
 
+def _intersects(points):
+    """Test 3D segments, including an endpoint landing inside a non-adjacent span."""
+    delta = np.diff(points, axis=0)
+    if ((delta > 0).all(0) | (delta < 0).all(0)).any():
+        return False
+    lengths = np.linalg.norm(delta, axis=1, keepdims=True)
+    if (lengths <= 1.e-8).any():
+        return True
+    unit = delta / lengths
+    if (np.linalg.norm(unit[:-1] + unit[1:], axis=1) < 1.e-8).any():
+        return True
+    tol = 1.e-6  # mm
+    lo = np.minimum(points[1:], points[:-1])
+    hi = np.maximum(points[1:], points[:-1])
+
+    def dot(a, b):
+        return np.einsum("ij,ij->i", a, b)
+
+    # Sweep along the longest axis. Closest points are an endpoint against
+    # the other segment or the internal closest points of two skew lines.
+    k = np.argmax(np.ptp(points, axis=0))
+    order = np.argsort(lo[:, k])
+    active = set()
+    for i in order:
+        active = {j for j in active if hi[j, k] >= lo[i, k] - tol}
+        ids = [j for j in active if abs(i - j) > 1]
+        active.add(i)
+        if not ids:
+            continue
+        j = np.asarray(ids)
+        j = j[((lo[i] <= hi[j] + tol) & (lo[j] <= hi[i] + tol)).all(1)]
+        if not len(j):
+            continue
+        u, v = np.broadcast_to(delta[i], (len(j), 3)), delta[j]
+        w = points[j] - points[i]
+        for x, e in ((w, u), (w + v, u), (-w, v), (u - w, v)):
+            t = np.clip(dot(x, e) / dot(e, e), 0, 1)
+            if (np.linalg.norm(x - t[:, None] * e, axis=1) <= tol).any():
+                return True
+        n = np.cross(u, v)
+        den = dot(n, n)
+        s = dot(np.cross(w, v), n)
+        t = dot(np.cross(w, u), n)
+        interior = (den > 0) & (s > 0) & (s < den) & (t > 0) & (t < den)
+        if (interior & (abs(dot(w, n)) <= tol * np.sqrt(den))).any():
+            return True
+    return False
+
+
 class RailResidual:
     """Cache calibrated guide scans for one feature. See references/rail-residual.md."""
 
@@ -278,6 +327,13 @@ class RailResidual:
                 return reject("Combined step regresses a guide")
         except ValueError as exc:
             return reject(str(exc))
+        if _intersects(points):
+            return reject("Rail segments intersect or collapse. Check the return or split at the corner")
+        for k in self.slices:
+            old, new = (self._branches(p, k) for p in (base, points))
+            if ((old is None) != (new is None)
+                    or old is not None and any(a.isdisjoint(b) for a, b in zip(old, new))):
+                return reject(f"{k}: projected support changed. Split the rail at the turn")
         rms = {k: [float(a), float(b)] for k, a, b in zip(self.slices, before[:, 0], after[:, 0])}
         # Rows are training photos. Exclude the self-prediction from each column.
         np.fill_diagonal(predictions[:, :, 0], -np.inf)

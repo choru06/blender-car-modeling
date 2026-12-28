@@ -71,6 +71,17 @@ def test_disjoint_nonintersecting_return_cannot_take_over_the_projected_edge():
     refused(pair(-5 * BUMP), "support changed", base=points, anchors=[16, 17], modes=1)
 
 
+@pytest.mark.parametrize(("lateral", "reason"), [(0, "intersect"), (12, "support changed")])
+def test_custom_displacement_checks_the_same_return(lateral, reason):
+    from rail_residual import RailResidual
+
+    points = np.vstack((BASE, [800, lateral, 999], [-700, lateral, 999]))
+    mode = np.zeros_like(points)
+    mode[:17, 2] = -5 * BUMP
+    trial, info = RailResidual(pair(-5 * BUMP), "belt").propose(points, [mode])
+    assert trial is points and not info["accepted"] and reason in info["reason"]
+
+
 def test_true_depth_is_supported_by_opposite_pixel_shifts():
     data = pair()
     for v, cz in zip(data["views"].values(), [.50, 1.50]):

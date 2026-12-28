@@ -25,6 +25,17 @@ print(s.topology(), s.diagnose(2))
 
 `s.net(name)` returns fresh copies of XYZ and quad indices in the input frame. Repeat scores, diagnostics and probes on the same Study to share measured contours. The in-memory cache checks camera and image bytes and drops large edge pools over 32 MiB. Use the public methods to change geometry. Private arrays are internal snapshots.
 
+### Replace the topology of one part
+
+~~~python
+print(s.patches(["owner:Door", "mat:chrome"]))
+candidate = s.with_nets({"Badge": (new_points, new_quads)}, remove=["Old rim"])
+candidate.grid(edge_rows, outward, name="New rim", owner="Door", mirror=True)
+print(candidate.topology(), candidate.diagnose(2))
+~~~
+
+`patches()` lists original names and their `add` settings in order. Select by pattern, role, material or owner. A mirror match returns its source. `with_nets` replaces complete nets under the same names, metadata and mirror settings. Omit `remove` to retain all other parts. Removing a source also removes its mirror. This does not resolve old feature selectors or shared boundaries for you. Recheck the full assembly. [Rounded panels](rounded-panel.md) include an ordered rim for continuing the topology.
+
 ### Find the patch that sets the contour
 
 `s.diagnose(limit=5, samples=False)` includes the same aggregate `scores` plus `first`, one worst point per feature. Missing groups come first, followed by peaks per 1000 pixels of image width. For full sampling pass `samples=True` and read `result["samples"][view][feature]` in mark order. A miss is `None`, never a zero residual. The report excludes held samples.

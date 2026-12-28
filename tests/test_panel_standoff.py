@@ -106,3 +106,26 @@ def test_guard_with_marked_guides_rejects_the_candidate_only(tmp_path):
         s.reflow("Skin", max_move_mm=12, clearance=[("Other", Z, .1)])
     with pytest.raises(ValueError, match="clearance"):
         s.reflow("Skin", max_move_mm=12, clearance=[("Badge", Z, float("nan"))])
+
+
+def test_guard_rechecks_a_gap_that_becomes_too_small(tmp_path):
+    y, x = np.indices((7, 9), dtype=float)
+    sheet = np.stack((40*x - 160, 40*y + 60, 800. + 10*np.minimum(0, 4-x)), -1)
+    sheet[3, 3] += [20, 17, 0]
+    s = scene(tmp_path).grid(sheet, Z, name="Roof")
+    s.add("Badge", P + [-80, 140, 802], Q)
+    c, r = s.reflow("Roof", max_move_mm=12, clearance=[("Badge", Z, 1.8)])
+    item = r["clearance"][0]
+    assert item["before"]["minimum_mm"] == pytest.approx(2)
+    assert item["after"]["minimum_mm"] < 1.8
+    assert c is s and r["status"] == "REJECTED"
+
+
+@pytest.mark.parametrize("role", ["interior", "mirror", "wheel", "antenna"])
+def test_accessory_only_reflow_does_not_require_an_unrelated_body(tmp_path, role):
+    y, x = np.indices((7, 9), dtype=float)
+    sheet = np.stack((40 * x, 40 * y, x * 0 + 500), -1)
+    sheet[3, 4] += [20, 17, 0]
+    s = scene(tmp_path).grid(sheet, Z, name="Cover", role=role)
+    c, r = s.reflow("Cover", max_move_mm=12)
+    assert c is not s and r["status"] == "REVIEW"

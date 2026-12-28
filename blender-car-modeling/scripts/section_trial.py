@@ -285,17 +285,18 @@ def trial(study, view, feature, *, axes, radius, max_mm, index=None, lock=(), ha
     weight_, caps, views, (lower, upper), budgets = _limits(probe, e, harm)
     known = np.isfinite(e)
     visible = known & (e >= lower) & (e < upper)
-    # Off-frame and disputed observations can veto a regression but may never earn a gain.
-    weight_[~visible] = 0
-    for key, item in note.get("inspect", {}).items():
-        weight_[probe.marks[key, feature].start + item["index"]] = 0
+    # Only explicitly inspected local observations drive this step. Other
+    # evidence stays in the regression checks, including other marks of a peer.
+    votes = np.zeros(len(e), bool)
+    votes[[target, *paired.values()]] = True
+    votes &= visible
     for k, position in {view: target, **paired}.items():
         note.setdefault("response_per_mm", {})[k] = dict(
             error=round(float(e[position]), 4), derivative=J[position].round(4).tolist())
     sections = {v: np.concatenate([np.arange(s.start, s.stop) for s in spans]) for v, spans in views.items()}
     best = None
     reason = "No stable direction from the marked guides."
-    for move in _directions(e, J, weight_, caps, target, max_mm):
+    for move in _directions(e, J, weight_ * votes, caps, target, max_mm):
         for scale in (1., .9, .7, .5, .25):
             shift = W * (move * scale)
             try:
@@ -314,8 +315,10 @@ def trial(study, view, feature, *, axes, radius, max_mm, index=None, lock=(), ha
                 reason = "Newly covered mark outside its budget. Recover coverage first."
                 continue
             difference = np.where(known, weight_ * (e**2 - err**2), 0.)
-            savings = {k: float(difference[ids].sum()) for k, ids in sections.items()}
-            if difference.sum() <= 0:
+            # Improvements to unvetted marks cannot pay for damage elsewhere.
+            credit = np.where(votes, difference, np.minimum(0., difference))
+            savings = {k: float(credit[ids].sum()) for k, ids in sections.items()}
+            if credit.sum() <= 0:
                 continue
             supporting = [k for k, i in paired.items() if savings[k] > 1e-5
                           and abs(e[i]) - abs(err[i]) > .01]
@@ -323,14 +326,15 @@ def trial(study, view, feature, *, axes, radius, max_mm, index=None, lock=(), ha
                 reason = "No corroborating local improvement. Inspect opposing marks and boundary identity."
                 continue
             pair = [view, max(supporting, key=lambda k: savings[k])]
-            gain = float(difference.sum() + .35 * (e[target]**2 - err[target]**2))
+            gain = float(credit.sum() + .35 * (e[target]**2 - err[target]**2))
             if best is not None and gain <= best[0]:
                 continue
             peak = _strain(probe, xyz, shift)
             if peak > strain:
                 reason = "Edge stretch exceeds the permitted change."
                 continue
-            best = gain, shift, move * scale, err, peak, pair, savings
+            actual = {k: float(difference[ids].sum()) for k, ids in sections.items()}
+            best = gain, shift, move * scale, err, peak, pair, actual
     if best is None:
         return hold(reason)
     _, shift, move, err, peak, pair, savings = best

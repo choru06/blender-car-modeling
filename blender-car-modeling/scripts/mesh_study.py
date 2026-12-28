@@ -1,5 +1,6 @@
 """In-memory previews and optional native export of an author's own millimetre quad nets."""
 
+from copy import copy
 from pathlib import Path
 import json
 
@@ -39,6 +40,7 @@ class Study:
         check(dimensions is None or dimensions == self._dimensions, "Reference dimensions differ")
         self._shift = body.axle_shift(self._dimensions, geometry_frame)
         self._views = ref.get("views")
+        self._images = ref.get("images", {})
         check(isinstance(self._views, dict), "Expected a shape reference with views")
         for v in self._views.values():
             check(v.get("use", "guide") in ("guide", "check"), "use must be guide or check")
@@ -97,11 +99,30 @@ class Study:
         specs = {k: dict(v, features={}) for k, v in self._views.items()
                  if v.get("camera") or v.get("use") == "check"}
         cases = shape_view.prepare({}, specs, self._dimensions, self._base)
-        views = {k: dict(camera=c.pose, camera_frame="axles", sha256=file_id(image) if image else None)
-                 for k, c, image, use, _ in cases if use == "guide" and not c.kind}
-        check(views, "Supply at least one calibrated perspective guide")
-        # Camera() has already applied the shift for bounds-centred poses.
-        return Guides(dict(views=views), width=width)
+        views, images = {}, {}
+        for k, c, image, use, _ in cases:
+            if c.kind:
+                continue
+            # Resolve nested aim manifests beside their own source file.
+            v = specs[k]
+            item = dict(use=use, camera_frame=v.get("camera_frame", "axles"))
+            if isinstance(v["camera"], str):
+                item["camera"] = self._base / v["camera"]
+                if "id" in v:
+                    item["id"] = v["id"]
+            else:
+                item.update(camera=c.pose, camera_frame="axles")
+            if image:
+                item.update(image=image, sha256=file_id(image))
+            if isinstance(self._images, dict) and isinstance(self._images.get(k), str):
+                images[k] = self._base / self._images[k]
+            views[k] = item
+        check(any(v["use"] == "guide" for v in views.values()), "Supply at least one calibrated perspective guide")
+        guides = Guides(dict(views=views, images=images, dimensions=self._dimensions), width=width)
+        for k, v in views.items():
+            if v["use"] == "check":
+                del guides.cameras[k], guides.P[k]
+        return guides
 
     def _guides(self, names, *, features=False):
         # Retain check camera and image identity checks, never prepare held marks.
@@ -153,6 +174,47 @@ class Study:
         part = self._parts[name]
         return part.points.copy(), part.quads.copy()
 
+    def patches(self, patterns="*"):
+        """Source metadata in author order. Names, materials, owners and roles accept selectors."""
+        keys = dict(names=list(self._parts), roles=[], owners=[], materials=[])
+        for part in self._parts.values():
+            keys["roles"].append(part.role)
+            keys["owners"].append(part.owner)
+            keys["materials"].append(part.material)
+        result = {}
+        for part, match in zip(self._parts.values(), body.select(keys, patterns)):
+            if match:
+                name = part.name.removesuffix("~")
+                result[name] = dict(role=part.role, material=part.material, owner=part.owner,
+                                    smooth=part.smooth, mirror=name + "~" in self._parts)
+        return result
+
+    def with_nets(self, changes, *, remove=()):
+        """Return a separate assembly after replacing topology on named original patches."""
+        check(isinstance(changes, dict) and isinstance(remove, (tuple, list)), "Use a patch map and removal list")
+        specs = self.patches()
+        labels = [*changes, *remove]
+        check(all(isinstance(n, str) and n in specs for n in labels) and len(set(labels)) == len(labels),
+              "Name each existing original patch once")
+        result = copy(self)
+        result._parts = {}
+        result._corners = {}
+        result._model = result._working = None
+        for name, options in specs.items():
+            if name in remove:
+                continue
+            if name in changes:
+                net = changes[name]
+                check(isinstance(net, (tuple, list)) and len(net) == 2, name + ": supply (points, quads)")
+                result.add(name, *net, **options)
+            else:
+                result._parts[name] = self._parts[name]
+                if name in self._corners:
+                    result._corners[name] = self._corners[name]
+                if options["mirror"]:
+                    result._parts[name + "~"] = self._parts[name + "~"]
+        return result
+
     def evidence(self, view, feature, index, path=None):
         """Compare the mark with native photo transitions and the projected boundary."""
         from mark_evidence import evidence
@@ -175,7 +237,7 @@ class Study:
         """Inspect a fixed-rim panel edit in the context of every marked guide."""
         from panel_flow import propose
         from panel_standoff import guard
-        from shape_bounds import within_body
+        from shape_bounds import ACCESSORIES, within_body
 
         probe = self.probe(name)
         bounds = guard(self, name, clearance)
@@ -199,7 +261,8 @@ class Study:
         report["guides"] = change
         if change["regressions"] or change["folds"]:
             return self, dict(report, status="REJECTED", reason="Check the local guide or fold warnings.")
-        if not within_body(self._packed(), self._dimensions, candidate._packed()["points"]):
+        if (self._parts[name].role not in ACCESSORIES
+                and not within_body(self._packed(), self._dimensions, candidate._packed()["points"])):
             return self, dict(report, status="REJECTED", reason="Check the body envelope and selection.")
         if bounds:
             report["clearance"] = bounds

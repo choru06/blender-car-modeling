@@ -80,6 +80,25 @@ def test_anchors_reject_aliased_inputs_and_bad_frames():
             Guides(VIEWS).anchors(dict(clicks, B=wrong))
 
 
+def test_aim_mapping_and_reserved_photos_are_excluded(tmp_path):
+    anchors = {k: [Guides(VIEWS).pixel(k, POINT)] for k in VIEWS}
+    data = dict(cameras=VIEWS, images=dict(A="same.png", B="./same.png"))
+    with pytest.raises(ValueError, match="Repeated"):
+        Guides(data).anchors(anchors)
+    folder = tmp_path / "nested"
+    folder.mkdir()
+    (folder / "aim.json").write_text(json.dumps(data))
+    views = dict(A=dict(camera="nested/aim.json"), B=dict(camera=VIEWS["B"]))
+    views["H"] = dict(use="check", camera=camera([1, -8, 3]), image="nested/same.png")
+    cfg = tmp_path / "data.json"
+    cfg.write_text(json.dumps(dict(views=views)))
+    with pytest.raises(ValueError, match="working"):
+        Guides(cfg).anchors(anchors)
+    views["H"] = dict(use="check", camera=VIEWS["A"])
+    with pytest.raises(ValueError, match="working"):
+        Guides(dict(views=dict(A=VIEWS["A"], B=VIEWS["B"], H=views["H"]))).anchors(anchors)
+
+
 def test_aim_file_and_nested_views_in_display_pixels(tmp_path):
     aim = tmp_path / "request.json"
     aim.write_text(json.dumps({"cameras": VIEWS, "images": {"A": "unused.jpg"}}))

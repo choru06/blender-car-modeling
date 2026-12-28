@@ -278,6 +278,19 @@ class Probe:
                 stats["farther"] += abs(y) > abs(x)
                 stats["peak_per_1000"] = max(stats["peak_per_1000"], round(abs(y - x), 5))
             event = warning(diff)
+            if not event:
+                j = b["j"]
+                extent = b["cam"].size[j]
+                covered = a["ok"] & (a["hit"][:, j] >= 0) & (a["hit"][:, j] < extent)
+                visible = (b["hit"][:, j] >= 0) & (b["hit"][:, j] < extent)
+                outside = b["ok"] & (covered | ~a["ok"]) & ~visible
+                gained = b["ok"] & ~a["ok"]
+                delta = abs(b["hit"][:, j] - b["marks"][:, j])
+                over = gained & (b["tol"] > 0) & (delta > b["tol"] + 1.e-7)
+                if (outside | over).any():
+                    i = int(np.argmax(outside | over))
+                    event = dict(index=i, before=old[i], after=new[i], target=b["marks"][i].tolist(),
+                                 reason="Off-image hit" if outside[i] else "New mark outside budget")
             if event:
                 event.pop("support_edge", None)
                 local.append(dict(view=b["info"]["view"], feature=b["info"]["feature"], **event))

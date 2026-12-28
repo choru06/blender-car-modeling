@@ -5,11 +5,12 @@ from body_sketch import datums, select
 from quality import check, flag
 
 FACES = ("front", "left", "ground", "rear", "right", "roof")
+ACCESSORIES = ("mirror", "antenna", "wheel", "interior")
 
 
 def within_body(data, dimensions, proposed_points):
     """Keep the existing excess as a ceiling for trials on a Study with fixed topology."""
-    excluded = ["role:mirror", "role:antenna", "role:wheel", "role:interior"]
+    excluded = ["role:" + role for role in ACCESSORIES]
     return (not select(data, excluded).all()
             and Envelope(data, dimensions, {"except": excluded}).fits(proposed_points))
 

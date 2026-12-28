@@ -46,6 +46,21 @@ def _noise(noise_px):
     )
 
 
+def _sources(record, base, key):
+    """Read declared identities only. Paths belong to the file that declared them."""
+    refs = set()
+    stamp = record.get("sha256")
+    if stamp:
+        check(isinstance(stamp, str), "Invalid photo digest")
+        refs.add(("digest", stamp.lower()))
+    images = record.get("images")
+    for name in (record.get("image"), images.get(key) if isinstance(images, dict) else None):
+        if name:
+            check(isinstance(name, (str, Path)), "Invalid image path")
+            refs.add(("path", (base / name).resolve()))
+    return refs
+
+
 def _skip(reason, **info):
     return None, {"sigma_mm": None, **info, "warning": reason}
 
@@ -74,44 +89,50 @@ class Guides(Shots):
         default = data.get("camera_frame", camera_frame)
         cameras, files = {}, {}
         self._observations = {}
+        self._reserved = set()
+        root = path.parent if path else Path.cwd()
         for key, view in views.items():
             check(isinstance(view, dict), f"{key}: supply a camera or view object")
             raw = view.get("camera", view)
+            identities = _sources(data, root, key) | _sources(view, root, key)
             if isinstance(raw, (str, Path)):
-                source = (path.parent if path else Path.cwd()) / raw
+                source = root / raw
                 if source not in files:
                     files[source] = read(source)
                 obj = files[source]
                 raw = camera_record(obj, view, key)
+                identities |= _sources(obj, source.parent, view.get("id", key))
+                identities |= _sources(raw, source.parent, view.get("id", key))
+            elif isinstance(raw, dict):
+                identities |= _sources(raw, root, key)
             check(isinstance(raw, dict) and "matrix_world" in raw, f"{key}: need a calibrated pinhole camera")
             frame = view.get("camera_frame", raw.get("camera_frame", default))
             cameras[key] = _camera(raw, frame, dims, width)
-            self._observations[key] = (view.get("use", "guide"), view.get("sha256"), view.get("image"))
+            centre = tuple(np.asarray(cameras[key]["matrix_world"])[:3, 3].round(6))
+            identities.add(("centre", centre))
+            self._observations[key] = identities
+            if view.get("use", "guide") != "guide":
+                self._reserved.update(identities)
         super().__init__({"cameras": cameras})
+
+    def _working(self, keys):
+        used = set()
+        for key in keys:
+            check(key in self.cameras and not self._observations[key] & self._reserved, "Choose working cameras")
+            check(not self._observations[key] & used, "Repeated working photo or camera centre")
+            used.update(self._observations[key])
 
     def anchors(self, pixels, *, noise_px=1.0):
         """Triangulate matching landmark columns. Return one (xyz_mm or None, diagnostics) per row."""
         _noise(noise_px)
         check(isinstance(pixels, dict) and len(pixels) >= 2, "Use two or more working views")
         count = None
-        stamps, paths, centres = set(), set(), set()
-        for name, marks in pixels.items():
-            check(name in self.cameras and self._observations[name][0] == "guide", "Choose working cameras")
+        self._working(pixels)
+        for marks in pixels.values():
             check(isinstance(marks, (tuple, list)) or isinstance(marks, np.ndarray) and marks.ndim > 0,
                   "Use lists of clicks")
             count = len(marks) if count is None else count
             check(0 < len(marks) == count, "Give all views the same number of clicks. Use None for hidden points")
-            _, stamp, image = self._observations[name]
-            if stamp:
-                check(isinstance(stamp, str) and stamp.lower() not in stamps, "Invalid or repeated working photo")
-                stamps.add(stamp.lower())
-            if image:
-                path = Path(image).resolve()
-                check(path not in paths, "Repeated working photo")
-                paths.add(path)
-            centre = tuple(np.asarray(self.cameras[name]["matrix_world"])[:3, 3].round(6))
-            check(centre not in centres, "Choose cameras at different positions")
-            centres.add(centre)
         results = []
         for i in range(count):
             row = {}
@@ -142,11 +163,13 @@ class Guides(Shots):
         from photo_pick import pick
 
         _noise(noise_px)
+        self._working([view])
         return pick(self.P[view], pixels, sheet, noise_px)
 
     def pair(self, view, point, mate, noise_px=1.0):
         """Return (first XYZ mm, diagnostics) for physical mirror mates or (None, warning info)."""
         _noise(noise_px)
+        self._working([view])
         a, b = array([point, mate], (2, 2), "mirror clicks")
         P = self.P[view]
         if abs(self.cameras[view]["matrix_world"][1][3]) < 1e-9:
@@ -173,6 +196,7 @@ class Guides(Shots):
 
     def _follow(self, view, points, other_view, polyline, noise_px, mirror):
         _noise(noise_px)
+        self._working(dict.fromkeys((view, other_view)))
         clicks = array(points, (None, 2), "source clicks")
         path = array(polyline, (None, 2), "target polyline")
         edges = np.diff(path, axis=0)
@@ -184,7 +208,6 @@ class Guides(Shots):
         ca, cb = (np.asarray(self.cameras[k]["matrix_world"])[:3, 3] for k in (view, other_view))
         if mirror:
             cam = self.cameras[view]
-            check(self._observations[view][0] == "guide", "Choose a working camera")
             for xy in (clicks, path):
                 check((xy >= 0).all() and (xy < [cam["width"], cam["height"]]).all(),
                       "Choose visible points on the two physical edges")

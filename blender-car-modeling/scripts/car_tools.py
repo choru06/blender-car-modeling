@@ -3,6 +3,7 @@
 Only NumPy and the standard library are needed for the math functions.
 """
 
+from numbers import Integral, Real
 import warnings
 
 import numpy as np
@@ -145,6 +146,52 @@ def grid(rows, outward, closed=False):
     sign = N.sum(0) @ np.asarray(outward, float)
     check(abs(sign) > 1e-8, "Outward direction is ambiguous. Split at a surface turn")
     return P, Q if sign > 0 else Q[:, ::-1].copy()
+
+
+def rounded_panel(width_mm, height_mm, radius_mm, *, spans=(20, 6), corner_steps=2):
+    """Centred XY cap facing +Z. Return points, quads and a CCW border without a repeated end.
+
+    Use spans for straight intervals in X and Y and corner_steps for each 45-degree arc.
+    """
+    dims = width_mm, height_mm, radius_mm
+    check(all(isinstance(v, Real) and not isinstance(v, bool) for v in dims), "Use numeric dimensions in mm")
+    w, h, r = array(dims, (3,), "dimensions")
+    check(0 < r < min(w, h) / 2, "Use a positive radius smaller than half the shorter side")
+    check(
+        isinstance(spans, (tuple, list, np.ndarray)) and np.shape(spans) == (2,)
+        and all(isinstance(n, Integral) and not isinstance(n, bool) and n > 0 for n in (*spans, corner_steps)),
+        "Use two positive integer spans and a positive integer corner_steps",
+    )
+    half = np.array([w, h]) / 2 - r
+    k = int(corner_steps)
+    pad = 2 * r / 3
+    step = pad / k
+    transition = 3.5 * step  # Stay below the 4:1 density jump at the tangent.
+
+    def stations(a, n):
+        centre = np.linspace(-a, a, n + 1)
+        if n > 2 and 2 * a / n > transition:
+            centre[1:-1] = np.linspace(-a + transition, a - transition, n - 1)
+        end = a + np.linspace(step, pad, k)
+        return np.r_[-end[::-1], centre, end]
+
+    x, y = np.meshgrid(*(stations(a, int(n)) for a, n in zip(half, spans)))
+    p, q = grid(np.dstack((x, y, np.zeros_like(x))), [0, 0, 1])
+    ids = np.arange(len(p)).reshape(x.shape)
+    rim = np.r_[ids[0, :-1], ids[:-1, -1], ids[-1, :0:-1], ids[:0:-1, 0]]
+
+    # A single outer ring shares each diagonal. On a half-arc the direction
+    # is (1, tan(theta)) or its transpose, with equal angular steps.
+    centres = np.clip(p[rim, :2], -half, half)
+    ray = np.tan((p[rim, :2] - centres) * (np.pi / 4 / pad))
+    outline = centres + r * ray / np.linalg.norm(ray, axis=1, keepdims=True)
+    border = len(p) + np.arange(len(rim))
+    strip = np.column_stack((rim, border, np.roll(border, -1), np.roll(rim, -1)))
+
+    # Pull the four inner corners in until their three edges meet at 120 degrees.
+    poles = ids[[0, 0, -1, -1], [0, -1, -1, 0]]
+    p[poles, :2] -= np.sign(p[poles, :2]) * step * (1 - 1 / np.sqrt(3)) / 2
+    return np.vstack((p, np.c_[outline, np.zeros(len(rim))])), np.vstack((q, strip)), border
 
 
 def three_sided(ab, bc, ca, outward, *, centre=None, spokes=None):

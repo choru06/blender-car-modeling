@@ -190,6 +190,21 @@ def test_same_part_support_jump_across_a_quad(tmp_path):
     assert c is s and "support changed" in info["reason"]
 
 
+def test_reflow_refuses_a_new_hit_outside_its_budget(tmp_path):
+    y, x = np.indices((7, 9), dtype=float)
+    sheet = np.stack((40*x - 160, 40*y + 60, 800. + 10*np.minimum(0, 4-x)), -1)
+    sheet[3, 3] += [20, 17, 0]
+    v = cam("side", 100, 149.9)
+    v["features"]["roof"].update(edge="left", parts="Roof", per_1000=1)
+    path = tmp_path / "tip.json"
+    write(path, dict(dimensions=D, views={"side": v}))
+    s = Study(path).grid(sheet, [0, 0, 1], name="Roof")
+    c, r = s.reflow("Roof", max_move_mm=12)
+    assert c is s and r["status"] == "REJECTED"
+    assert r["guides"]["response"]["side"]["gained"] == 1
+    assert "outside budget" in r["guides"]["first"][0]["reason"]
+
+
 def test_off_frame_extremum_cannot_vote(tmp_path):
     s = setup(tmp_path, first=cam("side", 500, 170), peer=cam("front", 300, 3, origin=[500, 775]),
               mirror=False)
@@ -206,6 +221,17 @@ def test_foreground_patch_blocks_a_selected_guide_edge(tmp_path):
     assert r["ahead_mm"] == 800 and r["at_mark"] == "Seal"
     c, info = trial(s)
     assert s is c and info["inspect"]["side"]["hidden_by"] == "Seal"
+
+
+def test_second_hidden_observation_in_a_peer_cannot_pull(tmp_path):
+    third = cam("rear", 700, 120)
+    third["features"]["roof"]["mark"].append([701, 120])
+    s = setup(tmp_path, first=cam("side", 500, 147), peer=cam("front", 300, 147),
+              reserve={"other": third}, mirror=False)
+    s.add("Seal", [[210, 100, 730], [210, 400, 730], [210, 400, 830], [210, 100, 830]], Q)
+    assert s.evidence("other", "roof", 1)["hidden_by"] == "Seal"
+    c, info = trial(s, lock=["Seal"])
+    assert c is not s and 2.95 < info["motion_mm"] < 3.01
 
 
 def test_new_occlusion_after_a_trial_is_not_a_valid_improvement(tmp_path):

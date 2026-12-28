@@ -33,6 +33,8 @@ print(guide["views"]["P5"]["trace_mm"])
 
 ## 차체부터 맞추는 기본 경로
 
+번호판이나 엠블럼 모서리에 핀치가 모이면 [둥근 사각판](blender-car-modeling/references/rounded-panel.md)의 `rounded_panel(520, 110, 10)`처럼 폭·높이·반경을 직접 지정한다. 반환된 외곽 인덱스로 측면을 연결한다. `s.patches("owner:Trim")`으로 대상 부품을 찾고 [`s.with_nets`](blender-car-modeling/references/mesh-study.md#replace-the-topology-of-one-part)로 원본을 유지한 채 재질과 미러를 물려받은 새 후보를 만든다.
+
 반복 작업은 [`s.look`](blender-car-modeling/references/study-look.md)과 [`probe.linearize`](blender-car-modeling/references/study-linearize.md)를 먼저 쓴다. 전자는 내보내기에 쓸 색상과 사진 위의 경계를 바로 보여준다. 후자는 같은 윤곽을 지지하는 모서리가 유지될 때 조정값들의 영향을 한 번에 근사한다. 실제 후보는 다시 투영하고 가려진 점과 바뀐 모서리를 확인한다.
 
 사진 보정이 끝나 있고 에이전트가 직접 Python으로 모델링한다면 [대응점과 대칭](blender-car-modeling/references/photo-guides.md), [배열 미리보기와 저장](blender-car-modeling/references/mesh-study.md)부터 본다. `Guides`가 해상도와 좌표계를 맞추고 `Study`가 이미 작성한 정점과 쿼드를 그대로 받는다. 사진 겹침과 와이어, 불량 면 위치를 작업 중에 확인하고 `save_blend`로 새 편집 파일을 저장한다. 동일한 기능을 위해 임시 변환 스크립트와 별도 렌더러를 다시 만들 필요가 없다.

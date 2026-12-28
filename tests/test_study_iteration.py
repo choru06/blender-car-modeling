@@ -123,6 +123,49 @@ def test_corners_are_reused_until_their_patch_changes(tmp_path, monkeypatch):
     np.testing.assert_array_equal(s.net("roof")[1], Q)
 
 
+def test_replace_topology_without_losing_metadata_or_invalidating_old_probes(tmp_path):
+    from car_tools import rounded_panel
+
+    s = study(tmp_path)
+    s.add("Cap", P, Q, material="aluminium", role="trim", owner="tail", smooth=False, mirror=True)
+    s.add("Cap tape", P, Q, owner="tail")
+    s.add("Seal", P, Q, role="trim")
+    assert list(s.patches("owner:tail")) == ["Cap", "Cap tape"]
+    assert list(s.patches(["role:trim", "Cap~"])) == ["Cap", "Seal"]
+    specs = s.patches("mat:aluminium")
+    specs["Cap"]["mirror"] = False
+    assert s.patches("Cap~")["Cap"]["mirror"]
+    original = s.probe("Cap")
+    score = s.scores()
+    s.topology()
+    before = s.net("Cap")
+    p, q, _ = rounded_panel(500, 104, 10)
+    p += [0, 410, 800]
+    c = s.with_nets({"Cap": (p, q)}, remove=["Cap tape"])
+    assert list(c.patches()) == ["roof", "Cap", "Seal"]
+    assert c.patches()["Cap"] == s.patches()["Cap"]
+    assert c.scores() != score and c._working is not s._working
+    assert c._corners["roof"] is s._corners["roof"] and "Cap" not in c._corners
+    np.testing.assert_array_equal(c.net("Cap~")[0], p * [1, -1, 1])
+    p[:] = 0
+    q[:] = 0
+    assert not c.topology()
+    np.testing.assert_array_equal(original.points, before[0])
+    assert s.scores() == score and "Cap tape" in s.patches()
+    assert not s.with_nets({}, remove=list(s.patches())).patches()
+
+
+def test_bad_replacement_never_mutates_source(tmp_path):
+    s = study(tmp_path)
+    score = s.scores()
+    for changes, remove in [({"roof": (P, Q)}, ["roof"]), ({"roof~": (P, Q)}, []),
+                            ({"roof": None}, []), ({"roof": (P, [[0, 1, 2, 7]])}, []),
+                            ({}, ["unknown"]), ({}, "roof")]:
+        with pytest.raises(ValueError):
+            s.with_nets(changes, remove=remove)
+        assert s.scores() == score
+
+
 def test_reflow_preserves_border_and_guide_context(tmp_path):
     s = study(tmp_path)
     y, x = np.indices((7, 9), dtype=float)

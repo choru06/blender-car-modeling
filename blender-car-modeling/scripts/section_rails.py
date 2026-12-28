@@ -116,52 +116,6 @@ def _modes(base, lengths, fixed, axes, count, travel, smooth):
                 yield mode
 
 
-def _intersects(points):
-    """Test 3D segments, including an endpoint landing inside a non-adjacent span."""
-    delta = np.diff(points, axis=0)
-    if ((delta > 0).all(0) | (delta < 0).all(0)).any():
-        return False
-    unit = delta / np.linalg.norm(delta, axis=1, keepdims=True)
-    if (np.linalg.norm(unit[:-1] + unit[1:], axis=1) < 1.e-8).any():
-        return True
-    tol = 1.e-6  # mm
-    lo = np.minimum(points[1:], points[:-1])
-    hi = np.maximum(points[1:], points[:-1])
-
-    def dot(a, b):
-        return np.einsum("ij,ij->i", a, b)
-
-    # Sweep along the longest axis. Closest points are an endpoint against
-    # the other segment or the internal closest points of two skew lines.
-    k = np.argmax(np.ptp(points, axis=0))
-    order = np.argsort(lo[:, k])
-    active = set()
-    for i in order:
-        active = {j for j in active if hi[j, k] >= lo[i, k] - tol}
-        ids = [j for j in active if abs(i - j) > 1]
-        active.add(i)
-        if not ids:
-            continue
-        j = np.asarray(ids)
-        j = j[((lo[i] <= hi[j] + tol) & (lo[j] <= hi[i] + tol)).all(1)]
-        if not len(j):
-            continue
-        u, v = np.broadcast_to(delta[i], (len(j), 3)), delta[j]
-        w = points[j] - points[i]
-        for x, e in ((w, u), (w + v, u), (-w, v), (u - w, v)):
-            t = np.clip(dot(x, e) / dot(e, e), 0, 1)
-            if (np.linalg.norm(x - t[:, None] * e, axis=1) <= tol).any():
-                return True
-        n = np.cross(u, v)
-        den = dot(n, n)
-        s = dot(np.cross(w, v), n)
-        t = dot(np.cross(w, u), n)
-        interior = (den > 0) & (s > 0) & (s < den) & (t > 0) & (t < den)
-        if (interior & (abs(dot(w, n)) <= tol * np.sqrt(den))).any():
-            return True
-    return False
-
-
 def refine_rail(reference, feature, points_mm, *, views=None, axes="Z", anchors=(),
                 modes=2, max_move_mm=10., smooth_mm=250., bounds_mm=None):
     """Return (candidate_mm, info) or (original, refusal). See references/section-rails.md."""
@@ -226,8 +180,6 @@ def refine_rail(reference, feature, points_mm, *, views=None, axes="Z", anchors=
     slope = np.linalg.norm(change, axis=1) / lengths
     if slope.max() > .15:
         return reject("Abrupt change in segment direction or length")
-    if _intersects(candidate):
-        return reject("Rail segments intersect. Check the return or split at the corner")
 
     # One well-covered span must not hide a neighbouring span resting on a single mark.
     active = np.flatnonzero(info["coefficients"])
@@ -244,10 +196,6 @@ def refine_rail(reference, feature, points_mm, *, views=None, axes="Z", anchors=
         return reject(str(exc))
     regressions = {}
     for k, r in after.items():
-        old_branch, new_branch = (fit._branches(p, k) for p in (base, candidate))
-        if ((old_branch is None) != (new_branch is None)
-                or old_branch is not None and any(a.isdisjoint(b) for a, b in zip(old_branch, new_branch))):
-            return reject(f"{k}: projected support changed. Split the rail at the turn")
         entry = entries[k]
         axis = 0 if entry["edge"] in ("up", "down") else 1
         scans = np.asarray(entry["mark"], float)[:, axis]
