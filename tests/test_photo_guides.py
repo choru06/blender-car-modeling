@@ -30,6 +30,56 @@ POINT = np.array([-1350.0, -729.0, 985.0])
 DIMS = dict(length=4635, wheelbase=3000, front=845)
 
 
+def test_named_click_columns_keep_hidden_and_inconsistent_observations():
+    g = Guides(dict(views=VIEWS), width=960)
+    a, b = (g.pixel(k, POINT) for k in ("A", "B"))
+    results = g.anchors({"A": [a, a, None, a], "B": [b, None, b, b + [80, 180]]}, noise_px=1.2)
+    xyz, stats = results[0]
+    np.testing.assert_allclose(xyz, POINT, atol=1.e-7)
+    assert set(stats["errors_px"]) == {"A", "B"} and 0 < stats["sigma_mm"] < 100
+    assert all(p is None and info["warning"] for p, info in results[1:])
+    assert "identity" in results[-1][1]["warning"]
+
+
+def test_study_guides_before_first_panel_and_bounds_translation(tmp_path):
+    from mesh_study import Study
+
+    dimensions = dict(DIMS, height=1600, section=235, width=1890, track=[1590, 1590], diameter=715)
+    shift = (DIMS["length"] - DIMS["wheelbase"]) / 2 - DIMS["front"]
+    views = {k: dict(camera=v, camera_frame="bounds") for k, v in VIEWS.items()}
+    views["reserve"] = dict(use="check", camera=camera([2., 7., 1.3]), features={"unread": None})
+    path = tmp_path / "shots.json"
+    path.write_text(json.dumps(dict(dimensions=dimensions, views=views)))
+    s = Study(path)
+    g = s.guides(width=960)
+    raw = Guides(VIEWS, width=960)
+    pixels = {k: [raw.pixel(k, POINT)] for k in VIEWS}
+    p, info = g.anchors(pixels)[0]
+    np.testing.assert_allclose(p, POINT + [shift, 0, 0], atol=1.e-7)
+    assert set(g.cameras) == set(VIEWS)
+    with pytest.raises(ValueError, match="working"):
+        g.anchors(dict(pixels, reserve=[None]))
+    views["reserve"]["camera"] = VIEWS["A"]
+    views["reserve"]["camera_frame"] = "bounds"
+    path.write_text(json.dumps(dict(dimensions=dimensions, views=views)))
+    with pytest.raises(ValueError, match="independent"):
+        Study(path).guides()
+
+
+def test_anchors_reject_aliased_inputs_and_bad_frames():
+    clicks = dict(A=[[440, 365]], B=[[330, 224]])
+    a, b = VIEWS.values()
+    for v in (dict(A=a, B=a),
+              dict(A=dict(camera=a, image="a.png"), B=dict(camera=b, image="./a.png")),
+              dict(A=dict(camera=a, sha256="ab" * 32), B=dict(camera=b, sha256="AB" * 32)),
+              dict(A=a, B=dict(camera=b, use="check"))):
+        with pytest.raises(ValueError):
+            Guides(dict(views=v)).anchors(clicks)
+    for wrong in (None, [[-10, 0]], [[1919, 20]], [[4, 5], [20, 30]], 2):
+        with pytest.raises(ValueError):
+            Guides(VIEWS).anchors(dict(clicks, B=wrong))
+
+
 def test_aim_file_and_nested_views_in_display_pixels(tmp_path):
     aim = tmp_path / "request.json"
     aim.write_text(json.dumps({"cameras": VIEWS, "images": {"A": "unused.jpg"}}))
@@ -104,6 +154,35 @@ def parallel(x=0, y=0, z=5):
     m = np.eye(4)
     m[:3, 3] = x, y, z
     return dict(width=1600, height=1200, f_px=1000, matrix_world=m.tolist())
+
+
+def test_mirror_trace_uses_world_symmetry_and_preserves_camera():
+    g = Guides(dict(A=parallel(.7, -1.5)), width=1200)
+    outer = np.array([[-500, -600, 650], [0, -600, 700], [500, -600, 750]])
+    source = .3 * outer[1:] + .7 * outer[:-1]
+    copy = g.P["A"].copy()
+    other = g.pixel("A", outer * [1, -1, 1])
+    pairs = g.mirror_trace("A", g.pixel("A", source), other, noise_px=.5)
+    np.testing.assert_allclose([p for p, _ in pairs], source, atol=1.e-7)
+    np.testing.assert_array_equal(g.P["A"], copy)
+    for p, info in pairs:
+        assert info["assumption"] == "bilateral symmetry" and info["sigma_mm"] > 0
+        np.testing.assert_allclose(g.pixel("A", p * [1, -1, 1]), info["match_px"], atol=1.e-8)
+
+
+def test_mirror_trace_refuses_ambiguous_or_missing_observations():
+    g = Guides(dict(A=parallel()))
+    clicks = [[710, 600], [780, 600]]
+    span = [[700, 400], [800, 400]]
+    assert all(p is None for p, _ in g.mirror_trace("A", clicks, span))
+    g = Guides(dict(A=parallel(y=-2)))
+    assert all(p is None for p, _ in g.mirror_trace("A", clicks, [[300, 400], [400, 400]]))
+    v, info = g.mirror_trace("A", [[710, 600]], [[650, 500], [760, 500], [680, 510]])[0]
+    assert v is None and "Ambiguous" in info["warning"]
+    with pytest.raises(ValueError, match="visible"):
+        g.mirror_trace("A", [[-1, 600]], span)
+    with pytest.raises(ValueError, match="working"):
+        Guides({"views": {"A": dict(camera=parallel(y=-2), use="check")}}).mirror_trace("A", clicks, span)
 
 
 def test_follow_uncertainty_matches_perturbing_click_and_line_normal():

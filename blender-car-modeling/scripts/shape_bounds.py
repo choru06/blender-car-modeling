@@ -7,6 +7,13 @@ from quality import check, flag
 FACES = ("front", "left", "ground", "rear", "right", "roof")
 
 
+def within_body(data, dimensions, proposed_points):
+    """Keep the existing excess as a ceiling for trials on a Study with fixed topology."""
+    excluded = ["role:mirror", "role:antenna", "role:wheel", "role:interior"]
+    return (not select(data, excluded).all()
+            and Envelope(data, dimensions, {"except": excluded}).fits(proposed_points))
+
+
 class Envelope:
     def __init__(self, data, d, spec):
         check(

@@ -25,3 +25,9 @@ The fit evens out edge lengths and corner angles, reduces twist and smooths chan
 * **REJECTED** also returns the original coordinates. Read `reason` and, when present, `attempted`. Checks include solver failure, turned faces or corners, collapsed area, new or worsened severe pinches, stretch, density jumps and bends. Invalid input raises `ValueError`. Use one connected open patch.
 
 Recheck both guide angles, reflected stripes, seam stand-off and the evaluated mesh before adopting a copy. Fixed borders alone cannot protect trim clearance. The local checks do not test global intersections, camera fit or the subdivided result. If the same tight corner persists, redirect a loop or revise its boundary with evidence.
+
+## When to reroute the boundary
+
+The Study wrapper limits the body envelope and can also guard [trim clearance](panel-standoff.md). If `locked_corner` appears, the three listed vertices are fixed. The sine of their included angle is an upper bound on the projected corner score, even if the remaining vertex moves. A `ceiling` below 0.3 cannot meet the usual threshold by interior edits alone. The middle ID is the corner. `count` counts such angles. Study also lists up to six other patches with a control at that point within 0.001 mm. Check their owners before changing anything.
+
+On a development car, an opening lip and door edge met in a single tip at the sill. The fixed angles limited both corner scores to about 0.17. Two working shots showed a narrow land between the front edge and the door cut. The artist split the tip into two bottom stations, continued the quad rows into the sill and matched the trim underneath. Minimum scores rose above 0.30 on both panels. The land widths were design estimates. Confirm the actual corner in a detail view before making the same change elsewhere.

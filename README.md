@@ -29,6 +29,8 @@ A Codex skill for building and checking editable vehicles in Blender. [Agent ins
 
 ## 실차와 모델을 한 장에서 검토하기
 
+모델링 중에는 `s.look("P1", "match.jpg", palette=palette, edges=True)`로 [재질 미리보기와 사진 위 부품 경계](blender-car-modeling/references/study-look.md)를 바로 확인한다. 좌우에 있는 같은 유리 끝이 한 사진에 보일 때는 [대칭 곡선 추정](blender-car-modeling/references/photo-guides.md#a-physical-mirror-edge-in-a-single-photo)을 쓴다. 좌우가 다른 부품은 제외한다.
+
 카메라와 제원이 있는 [기준 파일](blender-car-modeling/references/shape.md#freeze-the-drawing)을 쓰면 별도 렌더 장면 없이 검사할 수 있다. 작업 사진과 마지막으로 확인할 사진은 서로 다른 파일에 둔다.
 
 ~~~powershell

@@ -8,6 +8,7 @@ from mesh_study import Study
 s = Study("given.json")
 s.add("hood", points, quads)                  # e.g. points, quads = car_tools.grid(rows, out)
 s.grid(roof_half, [0, 0, 1], name="roof", mirror=True)
+study = s.look("P1", palette=materials, edges=True)  # calibrated colour beside photo edges
 photo = s.overlay("P1", width=720, wire=True)
 clay = s.render(azimuth=225, elevation=14)
 sheet = s.contact_sheet(tile=360)            # 2×2 BGR, no files or Blender
@@ -73,10 +74,13 @@ Treat these as local warnings. An intentional new tight return can trigger one. 
 
 | Observation | Action |
 |---|---|
+| Need a material and seam check | Use the same export palette in a [studio preview](study-look.md). |
+| Many authored controls | Measure once with [probe.linearize](study-linearize.md). Verify the candidate by projection. |
 | Two edges look plausible | Inspect [the photo at native size](mark-evidence.md) with `s.evidence(view, feature, index, "edge.png")`. |
 | The upper glass line drifts | Check the [assumed depth](photo-plane.md), then [refine a rail](section-rails.md) with anchored endpoints. |
 | An entire shoulder needs to move | Limit the axes and extent of [a local section trial](section-trial.md). |
 | Highlights buckle inside a good border | Try [fixed-rim reflow](panel-flow.md) and compare the stripe pass. |
+| A detail disappears into the panel | Check [signed separation](panel-standoff.md) across the entire shared footprint. |
 | Two adjacent doors need a physical gap | Build [paired returns](panel-returns.md) under their respective owners. |
 
 ## Save once after review

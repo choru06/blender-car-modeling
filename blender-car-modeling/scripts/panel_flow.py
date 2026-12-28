@@ -182,6 +182,22 @@ def _unsafe(source, fitted, old, new):
             return "New or worse severe " + label
 
 
+def _locked_corner(p, q, free, source):
+    """The sine of a fixed included angle bounds every possible face-normal projection."""
+    pinned = np.ones(len(p), bool)
+    pinned[free] = False
+    fixed = pinned[q]
+    limits = np.linalg.norm(source.corner, axis=2)
+    # corner[:, j] uses the turn from edge j to edge j+1, at vertex j+1.
+    hard = fixed & np.roll(fixed, -1, 1) & np.roll(fixed, -2, 1) & (limits < .3)
+    if not hard.any():
+        return None
+    i, j = np.unravel_index(np.where(hard, limits, np.inf).argmin(), hard.shape)
+    ids = q[i, (j + np.arange(3)) % 4]
+    return dict(count=int(hard.sum()), face=int(i), vertices=ids.tolist(),
+                at_mm=p[ids[1]].tolist(), ceiling=float(limits[i, j]))
+
+
 def propose(points_mm, quads, *, max_move_mm, fixed=(), sharp=()):
     """Return a separate XYZ array and a JSON-ready review. Indices refer to the input cage."""
     check(np.asarray(points_mm).dtype.kind in "iuf", "Expected real XYZ coordinates")
@@ -198,6 +214,9 @@ def propose(points_mm, quads, *, max_move_mm, fixed=(), sharp=()):
     check((old.turn < 150).all(), "Near-closed hinge. Split the patch or mark a confirmed sharp edge")
     report = dict(status="UNCHANGED", free=len(free), before=before, after=before.copy(),
                   max_move_mm=0., max_normal_mm=0., tradeoffs=[], iterations=0, worst_face=int(old.minimum.argmin()))
+    corner = _locked_corner(p, q, free, source)
+    if corner is not None:
+        report["locked_corner"] = corner
     if not len(free) or max_move_mm < 1e-8:
         return p.copy(), report
     normal = normals(p, q)[free]

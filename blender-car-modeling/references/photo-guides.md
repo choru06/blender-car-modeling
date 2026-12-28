@@ -2,6 +2,36 @@
 
 For a first section estimate, compare the same area on [one assumed plane](photo-plane.md). Use the clicks below for identifiable physical matches.
 
+## Start without a mesh
+
+Use the actual width of each uncropped photo as displayed. Omit `width` for native pixels. For example, two 1800 px working views of a coupe show the same corner of the side window. The mirror hides a second detail in one shot.
+
+~~~python
+from mesh_study import Study
+s = Study("given.json")
+g = s.guides(width=1800)
+rows = g.anchors({"P5": [[1281,490], [1465,540], None],
+                  "P32": [[555,496], [790,575], [482,610]]}, noise_px=2.5)
+for xyz, info in rows:
+    print(xyz, info.get("warning", info.get("sigma_mm")))
+~~~
+
+- `s.guides()` exposes only working pinhole views, after checking photo and pose identities. With a raw `Guides` object, supply working photos separately. `anchors` checks declared names, camera centres and available image identifiers. It does not decode images or detect re-encoded copies.
+- Click lists follow the same physical landmarks in the same order. A hidden click is `None`. A point needs two visible observations. A miss, weak depth or any reprojection error above three times `noise_px` returns `(None, info)`. Inspect each `errors_px` and the pose. A bad correspondence can still fit.
+- Use `g.on("P5", clicks, y=-800)` to assume a plane, `g.pixel("P32", xyz_mm)` to check another photo and `g.pair("P5", a, b)` for identifiable mirror mates. All XYZ values use the axle frame.
+
+## A physical mirror edge in a single photo
+
+If both sides of a symmetric window are visible, mark one physical edge and trace the matching span on the other side, extending beyond the samples. This example uses native P32 pixels.
+
+~~~python
+near = [[1858,1155], [1890,1192], [1965,1226]]
+far = [[2789,1098], [2832,1121], [2880,1150], [2930,1180], [2974,1208]]
+rows = s.guides().mirror_trace("P32", near, far, noise_px=3)
+~~~
+
+The calculation reflects the camera rays about Y=0. It uses the same crossing and uncertainty checks as `follow` below. At the second click the estimate was about [1134, −539, 1112] mm with 6.7 mm local uncertainty. This assumes exact bilateral symmetry and the registered pose. Unknown distortion, obstruction, glass refraction or a mistaken far edge can dominate that estimate. The mirror trace is one working view. Keep it out of independent evidence. Avoid reflection lines, silhouettes and the part hidden by a spoiler.
+
 `photo_guides.Guides(request, *, width=None, camera_frame="axles", dimensions=None)` extends [Shots](artist.md#a-camera-in-three-lines). Supply a JSON path or dict with `views[id].camera`, an aim `request.json` with `cameras`, a map of view IDs to poses, or one pose (ID `"camera"`). A view can point to a relative aim file and select a camera by `id`. Only NumPy is required. No photo decoding or pose fitting.
 
 - Work in axle-centred mm. For bounds-centred aim poses set `camera_frame="bounds"` and supply `dimensions` with `length`, `wheelbase`, `front` in mm if absent from the file. A per-view declaration wins. The X shift is applied once.

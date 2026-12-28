@@ -25,7 +25,7 @@ def _layout(bounds, width):
     # Pixel centres at both ends, increasing vertical coordinates go up.
     origin = np.zeros(3)
     origin[[a, b, k]] = [lo[0], hi[1], anchor]
-    pitch = np.eye(3)[[a, b]] * np.array([[1], [-1]]) / scale
+    pitch = np.eye(3)[[a, b]] * np.array([[1 / scale], [(lo[1] - hi[1]) / (h - 1)]])
     return (a, b, k), origin, pitch, (width, h)
 
 
@@ -106,7 +106,7 @@ def _panel(photo, transform, axes, origin, pitch, size, name, report):
     cv.addWeighted(tile, .72, under, .28, 0, tile)
     for p in report.get("trace_mm", []):
         if p is not None:
-            xy = (np.asarray(p) - origin) @ pitch.T / (pitch[0, a] ** 2)
+            xy = (np.asarray(p) - origin) @ pitch.T / np.sum(pitch ** 2, axis=1)
             pos = tuple(np.rint(xy).astype(int))
             cv.circle(tile, pos, 4, (20, 21, 22), 3, cv.LINE_AA)
             cv.circle(tile, pos, 4, amber, 1, cv.LINE_AA)

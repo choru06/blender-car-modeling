@@ -16,10 +16,12 @@ _EPS = 1e-8  # native pixels, including roundoff at scan-aligned segments
 _MIN_RESPONSE = .01  # RMS pixels per 1000 width for one mm of peak travel
 
 
-def _hits(x, y, scan, outer):
+def _hits(x, y, scan, outer, *, support=False):
     """Intersect in pixel space. Only a strictly monotone projection admits one lookup."""
     dx = np.diff(x)
     if (dx > _EPS).all() or (dx < -_EPS).all():
+        if support:
+            return None  # only one branch
         if dx[0] < 0:
             x, y = x[::-1], y[::-1]
         hit = np.interp(scan, x, y)
@@ -37,6 +39,13 @@ def _hits(x, y, scan, outer):
     value[flat] = outer(y[k], y[k + 1])
     hit = np.full(len(scan), np.nan)
     outer.at(hit, i, value)
+    if support:
+        # All incident endpoints of winning segments, including ties at vertices.
+        active = abs(value - hit[i]) < 1.e-7
+        rows = [set() for _ in scan]
+        for mark, edge in zip(i[active], j[active]):
+            rows[mark].update((edge, edge + 1))
+        return rows
     return hit
 
 
@@ -154,6 +163,11 @@ class RailResidual:
         """Split one evaluation into arrays in reference order."""
         errors = self(points_mm)
         return {k: errors[s] for k, s in self.slices.items()}
+
+    def _branches(self, points, key):
+        matrix, scans, _, outer, _, _ = self._scans[key]
+        x, y = project(matrix, points / 1000).T
+        return _hits(x, y, scans, outer, support=True)
 
     def propose(self, base_points_mm, modes_mm, *, max_move_mm=10.0):
         """Try signed fractions of K authored N×3 displacements. Return (rail, evidence)."""

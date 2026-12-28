@@ -6,8 +6,9 @@ import numpy as np
 
 from body_sketch import select, vec
 from contour_review import jumps
+from contour_owner import owners
 from quality import check, file_id
-from shape_bounds import Envelope
+from shape_bounds import within_body
 from shape_warp import weight
 
 
@@ -80,11 +81,16 @@ def _matches(study, row, index, radii):
         key = r["info"]["view"]
         if key == view or row["info"]["feature"] != r["info"]["feature"]:
             continue
+        # Reflection cannot turn a second crop or a pan from one location into a baseline.
+        if abs(axis @ ray(r, False)) >= np.cos(np.radians(8)):
+            continue
         if stamp and files[key] and stamp == file_id(files[key]):
             continue
         # A reflection represents the same control only for an authored mirror.
         distance = (r["xyz"] - point) / radii
         for j, i in enumerate(np.flatnonzero(r["ok"])):
+            if not _visible(r, i):
+                continue
             other = part(r, j)
             if other.removesuffix("~") != source.removesuffix("~"):
                 continue
@@ -100,20 +106,45 @@ def _matches(study, row, index, radii):
     return source, candidates
 
 
+def _visible(row, i):
+    return row["ok"][i] and 0 <= row["hit"][i, row["j"]] < row["cam"].size[row["j"]]
+
+
+def _stable(old, new, i, proposed, peak):
+    """Follow the same material point, allowing local slide along an incident edge."""
+    def support(row):
+        k = int(row["ok"][:i].sum())
+        t = row["fraction"][k]
+        w = np.array([1 - t, t])
+        edge = row["ends"][k]
+        return set(edge[w > 1.e-8]), w @ proposed[edge]
+
+    if not _visible(new, i):
+        return False
+    a, p = support(old)
+    b, q = support(new)
+    distance = np.linalg.norm(p - q)
+    return distance <= .001 or (not a.isdisjoint(b) and distance <= max(1., 2 * peak))
+
+
 def _limits(probe, initial, harm):
-    weights, caps, views = [], [], {}
+    weights, caps, views, frames, budgets = [], [], {}, [], []
     for row in probe._before:
         key = row["info"]["view"], row["info"]["feature"]
         sl = probe.marks[key]
         budget = row["tol"] * 1000 / row["cam"].size[0]
         views.setdefault(key[0], []).append(sl)
+        j = row["j"]
+        frames.extend((np.array([0, row["cam"].size[j]]) - row["marks"][:, j, None])
+                      * (1000 / row["cam"].size[0]))
+        budgets.extend([budget] * len(row["ok"]))
         # Keep a reportable regression or a new budget violation out of the line search.
         allowed = abs(initial[sl]) + min(harm, max(1., .25 * budget))
         if budget:
             allowed = np.minimum(allowed, np.maximum(abs(initial[sl]), budget))
         weights.extend([row["weight"] / len(row["ok"])] * len(row["ok"]))
         caps.extend(allowed)
-    return np.asarray(weights), np.asarray(caps), views
+    return np.asarray(weights), np.asarray(caps), views, np.asarray(frames).T, np.asarray(budgets)
 
 
 def _directions(e, jac, w, ceiling, target, max_mm):
@@ -125,13 +156,13 @@ def _directions(e, jac, w, ceiling, target, max_mm):
         return
     y, J, wt, limits = e[active], jac[active], w[active], ceiling[active]
     # Rank local axes using data alone, before adding a small minimum-motion prior.
-    columns = np.flatnonzero(np.linalg.norm(J, axis=0) > 1e-6)
+    columns = np.flatnonzero(np.linalg.norm(J[wt > 0], axis=0) > 1e-6)
     wt = wt / max(wt.sum(), 1e-9)
     wt[int(active[:target].sum())] += .35
     for count in range(len(columns), 0, -1):
         for ids in combinations(columns, count):
             A = J[:, ids]
-            sigma = np.linalg.svd(A, compute_uv=False)
+            sigma = np.linalg.svd(A[wt > 0], compute_uv=False)
             if len(sigma) < count or sigma[-1] < max(.01, sigma[0] / 25):
                 continue
             H = A.T @ (wt[:, None] * A) + np.eye(count) * (.3 / max_mm) ** 2
@@ -196,6 +227,8 @@ def trial(study, view, feature, *, axes, radius, max_mm, index=None, lock=(), ha
     if index is None:
         index = int(np.flatnonzero(row["ok"])[np.argmax(abs(row["err"]))])
     note["index"] = index
+    if not _visible(row, index):
+        return hold("The target is outside its image. Recover coverage first.")
     data = study._packed()
     if any(index in (x["index"], x["neighbor"]) for x in jumps(data, [row], len(row["ok"]))):
         return hold("Abrupt change of contour support. Inspect the panel end first.")
@@ -212,11 +245,14 @@ def trial(study, view, feature, *, axes, radius, max_mm, index=None, lock=(), ha
             continue
         i = index if key == view else matches[key][1]
         # Keep a projected silhouette and a possible inner lip from voting for each other.
-        if (not study._views[key].get("image")
-                or abs(r["hit"][i, r["j"]] - r["marks"][i, r["j"]]) < 12):
-            continue
         observation = study.evidence(key, feature, i)
-        if observation["state"] == "CHECK_BOUNDARY":
+        if "hidden_by" in observation:
+            note.setdefault("inspect", {})[key] = dict(index=i, hidden_by=observation["hidden_by"],
+                                                       ahead_mm=observation["ahead_mm"])
+            if key == view:
+                return hold("The selected contour is behind other geometry. Inspect visibility first.")
+            del matches[key]
+        elif observation["state"] == "CHECK_BOUNDARY":
             note.setdefault("inspect", {})[key] = dict(index=i, pair_px=observation["pair_px"])
             if key == view:
                 return hold("Check boundary identity at the two image transitions before moving the panel.")
@@ -246,12 +282,17 @@ def trial(study, view, feature, *, axes, radius, max_mm, index=None, lock=(), ha
             continue
         if np.isfinite(j[np.isfinite(e)]).all():
             J[:, k] = np.nan_to_num(j)
-    weight_, caps, views = _limits(probe, e, harm)
+    weight_, caps, views, (lower, upper), budgets = _limits(probe, e, harm)
+    known = np.isfinite(e)
+    visible = known & (e >= lower) & (e < upper)
+    # Off-frame and disputed observations can veto a regression but may never earn a gain.
+    weight_[~visible] = 0
+    for key, item in note.get("inspect", {}).items():
+        weight_[probe.marks[key, feature].start + item["index"]] = 0
     for k, position in {view: target, **paired}.items():
         note.setdefault("response_per_mm", {})[k] = dict(
             error=round(float(e[position]), 4), derivative=J[position].round(4).tolist())
     sections = {v: np.concatenate([np.arange(s.start, s.stop) for s in spans]) for v, spans in views.items()}
-    known = np.isfinite(e)
     best = None
     reason = "No stable direction from the marked guides."
     for move in _directions(e, J, weight_, caps, target, max_mm):
@@ -264,6 +305,13 @@ def trial(study, view, feature, *, axes, radius, max_mm, index=None, lock=(), ha
             benefit = abs(e[target]) - abs(err[target])
             if (not np.isfinite(err[known]).all() or benefit < .01
                     or np.any(abs(err[known]) > caps[known] + 1.e-6)):
+                continue
+            gained = np.isfinite(err) & ~known
+            if np.any((visible | gained) & ((err < lower) | (err >= upper))):
+                reason = "A guide hit would fall outside the image."
+                continue
+            if np.any(gained & (budgets > 0) & (abs(err) > budgets + 1.e-7)):
+                reason = "Newly covered mark outside its budget. Recover coverage first."
                 continue
             difference = np.where(known, weight_ * (e**2 - err**2), 0.)
             savings = {k: float(difference[ids].sum()) for k, ids in sections.items()}
@@ -289,18 +337,25 @@ def trial(study, view, feature, *, axes, radius, max_mm, index=None, lock=(), ha
     candidate, change = probe.review(xyz + shift)
     if change["folds"] or change["regressions"]:
         return hold("A fold or local regression appeared on full review.")
-    changed = next(r for r in candidate._measured_rows()
-                   if (r["info"]["view"], r["info"]["feature"]) == (view, feature))
+    compared = {a["info"]["view"]: (a, b) for a, b in zip(probe._before, candidate._measured_rows())
+                if a["info"]["feature"] == feature}
+    for key, i in ((view, index), (pair[1], matches[pair[1]][1])):
+        if not _stable(*compared[key], i, candidate._packed()["points"], change["max_motion_mm"]):
+            return hold("The physical contour support changed. Inspect the old and new edges.")
+        if "hidden_by" in owners(candidate._packed(), compared[key][1], i):
+            return hold("The proposed contour is behind other geometry. Check the assembly.")
+    changed = compared[view][1]
     after_source, after_matches = _matches(candidate, changed, index, radii)
     peer = pair[1]
     if after_source != source or peer not in after_matches or after_matches[peer][1] != matches[peer][1]:
         return hold("The supporting part or nearest paired mark changed. Inspect both contours.")
-    excluded = ["role:mirror", "role:antenna", "role:wheel", "role:interior"]
-    if select(data, excluded).all():
-        return hold("No body panels to compare against vehicle dimensions.")
-    env = Envelope(data, study._dimensions, {"except": excluded})
-    if not env.fits(candidate._packed()["points"]):
+    if not within_body(data, study._dimensions, candidate._packed()["points"]):
         return hold("Would enlarge a violation of the vehicle envelope.")
+    gained = np.isfinite(err) & ~known
+    if gained.any():
+        note["gained"] = [dict(view=k, feature=f, index=int(i), error=round(float(err[sl][i]), 4),
+                               budget=float(budgets[sl][i]) or None)
+                          for (k, f), sl in probe.marks.items() for i in np.flatnonzero(gained[sl])]
     note.update(proposed=True, after=round(float(err[target]), 4), pair=pair, shift_mm=move.tolist(),
                 max_edge_change=round(peak, 5), parts=list(weights),
                 opposing=[k for k, y in savings.items() if y < -1e-5],

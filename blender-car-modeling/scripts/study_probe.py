@@ -75,6 +75,33 @@ def _fold_hint(before, part):
     return dict(part=part.name, folded=int(bad.sum()), face=face, **detail)
 
 
+def _edge_derivative(cam, axis, sense, fixed, moving):
+    """Differentiate one winning segment at a fixed screen scan coordinate."""
+    hit, depth, slope, ok, ends, t = moving
+    j = 1 - axis
+    # Give exact ties to the stationary part. Keep the scan's choice among
+    # moving edges. Inverse-depth interpolation can round an endpoint just inside.
+    use = (ok & (sense * hit[:, j] > sense * fixed[0][:, j])
+           & (hit[:, j] >= 0) & (hit[:, j] < cam.size[j])
+           & (t > 1e-8) & (t < 1 - 1e-8) & (abs(slope) <= 8))
+    values = np.zeros((len(hit), 2, 3))
+    if not use.any():
+        return ends, values
+
+    # At the intersection, screen motion contributes dv - slope * du.
+    normal = np.ones((use.sum(), 2))
+    normal[:, axis] = -slope[use]
+    if cam.kind:
+        grad = (normal * cam.scale) @ cam.axes[:2]
+    else:
+        radial = (normal * (hit[use] - cam.origin)).sum(1)
+        grad = np.column_stack((normal * cam.f, -radial)) @ cam.axes / -depth[use, None]
+    # scans() supplies the world fraction, already corrected for inverse depth.
+    weights = np.column_stack((1 - t[use], t[use]))
+    values[use] = weights[:, :, None] * grad[:, None, :] * (1000 / cam.size[0])
+    return ends, values
+
+
 class Probe:
     """Keep triangle selection and stationary screen extrema while varying an artist's own vertices."""
 
@@ -153,6 +180,9 @@ class Probe:
 
     def residuals(self, points):
         """Projected minus marked coordinate per 1000 px, in guide/feature/mark order. NaN for a miss."""
+        return self._measure(points)
+
+    def _measure(self, points, derivatives=None):
         P = self._validate(points)
         active = np.vstack([P[s] * [1, -1, 1] if flip else P[s] for s, flip in self._indices])
         active[:, 0] += self._source._shift
@@ -170,7 +200,40 @@ class Probe:
                 extreme = np.minimum if sense < 0 else np.maximum
                 hit = extreme(old[0][:, j], new[0][:, j])
                 result.append(np.where(old[3] | new[3], (hit - marks[:, j]) * (1000 / cam.size[0]), np.nan))
+                if derivatives is not None:
+                    derivatives.append(_edge_derivative(cam, axis, sense, old, new))
         return np.concatenate(result)
+
+    def linearize(self, points=None):
+        """Return residuals and a local CSR Jacobian in input XYZ mm order.
+
+        Freeze the winning edge. Misses, stationary winners and unsafe
+        crossings keep their residuals and have empty derivative rows.
+        """
+        from scipy.sparse import csr_matrix
+
+        blocks = []
+        err = self._measure(self.points if points is None else points, blocks)
+        ends, values = map(np.concatenate, zip(*blocks))
+
+        # Scans index the packed assembly. Map each endpoint back to the
+        # requested patch order and reflect only its Y derivative.
+        spans, flipped = zip(*self._indices)
+        stops = np.cumsum([s.stop - s.start for s in spans])
+        block = stops.searchsorted(ends, side="right")
+        vertex = ends + (np.array([s.stop for s in spans]) - stops)[block]
+        if self._mirrored:
+            free = np.ones(len(self.points), bool)
+            for name in self._mirrored:
+                free[self.slices[name]] = self._source._parts[name].points[:, 1] != 0
+            values[:, :, 1] *= np.where(np.asarray(flipped)[block], -1, 1) * free[vertex]
+
+        cols = 3 * vertex[:, :, None] + np.arange(3)
+        J = csr_matrix((values.ravel(), cols.ravel(), np.arange(0, values.size + 1, 6)),
+                       shape=(len(err), self.points.size))
+        J.eliminate_zeros()
+        J.sort_indices()
+        return err, J
 
     def review(self, points, *, limit=3):
         """Rebuild a snapshot and check guide projections, quad corners and changes in orientation."""

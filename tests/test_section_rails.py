@@ -61,6 +61,16 @@ def test_different_scans_anchored_spans_and_no_mutation():
     json.dumps(info, allow_nan=False)
 
 
+def test_proposal_cannot_cross_an_anchored_return():
+    points = np.vstack((BASE, [800, 0, 999], [-700, 0, 999]))
+    refused(pair(-5 * BUMP), "intersect", base=points, anchors=[16, 17], modes=1)
+
+
+def test_disjoint_nonintersecting_return_cannot_take_over_the_projected_edge():
+    points = np.vstack((BASE, [800, 12, 999], [-700, 12, 999]))
+    refused(pair(-5 * BUMP), "support changed", base=points, anchors=[16, 17], modes=1)
+
+
 def test_true_depth_is_supported_by_opposite_pixel_shifts():
     data = pair()
     for v, cz in zip(data["views"].values(), [.50, 1.50]):

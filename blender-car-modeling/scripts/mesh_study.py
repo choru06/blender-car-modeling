@@ -89,6 +89,20 @@ class Study:
 
         return save(self, path, palette, blender, uv=uv)
 
+    def guides(self, width=None):
+        """Return working pinhole tools, even before the first panel exists."""
+        from photo_guides import Guides
+
+        # Prepare camera identities without opening any marks or packing geometry.
+        specs = {k: dict(v, features={}) for k, v in self._views.items()
+                 if v.get("camera") or v.get("use") == "check"}
+        cases = shape_view.prepare({}, specs, self._dimensions, self._base)
+        views = {k: dict(camera=c.pose, camera_frame="axles", sha256=file_id(image) if image else None)
+                 for k, c, image, use, _ in cases if use == "guide" and not c.kind}
+        check(views, "Supply at least one calibrated perspective guide")
+        # Camera() has already applied the shift for bounds-centred poses.
+        return Guides(dict(views=views), width=width)
+
     def _guides(self, names, *, features=False):
         # Retain check camera and image identity checks, never prepare held marks.
         specs = {}
@@ -145,19 +159,55 @@ class Study:
 
         return evidence(self, view, feature, index, path=path)
 
-    def reflow(self, name, *, max_move_mm, fixed=(), sharp=()):
+    def look(self, view, path=None, *, palette=None, width=960, edges=False):
+        """Render the working camera with material highlights and optional part edges on the photo."""
+        from study_look import look
+
+        return look(self, view, path=path, palette=palette, width=width, edges=edges)
+
+    def standoff(self, panel, trim, out):
+        """Return the signed range along out for the two patches across both quad triangulations."""
+        from panel_standoff import measure
+
+        return measure(self, panel, trim, out)
+
+    def reflow(self, name, *, max_move_mm, fixed=(), sharp=(), clearance=()):
         """Inspect a fixed-rim panel edit in the context of every marked guide."""
         from panel_flow import propose
+        from panel_standoff import guard
+        from shape_bounds import within_body
 
         probe = self.probe(name)
+        bounds = guard(self, name, clearance)
         q = self._parts[name].quads
         moved, report = propose(probe.points, q, max_move_mm=max_move_mm, fixed=fixed, sharp=sharp)
+        if "locked_corner" in report:
+            corner = report["locked_corner"]
+            # Coincident controls can belong to separate moving panels.
+            contacts = []
+            for other, part in self._parts.items():
+                if other == name:
+                    continue
+                ids = np.flatnonzero(np.linalg.norm(part.points - corner["at_mm"], axis=1) <= .001)
+                if len(ids):
+                    contacts.append([other, int(ids[0])])
+            corner["coincident"] = contacts[:6]
+            corner["more"] = max(0, len(contacts) - 6)
         if report["status"] != "REVIEW":
             return self, report
         candidate, change = probe.review(moved)
         report["guides"] = change
         if change["regressions"] or change["folds"]:
             return self, dict(report, status="REJECTED", reason="Check the local guide or fold warnings.")
+        if not within_body(self._packed(), self._dimensions, candidate._packed()["points"]):
+            return self, dict(report, status="REJECTED", reason="Check the body envelope and selection.")
+        if bounds:
+            report["clearance"] = bounds
+            for item in bounds:
+                after = candidate.standoff(name, item["trim"], item["out"])
+                item["after"] = after
+                if after["minimum_mm"] is None or after["minimum_mm"] < item["limit_mm"]:
+                    return self, dict(report, status="REJECTED", reason="Check clearance to " + item["trim"])
         return candidate, report
 
     def try_section(self, view, feature, *, axes, radius, max_mm, index=None, lock=(), harm=1., strain=.12):

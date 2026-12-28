@@ -73,6 +73,7 @@ class Guides(Shots):
         dims = data.get("dimensions", {}) if dimensions is None else dimensions
         default = data.get("camera_frame", camera_frame)
         cameras, files = {}, {}
+        self._observations = {}
         for key, view in views.items():
             check(isinstance(view, dict), f"{key}: supply a camera or view object")
             raw = view.get("camera", view)
@@ -85,7 +86,56 @@ class Guides(Shots):
             check(isinstance(raw, dict) and "matrix_world" in raw, f"{key}: need a calibrated pinhole camera")
             frame = view.get("camera_frame", raw.get("camera_frame", default))
             cameras[key] = _camera(raw, frame, dims, width)
+            self._observations[key] = (view.get("use", "guide"), view.get("sha256"), view.get("image"))
         super().__init__({"cameras": cameras})
+
+    def anchors(self, pixels, *, noise_px=1.0):
+        """Triangulate matching landmark columns. Return one (xyz_mm or None, diagnostics) per row."""
+        _noise(noise_px)
+        check(isinstance(pixels, dict) and len(pixels) >= 2, "Use two or more working views")
+        count = None
+        stamps, paths, centres = set(), set(), set()
+        for name, marks in pixels.items():
+            check(name in self.cameras and self._observations[name][0] == "guide", "Choose working cameras")
+            check(isinstance(marks, (tuple, list)) or isinstance(marks, np.ndarray) and marks.ndim > 0,
+                  "Use lists of clicks")
+            count = len(marks) if count is None else count
+            check(0 < len(marks) == count, "Give all views the same number of clicks. Use None for hidden points")
+            _, stamp, image = self._observations[name]
+            if stamp:
+                check(isinstance(stamp, str) and stamp.lower() not in stamps, "Invalid or repeated working photo")
+                stamps.add(stamp.lower())
+            if image:
+                path = Path(image).resolve()
+                check(path not in paths, "Repeated working photo")
+                paths.add(path)
+            centre = tuple(np.asarray(self.cameras[name]["matrix_world"])[:3, 3].round(6))
+            check(centre not in centres, "Choose cameras at different positions")
+            centres.add(centre)
+        results = []
+        for i in range(count):
+            row = {}
+            for name, values in pixels.items():
+                if values[i] is None:
+                    continue
+                point = array(values[i], (2,), "click")
+                c = self.cameras[name]
+                check((point >= 0).all() and (point < [c["width"], c["height"]]).all(),
+                      f"{name}: click {i} outside image")
+                row[name] = point
+            if len(row) < 2:
+                results.append(_skip("Need two visible observations"))
+                continue
+            try:
+                xyz, info = self.tie(row, noise_px=noise_px)
+            except ValueError as exc:
+                results.append(_skip(str(exc)))
+                continue
+            if max(info["errors_px"].values()) > 3 * noise_px:
+                results.append(_skip("Check landmark identity or camera", errors_px=info["errors_px"]))
+            else:
+                results.append(_proposal(xyz, info))
+        return results
 
     def pick(self, view, pixels, sheet, *, noise_px=1.0):
         """Place displayed clicks on one open H x W array of axle-mm stations."""
@@ -115,6 +165,13 @@ class Guides(Shots):
 
     def follow(self, view, points, other_view, polyline, noise_px=1.0):
         """One proposal per source click on the same physical seam. Never use apparent contours."""
+        return self._follow(view, points, other_view, polyline, noise_px, False)
+
+    def mirror_trace(self, view, points, opposite, noise_px=1.0):
+        """Trace a bilateral feature in one view. Each result is conditional on exact symmetry."""
+        return self._follow(view, points, view, opposite, noise_px, True)
+
+    def _follow(self, view, points, other_view, polyline, noise_px, mirror):
         _noise(noise_px)
         clicks = array(points, (None, 2), "source clicks")
         path = array(polyline, (None, 2), "target polyline")
@@ -125,6 +182,14 @@ class Guides(Shots):
         )
         A, B = self.P[view], self.P[other_view]
         ca, cb = (np.asarray(self.cameras[k]["matrix_world"])[:3, 3] for k in (view, other_view))
+        if mirror:
+            cam = self.cameras[view]
+            check(self._observations[view][0] == "guide", "Choose a working camera")
+            for xy in (clicks, path):
+                check((xy >= 0).all() and (xy < [cam["width"], cam["height"]]).all(),
+                      "Choose visible points on the two physical edges")
+            B = B * [1., -1., 1., 1.]
+            cb = cb * [1., -1., 1.]
         if np.linalg.norm(ca - cb) < 1e-9:
             return [_skip("Unobservable depth. Same camera centre") for _ in clicks]
         # Project the source centre and each source ray direction into the second photo.
@@ -143,10 +208,17 @@ class Guides(Shots):
             d = (path @ line[:2] + line[2]) / norm
             d[np.abs(d) < 1e-7] = 0
             near = np.abs(d) <= 2 * noise_px * np.hypot(1, motion / norm)
-            result.append(self._crossing(view, uv, other_view, path, edges, lengths, d, near, noise_px))
+            xyz, info = self._crossing(A, uv, B, path, edges, lengths, d, near, noise_px)
+            if mirror and xyz is not None and np.linalg.norm(uv - info["match_px"]) <= 2 * noise_px:
+                xyz, info = _skip("Mirror edges are indistinguishable at this noise")
+            result.append((xyz, info))
+        if mirror:
+            for _, info in result:
+                info["assumption"] = "bilateral symmetry"
         return result
 
-    def _crossing(self, view, uv, other, path, edges, lengths, d, near, noise):
+    @staticmethod
+    def _crossing(A, uv, B, path, edges, lengths, d, near, noise):
         products = d[:-1] * d[1:]
         hits = np.flatnonzero(products <= 0)
         if not len(hits):
@@ -174,13 +246,14 @@ class Guides(Shots):
         xy = path[i] + edges[i] * (d[i] / (d[i] - d[i + 1]))
         detail = dict(match_px=xy.tolist(), segment=i, crossing_deg=angle)
         try:
-            xyz, info = self.tie({view: uv, other: xy}, noise)
+            xyz, info = intersect({"a": A, "b": B}, {"a": uv, "b": xy}, noise)
+            xyz *= 1000
         except ValueError as exc:
             return _skip(str(exc), **detail)
         # A line supplies one scalar constraint. Treating xy as a second click
         # would badly understate depth uncertainty near a grazing intersection.
         jac = []
-        for P, pixel in ((self.P[view], uv), (self.P[other], xy)):
+        for P, pixel in ((A, uv), (B, xy)):
             depth = P[2, :3] @ (xyz / 1000) + P[2, 3]
             jac.append((P[:2, :3] - pixel[:, None] * P[2, :3]) / depth)
         normals = edges[hits, ::-1] * [-1, 1] / lengths[hits, None]

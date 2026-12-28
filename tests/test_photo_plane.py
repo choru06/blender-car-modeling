@@ -82,6 +82,13 @@ def test_aligned_pixel_and_fresh_output(tmp_path):
         plane(path, ["A"], dst, **opt)
 
 
+def test_nonintegral_pixel_pitch_keeps_both_physical_ends(tmp_path):
+    view = marked([[300, 230], [300, 30]], ortho="side", origin=[300, 380], px_per_m=250)
+    ref = datum(tmp_path, A=view)
+    r = plane(ref, ["A"], x=[-740, 1350], y=-640, z=[600, 1400], width=900, feature="trim")
+    assert r["views"]["A"]["trace_mm"] == [[0, -640, 600], [0, -640, 1400]]
+
+
 def test_refuses_held_marks_and_shared_evidence(tmp_path):
     a = marked([[380, 180]], ortho="side", px_per_m=1000)
     path = datum(tmp_path, A=a, H=dict(a, use="check", features={"secret": None}))

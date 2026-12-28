@@ -2,6 +2,15 @@
 
 ## 사진 두 장에서 한 부위씩 좁히기
 
+`s = Study("given.json")`을 만들면 메시 없이도 `g = s.guides(width=1800)`으로 작업용 카메라를 부를 수 있다. 전체 사진을 1800픽셀 너비로 표시한 예다. [공통 모서리](blender-car-modeling/references/photo-guides.md#start-without-a-mesh)를 같은 순서로 찍고, 가려진 곳은 `None`으로 둔다.
+
+~~~python
+corners = g.anchors({"P5": [[1281, 490], [1465, 540]],
+                     "P32": [[555, 496], [790, 575]]}, noise_px=2.5)
+~~~
+
+한 사진에 좌우 유리 끝이 함께 보이면 `g.mirror_trace("P32", near, far)`로 대칭 가설을 시험한다. 원근 때문에 반대편의 대응점이 같은 높이에 놓이지 않을 수 있다. 실차 사진 수를 셀 때는 한 장으로 유지한다.
+
 서로 다른 시점에서 보이는 유리와 어깨선을 따로 확인한다. `scripts`를 Python 경로에 추가하고 카메라를 등록한 작업용 사진을 쓴다. 아래 수치는 예시이며 차종마다 다시 정한다.
 
 ~~~python
@@ -18,7 +27,13 @@ print(guide["views"]["P5"]["trace_mm"])
 4. 윤곽은 맞지만 반사가 꺾이면 `candidate, r = s.reflow("Fender", max_move_mm=8)`로 [안쪽 정점만 정리](blender-car-modeling/references/panel-flow.md)한다. 의도한 캐릭터 라인은 `sharp`, 장착점은 `fixed`로 지정한다. 작업용 사진과 반사띠, 이웃 부품의 간격을 보고 에이전트가 적용 여부를 결정한다.
 5. [양쪽 도어 끝단](blender-car-modeling/references/panel-returns.md)에 각각 다른 소유자를 지정하고, `s.save_blend("Body.blend", uv="charts")`로 [메시별 UV](blender-car-modeling/references/study-uv.md)를 확인한다. 미러는 UV를 공유한다. 차량 전체를 한 번에 베이크할 때는 별도의 아틀라스가 필요하다.
 
+**반사 개선 뒤 트림이 사라지는 경우**에는 [방향별 간격](blender-car-modeling/references/panel-standoff.md)을 확인한다. 오른쪽 외판 위에 있는 선이라면 `s.standoff("Quarter", "Trim", [0,1,0])`의 `minimum_mm`과 두 면 번호를 본다. `s.reflow(..., clearance=[("Trim", [0,1,0], 0.6)])`처럼 한계를 정할 수 있다. 서로 접하는 부품과 의도적으로 들어간 홈에는 다른 값이 필요하다.
+
+**고정된 모서리**가 문제라면 `locked_corner`를 확인한다. 앞 휠 아치 끝과 도어 모서리가 한 점으로 모이면 안쪽 정점을 정리해도 그 각도는 바뀌지 않는다. `coincident`에 나온 부품을 함께 살펴본다. 원본에 폭이 보이면 아치와 문 사이에 짧은 면을 만들고 아래 몰딩에도 같은 구간을 이어 준다. 실제로 뾰족하게 만난다면 그 형태를 보존하고 검토 사유를 남긴다.
+
 ## 차체부터 맞추는 기본 경로
+
+반복 작업은 [`s.look`](blender-car-modeling/references/study-look.md)과 [`probe.linearize`](blender-car-modeling/references/study-linearize.md)를 먼저 쓴다. 전자는 내보내기에 쓸 색상과 사진 위의 경계를 바로 보여준다. 후자는 같은 윤곽을 지지하는 모서리가 유지될 때 조정값들의 영향을 한 번에 근사한다. 실제 후보는 다시 투영하고 가려진 점과 바뀐 모서리를 확인한다.
 
 사진 보정이 끝나 있고 에이전트가 직접 Python으로 모델링한다면 [대응점과 대칭](blender-car-modeling/references/photo-guides.md), [배열 미리보기와 저장](blender-car-modeling/references/mesh-study.md)부터 본다. `Guides`가 해상도와 좌표계를 맞추고 `Study`가 이미 작성한 정점과 쿼드를 그대로 받는다. 사진 겹침과 와이어, 불량 면 위치를 작업 중에 확인하고 `save_blend`로 새 편집 파일을 저장한다. 동일한 기능을 위해 임시 변환 스크립트와 별도 렌더러를 다시 만들 필요가 없다.
 

@@ -62,6 +62,7 @@ def test_pinched_cage_ignores_index_order_orientation_and_world_axes():
     fixed = np.arange(len(p)) % 9 == 2
     trial, r = propose(p, q, max_move_mm=12, fixed=fixed)
     assert r["before"]["pinched"] == 1 and r["after"]["pinched"] == 0
+    assert "locked_corner" not in r
     assert r["max_normal_mm"] == 0
     rng = np.random.default_rng(4)
     rotation = np.linalg.qr(rng.normal(size=(3, 3)))[0]
@@ -69,6 +70,16 @@ def test_pinched_cage_ignores_index_order_orientation_and_world_axes():
     faces = np.argsort(order)[np.roll(q[::-1, ::-1], 1, axis=1)]
     moved, _ = propose(p[order] @ rotation + 500, faces, fixed=fixed[order], max_move_mm=12)
     np.testing.assert_allclose(moved, trial[order] @ rotation + 500, atol=.005, rtol=0)
+
+
+def test_unreachable_corner_is_identified_on_a_fixed_boundary():
+    p = np.array([[0, 0, 0], [100, 0, 0], [110, 6, 0], [100, 10, 0]], float)
+    _, report = propose(p, [[0, 1, 2, 3]], max_move_mm=6)
+    assert report["status"] == "UNCHANGED"
+    c = report["locked_corner"]
+    assert c["vertices"] == [3, 0, 1] and c["face"] == 0
+    assert c["ceiling"] == pytest.approx(1 / np.sqrt(101))
+    assert c["at_mm"] == [0, 0, 0]
 
 
 def test_no_free_vertices_or_no_improvement_returns_copy():

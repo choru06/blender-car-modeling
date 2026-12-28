@@ -139,3 +139,14 @@ def test_reflow_preserves_border_and_guide_context(tmp_path):
     np.testing.assert_array_equal(c.net("insert~")[0], c.net("insert")[0] * [1, -1, 1])
     untouched, info = s.reflow("roof", max_move_mm=5)
     assert untouched is s and info["status"] == "UNCHANGED"
+
+
+def test_panel_flow_cannot_grow_the_vehicle_envelope(tmp_path):
+    s = study(tmp_path)
+    y, x = np.indices((7, 9), dtype=float)
+    p = np.stack((40 * x - 160, 40 * y + 60, 1510. + 10 * np.minimum(0, 4 - x)), -1)
+    p[3, 3] += [20, 17, 0]
+    s.grid(p, [0, 0, 1], name="Roof")
+    c, r = s.reflow("Roof", max_move_mm=12)
+    assert c is s and "envelope" in r["reason"]
+    assert s.net("Roof")[0][:, 2].max() == D["height"]

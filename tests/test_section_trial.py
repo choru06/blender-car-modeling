@@ -23,14 +23,14 @@ def cam(ortho, x, y, feature="roof", **extras):
     return dict(spec, **extras)
 
 
-def setup(tmp_path, *, options=None, first=None, peer=None, reserve=None, mirror=True, **kwargs):
+def setup(tmp_path, *, options=None, first=None, peer=None, reserve=None, mirror=True, net=P, **kwargs):
     views = {"side": first or cam("side", 500, 130), "peer": peer or cam("front", 300, 131)}
     if reserve is not None:
         views.update(reserve)
     path = tmp_path / "model.json"
     write(path, dict(dimensions=options or D, views=views))
     s = Study(path, **kwargs)
-    return s.add("Steel", P, Q, mirror=mirror)
+    return s.add("Steel", net, Q, mirror=mirror)
 
 
 def trial(s, **kwargs):
@@ -158,6 +158,93 @@ def test_no_envelope_growth(tmp_path):
     s = setup(tmp_path, options=dict(D, height=800))
     c, info = trial(s)
     assert c is s and "envelope" in info["reason"]
+
+
+def test_ambiguous_third_angle_can_veto_but_cannot_pull(tmp_path):
+    image = np.full((1000, 1000), 200, np.uint8)
+    image[120:150] = 20
+    assert cv.imwrite(str(tmp_path / "two.png"), image)
+    s = setup(tmp_path, first=cam("side", 500, 147), peer=cam("front", 300, 147), mirror=False,
+              reserve={"other": cam("rear", 700, 120, image="two.png")})
+    c, info = trial(s)
+    assert info["inspect"]["other"]["pair_px"] == [150, 120]
+    assert c is not s and 2.95 < info["motion_mm"] < 3.01
+
+
+def test_opposite_mirror_supports_from_one_pinhole_are_not_independent(tmp_path):
+    def lens(y, side):
+        camera = dict(width=1000, height=1000, principal=[500, 500], f_px=1000,
+                      matrix_world=[[1, 0, 0, 0], [0, 0, -1, -2], [0, 1, 0, .5], [0, 0, 0, 1]])
+        return dict(camera=camera, features={"roof": dict(edge="up", parts="Steel",
+                                                         side=side, mark=[[500, y]])})
+    s = setup(tmp_path, first=lens(355, "right"), peer=lens(317, "left"))
+    assert "independent" in trial(s)[1]["reason"]
+
+
+def test_same_part_support_jump_across_a_quad(tmp_path):
+    p = P.copy()
+    p[3] = [0, 350, 799]
+    p[2] = [110, 350, 780]
+    s = setup(tmp_path, first=cam("side", 500, 170), peer=cam("front", 300, 170), net=p, mirror=False)
+    c, info = trial(s)
+    assert c is s and "support changed" in info["reason"]
+
+
+def test_off_frame_extremum_cannot_vote(tmp_path):
+    s = setup(tmp_path, first=cam("side", 500, 170), peer=cam("front", 300, 3, origin=[500, 775]),
+              mirror=False)
+    assert "independent" in trial(s)[1]["reason"]
+    assert "outside" in s.try_section("peer", "roof", **Z)[1]["reason"]
+
+
+def test_foreground_patch_blocks_a_selected_guide_edge(tmp_path):
+    s = setup(tmp_path, mirror=False)
+    cover = [[-50, -600, 730], [50, -600, 730], [50, -600, 830], [-50, -600, 830]]
+    s.add("Seal", cover, Q)
+    r = s.evidence("side", "roof", 0)
+    assert r["part"] == "Steel" and r["hidden_by"] == "Seal"
+    assert r["ahead_mm"] == 800 and r["at_mark"] == "Seal"
+    c, info = trial(s)
+    assert s is c and info["inspect"]["side"]["hidden_by"] == "Seal"
+
+
+def test_new_occlusion_after_a_trial_is_not_a_valid_improvement(tmp_path):
+    s = setup(tmp_path, mirror=False)
+    cover = [[-50, -600, 801], [50, -600, 801], [50, -600, 830], [-50, -600, 830]]
+    s.add("Seal", cover, Q)
+    r = s.evidence("side", "roof", 0)
+    assert "hidden_by" not in r and r["at_mark"] == "Seal"
+    c, info = trial(s, lock=["Seal"])
+    assert c is s and "behind" in info["reason"]
+
+
+def test_pinhole_depth_comparison_uses_perspective_correction(tmp_path):
+    from contour_owner import _front
+    from shape_view import Camera
+
+    cam = Camera(dict(size=[1000, 1000], camera=dict(width=1000, height=1000,
+                 f_px=1000, principal=[500, 500], matrix_world=np.eye(4))), {})
+    # At the middle of a projected sloping edge, harmonic depth is 1.6 m.
+    # Linear z interpolation would incorrectly put the 2 m patch ahead.
+    points = np.array([[-100, 0, -1000], [400, 0, -4000], [0, 250, -2000],
+                       [-200, 0, -2000], [200, 0, -2000], [0, 250, -2000]], float)
+    data = dict(points=points, tri=np.arange(6).reshape(2, 3), part=np.array([0, 1]), names=["A", "B"])
+    names, z = _front(data, cam, [[500, 500], [550, 501]])
+    assert names == ["A", None] and z[0] == pytest.approx(-1600)
+
+
+@pytest.mark.parametrize("x", [100, 500])
+def test_newly_covered_mark_cannot_bypass_its_budget(tmp_path, x):
+    a = cam("side", 500, 130)
+    a["features"]["tip"] = dict(parts="Steel", mark=[[x, 145]], edge="left", per_1000=1)
+    s = setup(tmp_path, first=a, mirror=False)
+    c, info = trial(s)
+    if x == 100:
+        # Smaller steps leaving the original miss in place remain legal.
+        assert c.scores()["guide"]["missing"] == 1 and c.scores()["guide"]["outside"] == 0
+    else:
+        assert c is not s and c.scores()["guide"]["missing"] == 0
+        assert info["gained"][0]["feature"] == "tip"
 
 
 def test_no_new_local_budget_violation(tmp_path):

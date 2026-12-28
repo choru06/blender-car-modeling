@@ -18,6 +18,11 @@ or panel in another working angle. A selected support may be hidden.
 - `edge` is the requested extremum. The profile runs along increasing `axis`,
   right for x or down for y. `station_px` fixes the other coordinate. The scan
   uses its integer row or column. `shift_px` is mark minus projection.
+- `part` is the selected contour. `at_projection` and `at_mark` are the frontmost
+  modeled parts along the corresponding subpixel camera rays. A background
+  or grazing hit may give null. `hidden_by` flags a surface over 0.1 mm ahead
+  of the selected edge in axial depth (`ahead_mm`). The test treats glazing as
+  opaque. Confirm visibility and the chosen feature parts before moving the body.
 - Green ticks show up to six `candidates`. At `at_px` = k, `delta_gray` is
   gray[k] minus gray[k−1] on the central scan. `lines` counts agreeing scans
   out of 13. `slope` estimates the change in edge position per adjacent scan.

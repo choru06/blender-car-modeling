@@ -7,6 +7,7 @@ import cv2 as cv
 import numpy as np
 
 from quality import check
+from contour_owner import owners
 
 
 _MIN_GAP = 12
@@ -110,6 +111,7 @@ def evidence(study, view, feature, index, path=None):
     part = parts[ends.searchsorted(vertex, side="right")]
     a = float(row["hit"][index, j])
     report.update(part=part.name, projection_px=round(a, 3), shift_px=round(b - a, 3))
+    report.update(owners(study._packed(), row, index))
     _, cam, photo, _, _ = next(c for c in cases if c[0] == view and c[3] == "guide")
     if photo is None:
         return dict(report, reason="Guide has no photograph.")

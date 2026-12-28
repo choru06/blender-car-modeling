@@ -27,6 +27,8 @@ An accepted result is a separate array for inspection. A refusal returns the ori
 
 ## Read the evidence
 
+An edit is also refused if non-adjacent 3D segments intersect or if a folded-back rail transfers projected support to a distant segment. Check the station order and the return in a second view. Keep the spans separate when the overlap is intentional.
+
 [RailResidual](rail-residual.md) intersects the projected segments independently at each scan. A turnback uses the outer hit for the specified edge. No station correspondence is required. A miss blocks the proposal. Initial misses list zero-based mark indices in `missing`.
 
 At least two independent photos and poses must support the step. Each guide predicts a correction tested on all the others. Inspect `rms` (before, after) and `cross_rms` (worst prediction from another guide), in pixels per 1000 of image width. Each must improve by at least 0.01 over an initial RMS above 0.25. P95 and peak cannot increase. Per guide, each active mode must shift two distinct scans by at least 0.01. The combined step must shift at least twice as many scans as active modes.
