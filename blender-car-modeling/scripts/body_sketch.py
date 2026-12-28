@@ -327,7 +327,13 @@ def select(model, patterns):
     if isinstance(patterns, str):
         patterns = [patterns]
     check(isinstance(patterns, list) and all(isinstance(v, str) for v in patterns), "Use part patterns")
+    if not patterns or "*" in patterns:
+        return np.full(len(model["names"]), bool(patterns), dtype=bool)
     keys = list(zip(model["names"], model["roles"], model["materials"], model["owners"]))
+    if not any(char in pattern for pattern in patterns for char in "*?["):
+        wanted = set(patterns)
+        return np.array([not wanted.isdisjoint((n, n.rstrip("~"), "role:" + r, "mat:" + m, "owner:" + o))
+                         for n, r, m, o in keys], dtype=bool)
     return np.array(
         [
             any(

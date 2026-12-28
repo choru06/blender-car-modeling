@@ -1,5 +1,7 @@
 # Sparse points from calibrated photos
 
+For a first section estimate, compare the same area on [one assumed plane](photo-plane.md). Use the clicks below for identifiable physical matches.
+
 `photo_guides.Guides(request, *, width=None, camera_frame="axles", dimensions=None)` extends [Shots](artist.md#a-camera-in-three-lines). Supply a JSON path or dict with `views[id].camera`, an aim `request.json` with `cameras`, a map of view IDs to poses, or one pose (ID `"camera"`). A view can point to a relative aim file and select a camera by `id`. Only NumPy is required. No photo decoding or pose fitting.
 
 - Work in axle-centred mm. For bounds-centred aim poses set `camera_frame="bounds"` and supply `dimensions` with `length`, `wheelbase`, `front` in mm if absent from the file. A per-view declaration wins. The X shift is applied once.

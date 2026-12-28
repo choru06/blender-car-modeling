@@ -306,14 +306,20 @@ def _guide(spec, studio):
     ob["reference_pixel_aspect"] = [max(1, 1 / aspect), max(1, aspect)]
 
 
-def _study_cage(ob, cells, points, mirror):
+def _study_cage(ob, cells, points, mirror, *, uv="grid"):
     me = ob.data
     check(not me.validate(), ob.name + ": Blender would repair the submitted mesh")
     indices = np.empty(cells.size, np.int32)
     me.loops.foreach_get("vertex_index", indices)
     check(len(me.vertices) == len(points) and len(me.polygons) == len(cells)
           and np.array_equal(indices, cells.ravel()), ob.name + ": changed cage topology")
-    _grid_uv(me, cells)
+    if uv == "charts":
+        from study_uv import add_charts
+
+        add_charts(ob)
+    else:
+        check(uv == "grid", "Unknown Study UV mode")
+        _grid_uv(me, cells)
     if mirror:
         y = np.abs(points[:, 1])
         check(not (y[cells] == 0).all(axis=1).any(), ob.name + ": face lies on the mirror plane")
@@ -416,7 +422,7 @@ def create(path, dest, *, study=False):
         if study:
             check(ob.name == name and group(owner).name == owner and mats[surface].name == surface,
                   name + ": Blender changed a label")
-            expected = _study_cage(ob, cells, points, part["mirror"])
+            expected = _study_cage(ob, cells, points, part["mirror"], uv=meta.get("uv", "grid"))
             if expected:
                 mirrors.append(expected)
     z.close()

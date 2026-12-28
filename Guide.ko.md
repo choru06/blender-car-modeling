@@ -1,5 +1,23 @@
 # Blender 자동차 모델링 스킬
 
+## 사진 두 장에서 한 부위씩 좁히기
+
+서로 다른 시점에서 보이는 유리와 어깨선을 따로 확인한다. `scripts`를 Python 경로에 추가하고 카메라를 등록한 작업용 사진을 쓴다. 아래 수치는 예시이며 차종마다 다시 정한다.
+
+~~~python
+from photo_plane import plane
+
+guide = plane("given.json", ["P5", "P32"], "glass.jpg",
+              x=[-740, 1350], y=-640, z=[600, 1400], feature="window canopy")
+print(guide["views"]["P5"]["trace_mm"])
+~~~
+
+1. [공통 눈금](blender-car-modeling/references/photo-plane.md)은 지정한 위치에 평면을 두고 원본을 펼친다. 수프라 사진에서 유리 윗선 뒤쪽의 두 표식은 Y가 −730 mm일 때 X가 756과 1109 mm, −640 mm일 때 947과 964 mm였다. 표시한 곳이 서로 다른 지점일 수 있다. 이 수치는 설계 가설이다. 창문 아래쪽과 도어 바깥 면은 별도 평면에서 다시 본다.
+2. 차체를 그린 뒤 `s.diagnose(2)`로 오차가 큰 곳을 찾는다. [원본 확대](blender-car-modeling/references/mark-evidence.md)에서 `s.evidence("P4", "liftgate", 2, "edge.png")`처럼 표식 번호를 지정한다. 아이오닉 5 후면에서는 투영 위치 근처의 1201행과 표식 근처의 1239행에 각각 명암 경계가 보였다. 유리 하단과 차체 외곽을 섞어 측정했는지 먼저 확인한다.
+3. [곡선](blender-car-modeling/references/section-rails.md)에는 고정점을 두고, 주변 외판과 함께 움직일 때는 [국부 보정](blender-car-modeling/references/section-trial.md)을 쓴다. `candidate, r = s.try_section("P2", "rear arch", axes="XZ", radius=[300,285,300], max_mm=12)`가 보류되면 `r["reason"]`과 `r.get("inspect")`를 읽는다. 검증 사진이나 허용치를 바꿔 오차를 숨기지 않는다.
+4. 윤곽은 맞지만 반사가 꺾이면 `candidate, r = s.reflow("Fender", max_move_mm=8)`로 [안쪽 정점만 정리](blender-car-modeling/references/panel-flow.md)한다. 의도한 캐릭터 라인은 `sharp`, 장착점은 `fixed`로 지정한다. 작업용 사진과 반사띠, 이웃 부품의 간격을 보고 에이전트가 적용 여부를 결정한다.
+5. [양쪽 도어 끝단](blender-car-modeling/references/panel-returns.md)에 각각 다른 소유자를 지정하고, `s.save_blend("Body.blend", uv="charts")`로 [메시별 UV](blender-car-modeling/references/study-uv.md)를 확인한다. 미러는 UV를 공유한다. 차량 전체를 한 번에 베이크할 때는 별도의 아틀라스가 필요하다.
+
 ## 차체부터 맞추는 기본 경로
 
 사진 보정이 끝나 있고 에이전트가 직접 Python으로 모델링한다면 [대응점과 대칭](blender-car-modeling/references/photo-guides.md), [배열 미리보기와 저장](blender-car-modeling/references/mesh-study.md)부터 본다. `Guides`가 해상도와 좌표계를 맞추고 `Study`가 이미 작성한 정점과 쿼드를 그대로 받는다. 사진 겹침과 와이어, 불량 면 위치를 작업 중에 확인하고 `save_blend`로 새 편집 파일을 저장한다. 동일한 기능을 위해 임시 변환 스크립트와 별도 렌더러를 다시 만들 필요가 없다.

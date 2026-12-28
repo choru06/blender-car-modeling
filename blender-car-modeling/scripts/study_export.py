@@ -66,7 +66,8 @@ def _guides(study, bounds):
     return guides
 
 
-def _archive(study, path, palette):
+def _archive(study, path, palette, *, uv="grid"):
+    check(isinstance(uv, str) and uv in ("grid", "charts"), "uv must be 'grid' or 'charts'")
     packed = study._packed()
     points, faces = packed["points"], packed["quads"]
     arrays, parts = {}, []
@@ -86,11 +87,11 @@ def _archive(study, path, palette):
         f += m
     check((v, f) == (len(points), len(faces)), "Study changed during export")
     bounds = np.stack([points.min(0), points.max(0)])
-    meta = dict(parts=parts, palette=_palette(palette), guides=_guides(study, bounds), bounds=bounds.tolist())
+    meta = dict(parts=parts, uv=uv, palette=_palette(palette), guides=_guides(study, bounds), bounds=bounds.tolist())
     np.savez(path, study=json.dumps(meta, allow_nan=False), **arrays)
 
 
-def save(study, path, palette, blender):
+def save(study, path, palette, blender, *, uv="grid"):
     dest = Path(path)
     check(dest.suffix.lower() == ".blend" and ":" not in dest.name, "Choose a fresh .blend path")
     if hasattr(os.path, "isreserved"):
@@ -99,7 +100,7 @@ def save(study, path, palette, blender):
     check(not dest.is_symlink() and not dest.exists(), "Expected a fresh .blend path")
     with TemporaryDirectory(dir=dest.parent) as tmp:
         mesh, scene = Path(tmp) / "study.npz", Path(tmp) / "scene.blend"
-        _archive(study, mesh, palette)
+        _archive(study, mesh, palette, uv=uv)
         result = subprocess.run(
             [blender, "--background", "--factory-startup", "--disable-autoexec", "--offline-mode",
              "--python-exit-code", "1", "--python", Path(__file__).with_name("shape_scene.py"),

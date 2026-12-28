@@ -1,5 +1,7 @@
 # Fit one authored rail to photo marks
 
+For smooth, anchored corrections on a window outline, start with [refine_rail](section-rails.md). Use the controls below for your own displacements.
+
 Put `scripts` on the Python path. `RailResidual(reference_file, feature, views=None, *, miss=None)` reads a [shape reference](shape.md#freeze-the-drawing) once. Use calibrated pinhole cameras as in [Guides](photo-guides.md). Only NumPy is required for the measurement.
 
 Pass an ordered, open N×3 polyline in axle-centred mm on the photographed side. Keep all stations in front of each selected camera. Sample your own spline first and split at gaps. The helper neither mirrors nor edits the rail. It measures the rail alone, without checking visibility against other parts.

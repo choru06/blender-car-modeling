@@ -1,6 +1,7 @@
 """In-memory previews and optional native export of an author's own millimetre quad nets."""
 
 from pathlib import Path
+import json
 
 import cv2 as cv
 import numpy as np
@@ -8,7 +9,7 @@ import numpy as np
 import body_sketch as body
 import car_tools
 import shape_view
-from quality import check, read, squareness
+from quality import check, file_id, read, squareness
 
 
 def _output(image, path):
@@ -43,6 +44,8 @@ class Study:
             check(v.get("use", "guide") in ("guide", "check"), "use must be guide or check")
         self._parts = {}
         self._model = None
+        self._working = None
+        self._corners = {}
 
     def add(
         self, name, points, quads, role="body", material="paint", owner="body", mirror=False, smooth=True
@@ -61,6 +64,7 @@ class Study:
             parts.append(body.reflected(parts[0]))
         self._parts.update((part.name, part) for part in parts)
         self._model = None
+        self._working = None
         return self
 
     def grid(self, sheet, out, name=None, *, closed=False, **options):
@@ -79,11 +83,11 @@ class Study:
             self._model = data
         return self._model
 
-    def save_blend(self, path, *, palette=None, blender="blender"):
+    def save_blend(self, path, *, palette=None, blender="blender", uv="grid"):
         """Write a fresh, editable .blend in an isolated process and return its absolute Path."""
         from study_export import save
 
-        return save(self, path, palette, blender)
+        return save(self, path, palette, blender, uv=uv)
 
     def _guides(self, names, *, features=False):
         # Retain check camera and image identity checks, never prepare held marks.
@@ -95,12 +99,29 @@ class Study:
         cases = shape_view.prepare(self._packed(), specs, self._dimensions, self._base)
         return [case for case in cases if case[3] == "guide"]
 
-    def _measured_rows(self):
+    def _measure(self):
+        """Share a single guide evaluation across scores, diagnostics, probes and sheets."""
         names = {k for k, v in self._views.items() if v.get("use") != "check" and v.get("features")}
         if not names:
-            return []
+            return [], []
+        data = self._packed()
+        # Blender jobs and authors can replace files in place. Validate bytes
+        # even when size and timestamps match. Do not include held marks.
+        specs = {k: v if k in names else dict(v, features={}) for k, v in self._views.items()
+                 if k in names or v.get("use") == "check"}
+        files = {v[k] for v in specs.values() for k in ("camera", "image") if isinstance(v.get(k), str)}
+        key = (json.dumps([self._dimensions, specs], separators=(",", ":")),
+               {name: file_id(self._base / name) for name in files})
+        if self._working is not None and self._working[0] is data and self._working[1] == key:
+            return self._working[2]
         cases = self._guides(names, features=True)
-        return shape_view.evaluate(self._packed()["points"], cases)
+        result = (cases, shape_view.evaluate(data["points"], cases))
+        unique = {id(f[3]): f[3].nbytes for view in cases for f in view[4]}
+        self._working = (data, key, result) if sum(unique.values()) <= 32 * 1024**2 else None
+        return result
+
+    def _measured_rows(self):
+        return self._measure()[1]
 
     def scores(self):
         """Contour error per 1000 px of original width. Empty if no guide has marks."""
@@ -111,6 +132,40 @@ class Study:
         from study_probe import Probe
 
         return Probe(self, names)
+
+    def net(self, name):
+        """Get independent copies of the points and quad indices in the input frame."""
+        check(name in self._parts, "Unknown patch")
+        part = self._parts[name]
+        return part.points.copy(), part.quads.copy()
+
+    def evidence(self, view, feature, index, path=None):
+        """Compare the mark with native photo transitions and the projected boundary."""
+        from mark_evidence import evidence
+
+        return evidence(self, view, feature, index, path=path)
+
+    def reflow(self, name, *, max_move_mm, fixed=(), sharp=()):
+        """Inspect a fixed-rim panel edit in the context of every marked guide."""
+        from panel_flow import propose
+
+        probe = self.probe(name)
+        q = self._parts[name].quads
+        moved, report = propose(probe.points, q, max_move_mm=max_move_mm, fixed=fixed, sharp=sharp)
+        if report["status"] != "REVIEW":
+            return self, report
+        candidate, change = probe.review(moved)
+        report["guides"] = change
+        if change["regressions"] or change["folds"]:
+            return self, dict(report, status="REJECTED", reason="Check the local guide or fold warnings.")
+        return candidate, report
+
+    def try_section(self, view, feature, *, axes, radius, max_mm, index=None, lock=(), harm=1., strain=.12):
+        """Test a bounded change to neighboring panels. Return a separate study or the original on refusal."""
+        from section_trial import trial
+
+        return trial(self, view, feature, axes=axes, radius=radius, max_mm=max_mm, index=index,
+                     lock=lock, harm=harm, strain=strain)
 
     def review_sheet(self, folder, previous=None, *, width=720, views=None, masks=None, cache=True, limit_mm=12):
         """One fixed-camera guide board with silhouette, surface and depth checks. No Blender launch."""
@@ -261,7 +316,14 @@ class Study:
             if name.endswith("~"):
                 continue
             p, q = part.points, part.quads
-            s = squareness(p, q)
+            cached = self._corners.get(name)
+            if cached is None or cached[0] is not part:
+                s = squareness(p, q)
+                # The public API only adds or replaces complete part snapshots.
+                # Limit retained scores to eight bytes per original quad.
+                self._corners[name] = (part, s)
+            else:
+                s = cached[1]
             i = int(s.argmin())
             if s[i] > 0 and s[i] >= min_corner:
                 continue

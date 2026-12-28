@@ -18,10 +18,12 @@ A Codex skill for building and checking editable vehicles in Blender. [Agent ins
 |---|---|---|
 | 사진 수집과 선별 | `references` | 연식과 트림을 구분하고 검증 사진을 따로 둔다. 선택한 사진만 흑백·깊이·법선으로 확인한다. |
 | 관측 고정 | `aim`, `mark` | 카메라와 확대 전 원본의 픽셀을 확인하고 기준을 고정한다. |
+| 단면과 경계 | [공통 눈금](blender-car-modeling/references/photo-plane.md), [원본 명암](blender-car-modeling/references/mark-evidence.md) | 같은 평면에서 두 사진을 펼쳐 보고 유리 끝과 차체 외곽, 몰딩 안팎을 구분한다. |
 | 큰 외형 수정 | `shape` | 직접 설계한 패치나 기존 Blender 모델을 같은 각도에서 비교한다. 형상 보정은 허용한 방향과 범위에서만 제안한다. |
 | 빠른 국부 수정 | [`Study.probe`](blender-car-modeling/references/mesh-study.md#try-one-region-repeatedly), [`RailResidual.propose`](blender-car-modeling/references/rail-residual.md) | 고정된 부분은 재사용하고 지정한 패치나 선의 변화만 시험한다. 검증 사진은 수정에 쓰지 않는다. |
 | 수정 전후 비교 | [`shape --sheet`](blender-car-modeling/references/image-review.md) | 고정 카메라의 실루엣, 깊이 변화, 경계와 문제 부위 확대를 한 장에 모은다. |
 | 구조와 표면 확인 | [경계](blender-car-modeling/references/shape-joints.md), `relief`, `structure`, `audit` | 연결부와 실제 틈, 음각·양각, 이동 범위와 셰이딩을 따로 확인한다. |
+| 외판과 마감 | [면 흐름](blender-car-modeling/references/panel-flow.md), [도어 단면](blender-car-modeling/references/panel-returns.md), [UV](blender-car-modeling/references/study-uv.md) | 경계를 고정하고 반사를 정리한다. 각 문의 끝을 안으로 접고, 쿼드의 실제 길이를 반영해 UV를 편다. |
 
 빠른 반복에는 `"preview":false,"storage":"report"`를 쓴다. `shape --previous`는 이전 결과와 같은 점을 대조한다. 전체 오차가 줄어도 새로 틀어진 점이나 사라진 점부터 확인한다. `finished=false`는 가려진 단면, 유리 두께, 반사와 개폐 간섭 같은 판단이 남아 있다는 뜻이다.
 

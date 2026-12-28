@@ -458,10 +458,13 @@ def study(study, folder, previous, **options_):
     dst = Path(folder)
     names = {k for k, v in study._views.items() if v.get("use") != "check"}
     check(names, "A study sheet needs a guide. Held views stay separate.")
-    cases = study._guides(names, features=True)
-    evidence = identity(cases, {k: study._views[k] for k in names}, study._dimensions)
     data = study._packed()
-    rows = evaluate(data["points"], cases)
+    if all(study._views[k].get("features") for k in names):
+        cases, rows = study._measure()
+    else:
+        cases = study._guides(names, features=True)
+        rows = evaluate(data["points"], cases)
+    evidence = identity(cases, {k: study._views[k] for k in names}, study._dimensions)
     dst.mkdir(parents=True, exist_ok=False)
     reserved = {study._base / v["image"] for v in study._views.values() if v.get("use") == "check" and v.get("image")}
     return render(dst, data, cases, rows, evidence, options_, study._base, previous, reserved=reserved)

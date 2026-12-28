@@ -59,9 +59,14 @@ class Camera:
                 )
             else:
                 self.origin = np.asarray(settings.get("origin", [w * 0.5, h * 0.83]), float)
+                if "px_per_m" in settings:
+                    resolution = settings["px_per_m"]
+                else:
+                    check(dimensions.get("length", 0) > 0, "Supply px_per_m or vehicle length")
+                    resolution = 1000 * w / (dimensions["length"] * 1.1)
                 self.scale = (
                     np.broadcast_to(
-                        np.asarray(settings.get("px_per_m", 1000 * w / (dimensions["length"] * 1.1)), float),
+                        np.asarray(resolution, float),
                         (2,),
                     )
                     / 1000
@@ -153,7 +158,7 @@ def at_scanlines(uv, z, edges, points, orientation, perspective=False, support=F
     for first in range(0, len(edges), 120000):
         sides = edges[first : first + 120000]
         u = uv[sides, axis]
-        lo, hi = u.min(1), u.max(1)
+        lo, hi = np.minimum(u[:, 0], u[:, 1]), np.maximum(u[:, 0], u[:, 1])
         left = np.searchsorted(pos, lo - 1e-8, side="left")
         right = np.searchsorted(pos, hi + 1e-8, side="right")
         ids = np.flatnonzero((right > left) & (hi - lo > 1.0e-9))

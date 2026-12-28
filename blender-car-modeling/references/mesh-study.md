@@ -22,6 +22,8 @@ print(s.topology(), s.diagnose(2))
 - `topology(min_corner=0.3)` lists affected source parts and counts folded or flat quads (score ≤ 0) and poor quads (positive score below threshold). Inspect station pairing at the worst face using its zero-based indices and centroid in input mm. This checks corner shape only.
 - `scores()` returns guide contour errors per 1000 px of native width and missing counts, or `{}` without guide marks. Selected contours can include edges hidden by other parts. Held camera and photo identities are checked for overlap. Held marks never enter scores and held views cannot be rendered.
 
+`s.net(name)` returns fresh copies of XYZ and quad indices in the input frame. Repeat scores, diagnostics and probes on the same Study to share measured contours. The in-memory cache checks camera and image bytes and drops large edge pools over 32 MiB. Use the public methods to change geometry. Private arrays are internal snapshots.
+
 ### Find the patch that sets the contour
 
 `s.diagnose(limit=5, samples=False)` includes the same aggregate `scores` plus `first`, one worst point per feature. Missing groups come first, followed by peaks per 1000 pixels of image width. For full sampling pass `samples=True` and read `result["samples"][view][feature]` in mark order. A miss is `None`, never a zero residual. The report excludes held samples.
@@ -67,6 +69,16 @@ Only `review()` runs the orientation checks. It reports one example per affected
 
 Treat these as local warnings. An intentional new tight return can trigger one. An isolated face that keeps all six lengths can look like a rigid turn. The checks do not detect every intersection, test nonmanifold hinges, compare separate patches across seams or assess the subdivided surface.
 
+## Choose the next edit
+
+| Observation | Action |
+|---|---|
+| Two edges look plausible | Inspect [the photo at native size](mark-evidence.md) with `s.evidence(view, feature, index, "edge.png")`. |
+| The upper glass line drifts | Check the [assumed depth](photo-plane.md), then [refine a rail](section-rails.md) with anchored endpoints. |
+| An entire shoulder needs to move | Limit the axes and extent of [a local section trial](section-trial.md). |
+| Highlights buckle inside a good border | Try [fixed-rim reflow](panel-flow.md) and compare the stripe pass. |
+| Two adjacent doors need a physical gap | Build [paired returns](panel-returns.md) under their respective owners. |
+
 ## Save once after review
 
 ~~~python
@@ -76,8 +88,8 @@ scene = s.save_blend("coupe-01.blend", palette={
 })
 ~~~
 
-- `save_blend(path, *, palette=None, blender="blender")` starts one offline factory Blender process and returns the absolute `Path`. Use a **new** .blend in an existing directory. Pass the executable path if needed. Only the compressed scene remains. No live session or source scene is touched.
+- `save_blend(path, *, palette=None, blender="blender", uv="grid")` starts one offline factory Blender process and returns the absolute `Path`. Use a **new** .blend in an existing directory. Pass the executable path if needed. Only the compressed scene remains. No live session or source scene is touched.
 - Keys match `material` exactly. Supply linear RGB alone or override any fields shown. RGB, metallic and roughness range from 0 to 1. Emission is a nonnegative strength using the same RGB. Use printable labels up to 255 UTF-8 bytes without slashes, backslashes or colons.
 - Each patch keeps its cage, smooth flag, owner collection and `owner`, `role`, `surface` properties. Only explicit `mirror=True` halves get a live local Y Mirror. Exact centre vertices merge on evaluation. Avoid faces lying entirely in the mirror plane. Blender repairs or unexpected face counts abort the export.
-- Exact row-major `car_tools.grid` nets get per-patch `Grid` UVs with a seam on closed strips. Mirrored halves share UVs. Other connectivity gets no UV layer. These coordinates follow station indices and do not provide uniform texel density or a packed atlas.
+- Default `grid` assigns index UVs only to exact row-major grids. Use [`uv="charts"`](study-uv.md) for measured UVs on mixed quad topology and inspect the named part on rejection. Mirrored halves still share UVs.
 - The studio camera stays active. Available calibrated guides are hidden in the studio collection with locked transforms. For a guide render, select its camera and set the scene resolution and pixel aspect to its `reference_size_px` and `reference_pixel_aspect` at 100%. Held views, photos and marks are excluded.

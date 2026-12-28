@@ -3,42 +3,38 @@ name: blender-car-modeling
 description: Design, build, correct or audit editable Blender vehicles from photos, dimensions, patent sheets or meshes. Match cameras, exterior and cabin proportions, creases, topology and moving parts. 자동차 모델링, 실차 재현, 키프리스 도면, 하드서피스, 음각과 양각, 토폴로지.
 ---
 
-# Build the specific vehicle
+# Model the specific car
 
-Use `python -B <skill>/scripts/car.py ACTION input.json new_folder --compact`. Exit 2 means inspect the report and named image. Work on saved copies. Keep private photos local. Blender metres, geometry mm, nose −X, right +Y, ground Z=0.
+Work from a copy. Blender metres, design mm, nose −X, right +Y, ground Z=0, origin midway between axles. Use `python -B <skill>/scripts/car.py ACTION input.json new_folder --compact`. On exit 2 inspect the reported issue and image.
 
-**Start at the mesh.** For calibrated photos put `scripts` on the host `PYTHONPATH`. Reuse the projection, topology and export helpers in your own modelling code. This takes a positive-Y half panel in mm.
+1. **Choose evidence.** Lock generation, trim, tyre size and stance. Keep private images local. Use `references` for source selection, [aim](references/aim.md) for registration and `mark` for native pixels. Reserve other angles for final checks. A photo used for edits becomes a guide.
+2. **Design the shell.** Place hubs, cowl, glass opening, roof crown and wheel lips. Compare sections at each axle and pillar. Shape plan taper, shoulder and fascia from a second angle. Protect the [signature](references/form-decisions.md) in neutral light before adding trim. [Worked route](references/shape.md).
+3. **Test one change.** Use the same lens, crop and marks. Inspect the worst patch, then the other view. Check which part sets the boundary. Revert a worse change.
+
+## Fast path for your own patches
+
+Put `scripts` on the host Python path. Start with [mm rulers](references/photo-plane.md) and [Guides](references/photo-guides.md) for correspondences. Use [Study](references/mesh-study.md) for in-memory trials.
 
 ~~~python
 from mesh_study import Study
-s = Study("given.json")  # dimensions and guide views
-s.grid(hood_rows, [0, 0, 1], name="Hood", mirror=True)
-# Add other panels with grid() or s.add(name, points, quads, role=...).
+s = Study("given.json")  # dimensions and calibrated views
+s.grid(hood_rows, [0, 0, 1], name="Hood", mirror=True)  # +Y half
+# Add other panels with grid() or add(name, points, quads, role=...).
 print(s.diagnose(2), s.topology())
-s.review_sheet("pass1")
+s.review_sheet("first")
 s.save_blend("Body.blend")
 ~~~
 
-**Already in Blender?** Run `shape given.json pass1 --blend Body.blend --sheet --compact`. Open [sheet.jpg](references/image-review.md). Fix the worst visible defect and repeat in a new folder with `--previous pass1`. Inspect the same crop and another angle. Check for a different supporting part before moving a contour. Keep the final verification views separate.
+Already in Blender? Run `shape given.json first --blend Body.blend --sheet --compact`. Open [sheet.jpg](references/image-review.md). Repeat with a fresh folder and `--previous first`.
 
-**Fast edits** · Use [Guides](references/photo-guides.md) for matches, [fit rails](references/rail-residual.md) with your controls and [probe](references/mesh-study.md) one panel at a time. Compare `probe.review(points)` motion with each camera's `response`. If only one angle changes, verify depth from a second guide or a measured section.
-
-**Live plan** · Run [converge](references/loop.md) on the first usable body. Reuse its best net. Inspect `never_read`, local crease errors and paired shots with parts fitted. Check shoulders across the door gap and taper at both ends. Use `critique` to decide the next edit. Revert a worse trial.
-
-**Whole shell** · [Worked route](references/shape.md)
-
-1. Lock generation, trim, wheel package and stance. `references` groups photos, suggests missing angles and keeps check views out of the working set. Register wheels and fixed points with [aim](references/aim.md). Mark uncertain regions.
-2. Draw the car's own geometry. Resolve wheel openings, cowl, glass perimeter, roof and bumper plan taper. Fix the section at each axle and pillar before spending loops on trim. Test foreshortening with a second angle. [Design decisions](references/form-decisions.md).
-3. Freeze camera and contour evidence. Use `mark` before fitting. Use `shape` on a sketch, live surface or `--blend`. Compare unlit volumes at matched angles. Fix the largest coherent error. Preserve wheel placement and test the next proposal with `--previous`. A check view used to direct revisions becomes development evidence.
-4. Model returns, seals and real ownership. Route [loops](references/routing.md) through the highlight. Recheck contours, reflected stripes, gaps, moving parts and reopened files. Run [audit](references/production.md) with `"evaluated":true,"uv":"shared"` on the render mesh. Report what still fails.
-
-| Local task | Read only this |
+| Question | Use just this |
 |---|---|
-| Package, elevations or interior | [Registered designs](references/designs.md) · [Ortho](references/ortho.md) · [Cabin](references/cabin.md) |
-| Scripted patches, arch loops, camera rays | [Artist tools](references/artist.md) |
-| Ambiguous ridge or recess | [Relief](references/relief.md) · [Optional photo cues](references/cues.md) |
-| Guide network and topology | [Live](references/live.md) · [Flow](references/topology.md) |
-| Existing assembly | [Joints](references/shape-joints.md) · [Structure](references/structure.md) · [Checks](references/verification.md) |
-| Detail or export | [Part atlas](references/atlas/index.md) · [Delivery](references/production.md) · [Tools](references/tools.md) |
+| Which edge? | [Native crop](references/mark-evidence.md) · [Ridge or recess](references/relief.md) · [Optional photo maps](references/cues.md) |
+| How to adjust? | [Rail](references/section-rails.md) · [Local section](references/section-trial.md) · [Fixed borders](references/panel-flow.md) |
+| How to construct? | [Patch tools](references/artist.md) · [Loop routing](references/routing.md) · [Shut line](references/panel-returns.md) · [Part atlas](references/atlas/index.md) |
+| Other starting data? | [Registered designs](references/designs.md) · [Ortho](references/ortho.md) · [Cabin](references/cabin.md) |
+| Live plan? | [Converge](references/loop.md) on the first usable shell. Reuse its best net. Inspect unread regions and dressed views. |
 
-Keep observations, authored choices and unknowns separate. Preserve check views and tolerances. PASS covers measured checks only. Report missing work. Never infer photographic equivalence or production readiness from a score.
+Reopen the file. Check [interfaces](references/shape-joints.md), [movement](references/structure.md), highlights and [UV charts](references/study-uv.md). Run [audit](references/production.md) on evaluated geometry with shared UVs for mirrored panels. [All tools](references/tools.md).
+
+Separate evidence, design choices and unknowns. Preserve tolerances. Report remaining work. Passing checks cannot establish photographic equivalence or production readiness.

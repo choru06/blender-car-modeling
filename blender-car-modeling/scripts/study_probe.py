@@ -83,6 +83,7 @@ class Probe:
               and len(set(names)) == len(names), "Select unique original patch names")
         self._source = copy(study)
         self._source._parts = parts = study._parts.copy()
+        self._source._corners = study._corners.copy()
         data = self._source._packed()
         self.points = np.vstack([parts[n].points for n in names])
         self.slices = {}
@@ -111,10 +112,9 @@ class Probe:
             pos += count
         views = {k for k, v in study._views.items() if v.get("use") != "check" and v.get("features")}
         check(views, "A probe needs at least one guide with marks")
-        cases = study._guides(views, features=True)
+        cases, self._before = study._measure()
         self._views = {k: study._views[k] for k in views}
         self._evidence = identity(cases, self._views, study._dimensions)
-        self._before = shape_view.evaluate(data["points"], cases)
         self._side = any(f.get("side", "both") != "both" for k in views
                          for f in study._views[k]["features"].values())
         if self._side:
@@ -178,10 +178,13 @@ class Probe:
         P = self._validate(points)
         candidate = copy(self._source)
         candidate._parts = parts = self._source._parts.copy()
+        candidate._corners = self._source._corners.copy()
         candidate._model = None
+        candidate._working = None
         folds = []
         peak = 0.0
         for name, s in self.slices.items():
+            candidate._corners.pop(name, None)
             before = parts[name]
             peak = max(peak, float(np.linalg.norm(P[s] - before.points, axis=1).max()))
             parts[name] = part = replace(before, points=P[s].copy())
@@ -190,10 +193,9 @@ class Probe:
             hint = _fold_hint(before, part)
             if hint:
                 folds.append(hint)
-        cases = candidate._guides(self._views, features=True)
+        cases, after = candidate._measure()
         check(identity(cases, self._views, candidate._dimensions) == self._evidence,
               "Guide photo or camera changed. Start a new probe.")
-        after = shape_view.evaluate(candidate._packed()["points"], cases)
         local = []
         response = {}
         for a, b in zip(self._before, after):

@@ -1,0 +1,141 @@
+"""Working pass reuse must be observationally identical to fresh measurements."""
+import os
+from pathlib import Path
+from fnmatch import fnmatchcase
+import sys
+
+import cv2 as cv
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "blender-car-modeling/scripts"))
+import body_sketch
+import shape_view
+from mesh_study import Study
+from quality import write
+
+
+D = dict(length=4300, width=1800, height=1510, wheelbase=2450, front=845,
+         diameter=650, section=215, track=[1520, 1530])
+Q = [[0, 1, 2, 3]]
+P = np.array([[-250, 190, 800], [250, 190, 800], [250, 410, 800], [-250, 410, 800]], float)
+TOP = dict(ortho="top", size=[320, 200], origin=[160, 100], px_per_m=100,
+           features={"roof": dict(edge="up", mark=[[160, 57]])})
+
+
+def study(tmp_path, **views):
+    write(tmp_path / "input.json", dict(dimensions=D, views=views or {"P": TOP}))
+    return Study(tmp_path / "input.json").add("roof", P, Q, mirror=True)
+
+
+def test_same_assembly_is_measured_once_and_output_cannot_mutate_cache(tmp_path, monkeypatch):
+    s = study(tmp_path)
+    original, calls = shape_view.evaluate, []
+
+    def count(*args):
+        calls.append(1)
+        return original(*args)
+
+    monkeypatch.setattr(shape_view, "evaluate", count)
+    first = s.diagnose(1, samples=True)
+    assert first["scores"]["guide"]["worst"] == 6.25
+    first["scores"]["guide"]["worst"] = 1000
+    first["first"][0]["vertices"].clear()
+    first["samples"]["P"]["roof"][0]["near_mm"][0] = 1000
+    assert s.scores()["guide"]["worst"] == 6.25
+    assert s.diagnose(1)["first"][0]["vertices"]
+    p = s.probe("roof")
+    assert len(calls) == 1
+    s.add("trim", P + [0, 20, 0], Q)
+    assert s.scores()["guide"]["worst"] == 0
+    assert len(calls) == 2
+    assert p.residuals(p.points).tolist() == [6.25]
+    cand, info = p.review(p.points + [0, 30, 0])
+    assert "trim" not in cand._parts
+    assert cand.scores()["guide"]["worst"] == 3.125
+    assert info["before"]["guide"]["worst"] == 6.25
+
+
+def test_replacing_camera_even_without_size_or_time_changes_invalidates_working_read(tmp_path):
+    cam = tmp_path / "camera.json"
+    M = np.eye(4)
+    M[2, 3] = 3
+    write(cam, dict(width=320, height=200, matrix_world=M.tolist(), f_px=206, principal=[160, 100]))
+    s = study(tmp_path, frame=dict(camera="camera.json", features=TOP["features"]))
+    a = s.scores()
+    original = cam.stat()
+    cam.write_bytes(cam.read_bytes().replace(b"206", b"216"))
+    os.utime(cam, ns=(original.st_atime_ns, original.st_mtime_ns))
+    assert a != s.scores()
+
+
+def test_reusing_a_working_photo_for_a_held_slot_invalidates_cached_guide(tmp_path):
+    photo = tmp_path / "guide.bmp"
+    other = tmp_path / "check.bmp"
+    for path, level in [(photo, 40), (other, 180)]:
+        assert cv.imwrite(str(path), np.full((200, 320), level, np.uint8))
+    s = study(tmp_path, guide=dict(TOP, image=photo.name),
+              check=dict(TOP, image=other.name, ortho="front", use="check", features={"secret": None}))
+    assert "check" not in s.diagnose()
+    original = other.stat()
+    other.write_bytes(photo.read_bytes())
+    os.utime(other, ns=(original.st_atime_ns, original.st_mtime_ns))
+    with pytest.raises(ValueError, match="same image"):
+        s.scores()
+
+
+@pytest.mark.parametrize("patterns", [[], ["*"], ["quarter", "Body~"], ["role:body"], ["mat:Steel"],
+                                     ["owner:door"], ["*glass?", "Tail[12]", "A*"], ["Li*~", "role:body"]])
+def test_exact_fast_selection_matches_pattern_language(patterns):
+    keys = [("quarter~", "body", "Steel", "door"), ("Body", "glass", "Ink", "door"),
+            ("Body~", "body", "Skin", "gate"), ("role:body", "glass", "Glass", "Window"),
+            ("Light~", "front", "Glass", "Hood"), ("Tail2", "light", "Glass", "gate")]
+    data = dict(zip(["names", "roles", "materials", "owners"], map(np.array, zip(*keys))))
+    expected = [any(fnmatchcase(k, pattern) for pattern in patterns
+                    for k in (n, n.rstrip("~"), "role:"+r, "mat:"+m, "owner:"+o)) for n, r, m, o in keys]
+    np.testing.assert_array_equal(body_sketch.select(data, patterns), expected)
+
+
+def test_corners_are_reused_until_their_patch_changes(tmp_path, monkeypatch):
+    import mesh_study
+
+    s = study(tmp_path)
+    actual, calls = mesh_study.squareness, []
+
+    def count(*args):
+        calls.append(1)
+        return actual(*args)
+
+    monkeypatch.setattr(mesh_study, "squareness", count)
+    assert not s.topology()
+    p, q = s.net("roof")
+    p[2] = [-247, 200, 800]
+    q[:] = -1
+    probe = s.probe("roof")
+    c, _ = probe.review(p)
+    hints = c.topology()
+    assert hints["roof"]["folded"] == 1
+    hints["roof"]["folded"] = 0
+    assert c.topology(.1)["roof"]["folded"] == 1
+    assert s.topology() == {}
+    assert len(calls) == 2
+    np.testing.assert_array_equal(s.net("roof")[0], P)
+    np.testing.assert_array_equal(s.net("roof")[1], Q)
+
+
+def test_reflow_preserves_border_and_guide_context(tmp_path):
+    s = study(tmp_path)
+    y, x = np.indices((7, 9), dtype=float)
+    sheet = np.stack((40 * x - 160, 40 * y + 60, x * 0 + 500), -1)
+    sheet[3, 4] += [20, 17, 0]
+    s.grid(sheet, [0, 0, 1], name="insert", mirror=True)
+    original = s.net("insert")[0]
+    c, report = s.reflow("insert", max_move_mm=12)
+    assert c is not s
+    assert report["status"] == "REVIEW" and report["after"]["pinched"] == 0
+    assert report["guides"]["changed"] == 0
+    assert "insert" in s.topology() and "insert" not in c.topology()
+    np.testing.assert_array_equal(original, s.net("insert")[0])
+    np.testing.assert_array_equal(c.net("insert~")[0], c.net("insert")[0] * [1, -1, 1])
+    untouched, info = s.reflow("roof", max_move_mm=5)
+    assert untouched is s and info["status"] == "UNCHANGED"
