@@ -343,6 +343,7 @@ def render(dst, model, cases, rows, evidence, config, base, previous=None, *, re
     """Save just one comparison board and optional minimal projections for another round."""
     import review_maps
     import review_masks
+    import review_openings
 
     selected, width, save, span, masks = options(config, cases)
     names = [c[0] for c in selected]
@@ -369,6 +370,7 @@ def render(dst, model, cases, rows, evidence, config, base, previous=None, *, re
         mask, valid, method = review_masks.reference(masks.get(name), src, cam.size, width, base)
         info = stats[name] = dict(method=method, mask_id=_digest(mask, valid, method),
                                   size=[width, height], visible=int(current["mask"].sum()))
+        info["openings"], _ = review_openings.locate(current["part"], model["names"], scale)
         if old is not None:
             check(prior[name]["mask_id"] == info["mask_id"],
                   name + ": reference mask changed. Start a new sheet.")

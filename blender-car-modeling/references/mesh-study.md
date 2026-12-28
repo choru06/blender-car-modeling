@@ -9,6 +9,7 @@ s = Study("given.json")
 s.add("hood", points, quads)                  # e.g. points, quads = car_tools.grid(rows, out)
 s.grid(roof_half, [0, 0, 1], name="roof", mirror=True)
 study = s.look("P1", palette=materials, edges=True)  # calibrated colour beside photo edges
+holes = s.openings("P1", width=960)          # enclosed background pixels and adjacent parts
 photo = s.overlay("P1", width=720, wire=True)
 clay = s.render(azimuth=225, elevation=14)
 sheet = s.contact_sheet(tile=360)            # 2×2 BGR, no files or Blender

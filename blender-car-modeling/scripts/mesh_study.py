@@ -268,6 +268,12 @@ class Study:
 
         return look(self, view, path=path, palette=palette, width=width, edges=edges)
 
+    def openings(self, view, path=None, *, width=960, limit=5):
+        """Find enclosed background rays and name the visible parts around them."""
+        from review_openings import inspect
+
+        return inspect(self, view, path, width, limit)
+
     def standoff(self, panel, trim, out):
         """Return the signed range along out for the two patches across both quad triangulations."""
         from panel_standoff import measure

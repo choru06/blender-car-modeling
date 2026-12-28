@@ -49,4 +49,17 @@ Use `"sheet":true` instead of the CLI flag or set options in the job. This examp
 
 For a sheet, the short profile, number of measured marks and suggested contour locations cover only the displayed views. `sheet_scope.unshown` counts other views. Exit status, issue codes and the full `report.json` still cover every input. Keep genuinely unseen checks in a separate input until verification.
 
+## Find daylight through the body
+
+A thin crack inside a wheel arch can add many boundary samples while changing almost no silhouette area. Check `sheet.json` under `views → <view> → openings`. This reuses the visibility pass, even without a photo mask. For a closer look on a working [Study](mesh-study.md), run
+
+~~~python
+report = s.openings("P1", "gaps.png", width=1280, limit=4)
+print(report["pixels"], report["largest"][:1])
+~~~
+
+Only empty pixels with no eight-neighbour path to the frame count. Red marks the actual samples. Nearby misses are grouped after one pixel of dilation for reporting only. Each orange box has a pixel count, `box` as left, top, width and height, one empty pixel `xy`, the corresponding native pixel-centre coordinate `native_xy`, and up to six visible bordering `parts` ranked by contact. The sheet lists three clusters. The standalone call lists up to `limit` (1–10) and writes nothing when the path is omitted.
+
+Check the named parts at a second resolution and angle. A designed grille, an open spoke or a grazing silhouette can also pass light. Inspect the real lip, liner and section before changing geometry. A cavity with a panel behind it has no empty ray. Neither transparency nor watertightness is tested. Scores and pass criteria are unchanged.
+
 The inspection sequence adapts [Che0dan's OpenCV review notes](https://x.com/che0dan/status/2137065298943766818) and [the multi-panel example by 凡ジニア](https://x.com/gznnk_/status/2136648780338618635) to vehicle surfaces and fixed camera measurements.

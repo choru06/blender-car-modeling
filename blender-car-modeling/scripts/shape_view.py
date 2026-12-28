@@ -501,8 +501,13 @@ def preview(model, cam, width, mask_only=False):
     normals = np.cross(b - a, c - a)
     normals /= np.maximum(1.0e-9, np.linalg.norm(normals, axis=1, keepdims=True))
     l = 0.60 + 0.32 * np.maximum(0, normals[:, 2]) + 0.18 * np.abs(normals @ cam.axes[2])
-    shade = palette(model)[model["part"]]
-    image[vis] = np.clip((shade * l[:, None])[ids[vis]], 0, 255)
+    # Quantize once per triangle and bound temporary gathers even on a 4K guide.
+    shade = np.clip(palette(model)[model["part"]] * l[:, None], 0, 255).astype(np.uint8)
+    step = max(1, 65536 // width)
+    for first in range(0, h, step):
+        rows = slice(first, first + step)
+        hit = vis[rows]
+        image[rows][hit] = shade[ids[rows][hit]]
     return image, ids
 
 

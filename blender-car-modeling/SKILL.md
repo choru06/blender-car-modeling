@@ -33,7 +33,7 @@ Already in Blender? Run `shape given.json first --blend Body.blend --sheet --com
 |---|---|
 | Which edge? | [Native crop](references/mark-evidence.md) · [Ridge or recess](references/relief.md) · [Optional photo maps](references/cues.md) |
 | How to adjust? | [Rail](references/section-rails.md) · [Local section](references/section-trial.md) · [Fixed borders](references/panel-flow.md) · [Buried trim](references/panel-standoff.md) |
-| Repeating edits? | [probe.linearize](references/study-linearize.md) for many controls · [Studio palette](references/study-look.md) · `s.review_sheet("first")` |
+| Repeating edits? | [probe.linearize](references/study-linearize.md) · [Studio](references/study-look.md) · `s.review_sheet("first")` · [Openings](references/image-review.md#find-daylight-through-the-body) |
 | How to construct? | [Patches](references/artist.md) · [Round corners](references/rounded-panel.md) · [Loops](references/routing.md) · [Shut line](references/panel-returns.md) · [Atlas](references/atlas/index.md) |
 | Other starting data? | [Registered designs](references/designs.md) · [Ortho](references/ortho.md) · [Cabin](references/cabin.md) |
 | Live plan? | [Converge](references/loop.md) on the first usable shell. Reuse its best net. Inspect unread regions and dressed views. |
