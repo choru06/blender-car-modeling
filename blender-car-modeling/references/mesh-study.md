@@ -28,6 +28,8 @@ print(s.topology(), s.diagnose(2))
 
 ### Start from unmarked photos
 
+Use `s.photo` for [guided tracing, physical rails and contour trials](photo-workflow.md). It works before there is a mesh.
+
 Use `s.guides(width=1100)` for [physical points](photo-guides.md) and `s.mark` for projected extrema. Place marks on the original full image or a full uncropped resize. Change the example view and pixels to match your shot.
 
 ~~~python

@@ -1,5 +1,13 @@
 # Blender 자동차 모델링 스킬
 
+## OpenCV로 설계 시작하기
+
+사진이 많으면 [사진 선별](blender-car-modeling/references/cues.md)로 시작한다. 기준점과 초점 거리가 있으면 [카메라 등록](blender-car-modeling/references/photo-pose.md)을 하고, [대응점 찾기](blender-car-modeling/references/photo-match.md)로 같은 모서리를 확인한다. 검증용 사진은 따로 보관한다.
+
+- 큰 외형은 [여러 시점의 마스크](blender-car-modeling/references/photo-sections.md)로 단면이 들어갈 범위를 먼저 잡는다. 보이는 윤곽은 시점마다 다른 표면을 가리킨다.
+- 도어 틈처럼 같은 선이 보이면 [사진에서 선 추적](blender-car-modeling/references/photo-workflow.md)으로 짧은 구간을 따라간다. `Study.photo_rail`의 첫 두 사진이 제어점을 정하고, 추가 작업 사진은 안 맞는 선을 걸러낸다. 어두운 선만으로 홈의 깊이나 단차 방향을 정하지 않는다.
+- 기존 차체는 `Study.with_contour`로 작업 사본에 윤곽을 표시한 뒤 `try_section`으로 수정 효과를 확인한다. 같은 사진은 `p = s.photo("P1")`로 한 번 열고 `p.trace(...)`를 반복한다.
+
 ## 사진 두 장에서 한 부위씩 좁히기
 
 `s = Study("given.json")`을 만들면 메시 없이도 `g = s.guides(width=1800)`으로 작업용 카메라를 부를 수 있다. 전체 사진을 1800픽셀 너비로 표시한 예다. [공통 모서리](blender-car-modeling/references/photo-guides.md#start-without-a-mesh)를 같은 순서로 찍고, 가려진 곳은 `None`으로 둔다.

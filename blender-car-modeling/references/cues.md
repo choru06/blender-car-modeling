@@ -10,7 +10,19 @@ Run `python -B <skill>/scripts/car.py cues <json> <new-folder> --compact` in hos
 {"scan":"photos","hold":["P12","P28"]}
 ~~~
 
-Call the destination `index`. Use exact filenames without extensions as IDs. Review one index page at a time. Scan reads up to 400 files in one directory. It groups 35 mm equivalent EXIF values, marks matching thumbnail bytes and keeps the local image paths in catalog.json. It cannot identify all near-duplicates or trim variants. Keep held views out of registration and map generation if testing generalisation. Re-encoded and cropped copies can evade file checks.
+Call the destination `index`. Use filenames without extensions as IDs. The default scan makes contact sheets for up to 400 local files, groups 35 mm equivalent EXIF values and marks matching thumbnail bytes. Reserve whole shoots before scanning. Held files are hashed without decoding pixels, so re-encoded or cropped copies of a held frame can escape detection.
+
+### Shortlist before registration
+
+~~~json
+{"scan":"photos","hold":["P12","P28"],"shortlist":4}
+~~~
+
+Or use `{"scan":"board/catalog.json","shortlist":4}` after [references](shape.md#collect-and-select). This reads only active `shape` photos and verifies their hashes. The shortlist needs no weights. It produces one ranked page for up to 16 picks. Other working frames stay in `index/catalog.json`.
+
+Open `index/index-01.jpg`. OpenCV compares 64 × 48 colour thumbnails and local differences to group likely resized or recompressed copies. Inspect `near_copy_of` in `report.json` for missed angles. Ranking favours detail, exposure, resolution and different brightness patterns. Backgrounds can dominate. Dark, bright and soft labels are thumbnail warnings. Verify focus, identity and camera angle yourself.
+
+Edit `select` in `index/shortlist.json` to prioritise overlapping views from one `lens_groups` entry. Check crop and wheel visibility. Use this file directly with `python -B <skill>/scripts/car.py cues index/shortlist.json fast --compact` for V2, or transfer the reviewed IDs to `references` under `maps.select` when using its catalog. Bake rotation and check extreme aspect ratios before rescanning.
 
 Choose a coherent group with the same car, trim and lens family, useful overlap, both sides where asymmetric, and some change of elevation. Keep detail crops, other focal lengths, and open or moved parts separate. Use [gather](gather.md) to find a missing angle. More copies of one angle cost compute and may give the wrong surface more weight.
 

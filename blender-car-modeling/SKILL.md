@@ -5,39 +5,28 @@ description: Design, build, correct or audit editable Blender vehicles from phot
 
 # Model the specific car
 
-Work from a copy. Blender metres, design mm, nose −X, right +Y, ground Z=0, origin midway between axles. Use `python -B <skill>/scripts/car.py ACTION input.json new_folder --compact`. On exit 2 inspect the reported issue and image.
+Work on a copy. Blender metres, design mm. Front −X, right +Y, ground Z=0, origin midway between axles. Keep private photos local. Separate working and unseen views before fitting. A view used to edit becomes a guide.
 
-1. **Choose evidence.** Lock generation, trim, tyres and stance. Keep private photos local. Use `references`, [aim](references/aim.md) and `mark` for selection, registration and native clicks. Reserve checks. Any shot used for edits becomes a guide.
-2. **Design the shell.** Place hubs, cowl, glass opening, roof crown and wheel lips. Compare sections at each axle and pillar. Shape plan taper, shoulder and fascia from a second angle. Protect the [signature](references/form-decisions.md) in neutral light before adding trim. [Worked route](references/shape.md).
-3. **Test one change.** Fix lens, crop and marks. Use `s.evidence` to check which part sets the edge. Compare another angle. Revert a worse change.
-
-## Author patches
-
-Put `scripts` on the host Python path. Start with [mm rulers](references/photo-plane.md) and [Guides](references/photo-guides.md) for correspondences. Use [Study](references/mesh-study.md) for in-memory trials.
+1. Lock trim, tyres, stance and cameras. Use the [OpenCV workflow](references/photo-workflow.md) for shot selection, registration, matching corners and tracing physical edges before any mesh. With drawings use [ortho](references/ortho.md) or [designs](references/designs.md).
+2. Shape the [signature](references/form-decisions.md) from axle and pillar sections. Check cowl, canopy, plan taper and arches from another angle. Distinguish fixed seams from moving silhouettes. Test [relief](references/relief.md) against the uncut skin.
+3. Put `scripts` on the host Python path. Follow [Study](references/mesh-study.md) for editable patches and [shape](references/shape.md) for saved models.
 
 ~~~python
 from mesh_study import Study
-s = Study("given.json")  # dimensions and calibrated views
-g = s.guides(width=1800)  # anchors, on, pair, follow, mirror_trace
-# s.mark("P1", "roof", "up", clicks, width=1800)  # new full-frame trace
-s.grid(hood_rows, [0, 0, 1], name="Hood", mirror=True)  # +Y half
-# Add other panels with grid() or add(name, points, quads, role=...).
+s = Study("given.json")  # dimensions and registered photos
+p = s.photo("P1", width=1200)
+roof = p.trace(clicks, radius=5, path="roof.png")  # inspect before use
+s = s.with_contour("crown", "up", roof)
+s.grid(hood_rows, [0, 0, 1], "Hood", mirror=True)
+# Add the remaining sheets. Compare fixed views after each change.
 print(s.diagnose(2), s.topology())
-s.look("P1", "match.jpg", edges=True)  # material preview and photo
-s.save_blend("Body.blend")  # uv="charts" for textured panels
+s.save_blend("Body.blend", uv="charts")
 ~~~
 
-Already in Blender? Run `shape given.json first --blend Body.blend --sheet --compact`. Open [sheet.jpg](references/image-review.md). Repeat with a fresh folder and `--previous first`.
+Use `python -B <skill>/scripts/car.py ACTION input.json new_folder --compact`. With Blender use `shape given.json first --blend Body.blend --sheet --compact`. Inspect [sheet.jpg](references/image-review.md) and exit 2 issues. Recheck a fresh folder with `--previous first`.
 
-| Question | Use just this |
-|---|---|
-| Which edge? | [Native crop](references/mark-evidence.md) · [Ridge or recess](references/relief.md) · [Optional photo maps](references/cues.md) |
-| How to adjust? | [Rail](references/section-rails.md) · [Local section](references/section-trial.md) · [Fixed borders](references/panel-flow.md) · [Buried trim](references/panel-standoff.md) |
-| Repeating edits? | [probe.linearize](references/study-linearize.md) · [Studio](references/study-look.md) · `s.review_sheet("first")` · [Openings](references/image-review.md#find-daylight-through-the-body) |
-| How to construct? | [Patches](references/artist.md) · [Round corners](references/rounded-panel.md) · [Loops](references/routing.md) · [Shut line](references/panel-returns.md) · [Atlas](references/atlas/index.md) |
-| Other starting data? | [Registered designs](references/designs.md) · [Ortho](references/ortho.md) · [Cabin](references/cabin.md) |
-| Live plan? | [Converge](references/loop.md) on the first usable shell. Reuse its best net. Inspect unread regions and dressed views. |
+- **Adjust** with [rails](references/section-rails.md), [local sections](references/section-trial.md), [fixed borders](references/panel-flow.md) or [fast probes](references/study-linearize.md). Revert regressions.
+- **Construct** [loops](references/routing.md), [corners](references/rounded-panel.md), [shut lines](references/panel-returns.md) and [cabins](references/cabin.md). [Topology atlas](references/atlas/index.md).
+- **Reopen** and check [interfaces](references/shape-joints.md), highlights, [movement](references/structure.md) and [evaluated geometry and UVs](references/production.md). [All tools](references/tools.md).
 
-Reopen the file. Check [interfaces](references/shape-joints.md), [movement](references/structure.md), highlights and [UV charts](references/study-uv.md). Run [audit](references/production.md) on evaluated geometry with shared UVs for mirrored panels. [All tools](references/tools.md).
-
-Separate evidence, design choices and unknowns. Preserve tolerances. Report remaining work. Passing checks cannot establish photographic equivalence or production readiness.
+Preserve tolerances. Separate evidence, assumptions and unresolved regions. Checks alone cannot certify photographic equivalence or production readiness.

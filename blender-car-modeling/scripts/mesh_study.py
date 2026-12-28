@@ -91,6 +91,24 @@ class Study:
 
         return save(self, path, palette, blender, uv=uv)
 
+    def photo(self, view, *, width=None):
+        """Open one working photograph for repeated guided traces."""
+        from photo_strokes import Photo
+
+        return Photo(self, view, width)
+
+    def with_contour(self, feature, edge, *strokes, **options):
+        """Copy the Study and mark the supported samples of reviewed working outlines."""
+        from photo_strokes import observed
+
+        return observed(self, feature, edge, strokes, **options)
+
+    def photo_rail(self, first, second, *witnesses, count, noise_px=1., max_sigma_mm=10.):
+        """Return a sparse millimetre rail and diagnostics for a physical edge in two views."""
+        from photo_rail import rail
+
+        return rail(self, first, second, witnesses, count, noise_px, max_sigma_mm)
+
     def guides(self, width=None):
         """Return working pinhole tools, even before the first panel exists."""
         from photo_guides import Guides

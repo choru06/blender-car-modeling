@@ -10,6 +10,8 @@ A Codex skill for building and checking editable vehicles in Blender. [Agent ins
 
 ## 사진에서 편집 가능한 차체까지
 
+**메시를 만들기 전에도** [OpenCV로 차체 설계](blender-car-modeling/references/photo-workflow.md)를 시작할 수 있다. 비슷한 사진을 추리고 카메라를 맞춘 뒤, 실루엣으로 차체 단면의 한계를 구한다. 두 사진에서 같은 도어 틈이나 캐릭터 라인을 짚으면 3D 제어점 후보를 얻는다. 추가 시점이 이 선과 맞지 않으면 수정을 보류한다.
+
 **직접 스크립트로 그릴 때** [두 시점의 대응점](blender-car-modeling/references/photo-guides.md)과 [NumPy 패치 미리보기](blender-car-modeling/references/mesh-study.md)를 먼저 쓴다. `Study.add`로 입력한 쿼드에서 즉시 사진 겹침과 와이어를 확인하고 `Study.save_blend`로 Y축 미러, 소유 그룹, 가이드 카메라가 있는 새 Blender 파일을 저장한다.
 
 첫 목표는 **고정한 실차 사진에서 차종을 알아볼 수 있는 큰 외형**이다. 에이전트가 휠 간격, 유리 개구부, 지붕, 앞뒤 모서리와 대표적인 굴곡을 정한다. [차체 설계 가이드](blender-car-modeling/references/shape.md)에서 필요한 부분만 읽는다.

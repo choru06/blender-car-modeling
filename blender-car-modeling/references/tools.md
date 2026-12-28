@@ -1,5 +1,7 @@
 # Running the tools
 
+For in-memory [OpenCV photo tools](photo-workflow.md), use the host Python API before and between panel edits.
+
 Start with `--compact` for console output. Read report.json when the short reply names an issue. Use the native tools below independently. No step requires running the example first.
 
 | Command | Use |
