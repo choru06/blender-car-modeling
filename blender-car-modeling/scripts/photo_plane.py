@@ -129,7 +129,8 @@ def plane(reference, views, path=None, *, x, y, z, feature=None, width=900):
     axes, origin, pitch, size = _layout((x, y, z), width)
     k = axes[-1]
     cases = prepare({}, {key: dict(v, features={}) for key, v in specs.items()
-                         if key in views or v.get("use") == "check"}, doc.get("dimensions", {}), source.parent)
+                         if key in views or v.get("use") == "check"}, doc.get("dimensions", {}), source.parent,
+                    images=doc.get("images"))
     lookup = {key: (cam, photo) for key, cam, photo, _, _ in cases}
     result = dict(assumed_mm={"XYZ"[k]: float(origin[k])}, origin_mm=origin.tolist(),
                   mm_per_pixel=pitch.tolist(), crop_size=list(size), views={})

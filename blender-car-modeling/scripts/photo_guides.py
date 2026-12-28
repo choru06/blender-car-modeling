@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 
 from car_tools import Shots
-from quality import array, camera_record, camera_sources, check, intersect, read
+from quality import array, camera_record, camera_sources, check, intersect, read, reserved_sources
 
 
 def _camera(raw, frame, dims, width):
@@ -83,10 +83,13 @@ class Guides(Shots):
             if views is not data:
                 identities |= camera_sources(data, root, key)
             reserved = view.get("use", "guide") != "guide"
+            if views is not data:
+                reserved |= data.get("use") in ("held", "check")
             if isinstance(raw, (str, Path)):
                 source = root / raw
                 if source not in files:
                     files[source] = read(source)
+                    self._reserved.update(reserved_sources(files[source], source.parent))
                 obj = files[source]
                 raw = camera_record(obj, view, key)
                 if "cameras" in obj:
@@ -100,6 +103,7 @@ class Guides(Shots):
             cameras[key] = _camera(raw, frame, dims, width)
             centre = tuple(np.asarray(cameras[key]["matrix_world"])[:3, 3].round(6))
             identities.add(("centre", centre))
+            identities.add(("pose", tuple(np.asarray(raw["matrix_world"])[:3, 3].round(6))))
             self._observations[key] = identities
             if reserved or raw.get("use", "guide") != "guide":
                 self._reserved.update(identities)

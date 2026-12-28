@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from photo_guides import Guides
-from quality import array, check, file_id, project, read
+from quality import array, camera_paths, check, file_id, project, read
 
 
 # Same scan axes and screen extrema as shape_view, without its rendering dependencies.
@@ -149,7 +149,7 @@ class RailResidual:
             poses[k] = {key: v[key] for key in ("id", "camera_frame", "use", "sha256") if key in v}
             if v.get("image"):
                 poses[k]["image"] = base / v["image"]
-            poses[k]["camera"] = base / cam if isinstance(cam, str) else cam
+            poses[k]["camera"] = base / cam if isinstance(cam, str) else camera_paths(cam, base)
         images = data.get("images", {})
         resolved = {k: base / v for k, v in images.items() if k in specs and isinstance(v, (str, Path))}
         guides = Guides(dict(data, views=poses, images=resolved))

@@ -126,6 +126,19 @@ def test_raw_view_ids_can_be_named_like_image_metadata():
     np.testing.assert_allclose(p, POINT, atol=1.e-8)
 
 
+def test_whole_aim_and_unselected_checks_are_reserved(tmp_path):
+    clicks = {k: Guides(VIEWS).pixel(k, POINT) for k in VIEWS}
+    with pytest.raises(ValueError, match="working"):
+        Guides(dict(cameras=VIEWS, use="check")).tie(clicks)
+    rig = dict(cameras=dict(VIEWS, hidden=dict(camera([1., 7., 3.]), use="check")),
+               images=dict(A="a.png", hidden="./a.png"))
+    (tmp_path / "aim.json").write_text(json.dumps(rig))
+    ref = tmp_path / "spec.json"
+    ref.write_text(json.dumps(dict(views={k: dict(camera="aim.json") for k in VIEWS})))
+    with pytest.raises(ValueError, match="working"):
+        Guides(ref).tie(clicks)
+
+
 def test_aim_file_and_nested_views_in_display_pixels(tmp_path):
     aim = tmp_path / "request.json"
     aim.write_text(json.dumps({"cameras": VIEWS, "images": {"A": "unused.jpg"}}))

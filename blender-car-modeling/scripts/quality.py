@@ -34,6 +34,35 @@ def camera_sources(record, base, key):
     return refs
 
 
+def camera_paths(pose, base):
+    """Keep relative image paths tied to the originating file when forwarding an inline pose."""
+    if not isinstance(pose, dict):
+        return pose
+    out = dict(pose)
+    if pose.get("image"):
+        out["image"] = str((base / pose["image"]).resolve())
+    if isinstance(pose.get("images"), dict):
+        out["images"] = {k: str((base / v).resolve()) for k, v in pose["images"].items() if v}
+    return out
+
+
+def reserved_sources(rig, base):
+    """Reserve check images even when an external camera file is only partially selected."""
+    refs = set()
+    raw = rig.get("cameras", rig)
+    if "matrix_world" in rig or not isinstance(raw, dict):
+        return refs
+    for name, item in raw.items():
+        if not isinstance(item, dict) or item.get("use") not in ("held", "check"):
+            continue
+        refs |= camera_sources(item, base, name)
+        if "cameras" in rig:
+            refs |= camera_sources(rig, base, name)
+        if "matrix_world" in item:
+            refs.add(("pose", tuple(array(item["matrix_world"], (4, 4), "matrix_world")[:3, 3].round(6))))
+    return refs
+
+
 def camera_record(obj, view, key):
     """Read a single pose or select a named camera from an aim request."""
     check(isinstance(obj, dict), f"{key}: expected a camera or an aim request")

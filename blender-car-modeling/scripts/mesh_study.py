@@ -98,7 +98,7 @@ class Study:
         # Prepare camera identities without opening any marks or packing geometry.
         specs = {k: dict(v, features={}) for k, v in self._views.items()
                  if v.get("camera") or v.get("use") == "check"}
-        cases = shape_view.prepare({}, specs, self._dimensions, self._base)
+        cases = shape_view.prepare({}, specs, self._dimensions, self._base, images=self._images)
         views, images = {}, {}
         for k, c, image, use, _ in cases:
             if c.kind:
@@ -131,7 +131,8 @@ class Study:
             held = v.get("use") == "check"
             if held or name in names:
                 specs[name] = v if features and not held else dict(v, features={})
-        cases = shape_view.prepare(self._packed() if features else {}, specs, self._dimensions, self._base)
+        cases = shape_view.prepare(self._packed() if features else {}, specs, self._dimensions, self._base,
+                                   images=self._images)
         return [case for case in cases if case[3] == "guide"]
 
     def mark(self, view, feature, edge, pixels, *, width=None, parts="*", side="both", omit=(), per_1000=0):
@@ -153,7 +154,11 @@ class Study:
             check(type(width) is int and 1 < width <= 30000, "Use the uncropped displayed width")
             h, scale = shape_view.pixel_grid(cam.size, width)
             check(h > 1, "Invalid display height")
+            check((points >= 0).all() and (points < [width, h]).all(), "Clicks outside displayed image")
             points = (points + .5) / scale - .5
+            if width > cam.size[0]:
+                # Upscaling repeats the first and last native pixel at the border.
+                points = points.clip(0, np.asarray(cam.size) - 1)
         check(0 < len(points) <= 512 and (points >= 0).all() and (points < cam.size).all(),
               "Use 1..512 visible marks")
         entry = dict(edge=edge, mark=points.tolist(), side=side, per_1000=per_1000)

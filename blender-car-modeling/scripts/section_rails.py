@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from quality import array, check, file_id, read
+from quality import array, camera_paths, check, file_id, read
 from rail_residual import RailResidual
 
 
@@ -26,7 +26,7 @@ def _guides(reference, feature, views):
         if v.get("image"):
             reserved.add((root / v["image"]).resolve())
         if isinstance(v.get("camera"), dict):
-            meta["camera"] = v["camera"]
+            meta["camera"] = camera_paths(v["camera"], root)
         elif v.get("camera"):
             reserved.add((root / v["camera"]).resolve())
         sources[k] = meta
@@ -40,6 +40,8 @@ def _guides(reference, feature, views):
         check(entry.get("side", "both") in ("left", "right", "both"), f"{k}: invalid side")
         entries[k] = entry
         source = dict(v)
+        if isinstance(v.get("camera"), dict):
+            source["camera"] = camera_paths(v["camera"], root)
         if isinstance(v.get("camera"), (str, Path)):
             camera = (root / v["camera"]).resolve()
             check(camera not in reserved, f"{k}: shared held camera file. Supply separate poses")
@@ -54,8 +56,7 @@ def _guides(reference, feature, views):
                 actual = file_id(photo)
                 check(not digest or actual == digest.lower(), f"{k}: guide photo hash changed")
                 digest = actual
-            else:
-                source["image"] = str(photo)
+            source["image"] = str(photo)
         check(re.fullmatch("[0-9a-fA-F]{64}", digest), f"{k}: supply a guide photo or its sha256")
         source["sha256"] = digest
         sources[k] = source

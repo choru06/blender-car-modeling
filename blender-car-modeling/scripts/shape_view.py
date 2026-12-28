@@ -5,7 +5,7 @@ A sample is a screen-space scanline, not a fixed vertex correspondence. Units ar
 import numpy as np
 import cv2 as cv
 from body_sketch import select, axle_shift, heights
-from quality import camera_record, camera_sources, check, file_id, read
+from quality import camera_record, camera_sources, check, file_id, read, reserved_sources
 
 
 AXES = {
@@ -202,6 +202,7 @@ def view_data(name, config, d, base):
     detail = dict(config)
     sources = camera_sources(detail, base, name)
     reserved = False
+    held = set()
     im = None
     if "image" in detail:
         from PIL import Image
@@ -220,6 +221,7 @@ def view_data(name, config, d, base):
         path = base / detail["camera"]
         obj = read(path)
         root = path.parent
+        held = reserved_sources(obj, root)
         if "cameras" in obj:
             sources |= camera_sources(obj, root, detail.get("id", name))
             reserved = obj.get("use") in ("held", "check")
@@ -230,7 +232,10 @@ def view_data(name, config, d, base):
         check(not reserved or detail.get("use") == "check", f"{name}: choose a working camera")
         detail.setdefault("size", [detail["camera"]["width"], detail["camera"]["height"]])
     cam = Camera(detail, d)
+    if not cam.kind:
+        sources.add(("pose", tuple(np.asarray(detail["camera"]["matrix_world"])[:3, 3].round(6))))
     cam.sources = sources
+    cam.reserved = held
     return cam, im
 
 
@@ -273,7 +278,7 @@ def reselect(model, cases):
     return out
 
 
-def prepare(model, specs, d, base):
+def prepare(model, specs, d, base, *, images=None):
     cases = []
     pools = {}
     stamps = {}
@@ -307,10 +312,15 @@ def prepare(model, specs, d, base):
             check(stamp and stamp == v["sha256"], f"{view}: input photo differs from the marked image")
         if stamp:
             cam.sources.add(("photo", stamp))
+        if images:
+            cam.sources.update(camera_sources({"images": images}, base, view))
+        for source in cam.reserved:
+            check(stamps.setdefault(source, "check") == "check", f"{view}: choose independent check evidence")
         for source in cam.sources:
             check(
                 stamps.setdefault(source, usage) == usage,
-                f"{view}: the same image cannot be both guide and check",
+                (f"{view}: the same image cannot be both guide and check" if source[0] == "photo"
+                 else f"{view}: choose an independent check camera"),
             )
         # Cropping, changing magnification or renaming a camera does not create a new view.
         setup = (

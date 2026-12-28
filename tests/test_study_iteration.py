@@ -201,6 +201,23 @@ def test_new_photo_marks_hold_a_digest_even_if_input_had_none(tmp_path):
         s.scores()
 
 
+def test_upsampled_clicks_are_checked_before_clamping_pixel_edges(tmp_path):
+    s = study(tmp_path)
+    s.mark("P", "left", "left", [[0, 0], [639, 399]], width=640)
+    assert s._views["P"]["features"]["left"]["mark"] == [[0., 0.], [319., 199.]]
+    for xy in ([640, 100], [-.1, 100], [630, 400]):
+        with pytest.raises(ValueError, match="outside"):
+            s.mark("P", "outside", "up", [xy], width=640)
+
+
+def test_top_level_mapping_cannot_alias_a_reserved_mark(tmp_path):
+    path = tmp_path / "case.json"
+    views = dict(a=TOP, b=dict(TOP, ortho="front", use="check"))
+    write(path, dict(dimensions=D, views=views, images={"a": "copy.png", "b": "./copy.png"}))
+    with pytest.raises(ValueError, match="same image"):
+        Study(path).mark("a", "trim", "up", [[122, 50]])
+
+
 @pytest.mark.parametrize("kwargs", [dict(width=0), dict(side="near"), dict(omit=[None]),
                                      dict(parts=[]), dict(per_1000=-4), dict(pixels=[[0, -1]])])
 def test_bad_marks_leave_measurements_untouched(tmp_path, kwargs):

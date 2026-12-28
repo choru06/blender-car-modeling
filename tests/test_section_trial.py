@@ -83,6 +83,14 @@ def test_same_photo_on_different_poses_does_not_vote(tmp_path):
     assert "independent" in trial(s)[1]["reason"]
 
 
+def test_top_level_image_map_identifies_copies(tmp_path):
+    path = tmp_path / "study.json"
+    views = dict(side=cam("side", 500, 130), peer=cam("front", 300, 131))
+    write(path, dict(dimensions=D, views=views, images={"side": "same.png", "peer": "./same.png"}))
+    s = Study(path).add("Steel", P, Q)
+    assert "independent" in trial(s)[1]["reason"]
+
+
 @pytest.mark.parametrize("tag", ["target", "witness"])
 def test_photo_boundary_confusion_suspends_trial(tmp_path, tag):
     image = np.full((1000, 1000), 184, np.uint8)

@@ -108,6 +108,35 @@ def test_aim_sources_protected_in_rail_and_custom_modes(tmp_path):
         refine_rail(src, "belt", BASE)
 
 
+def test_guide_photo_keeps_its_filename_when_an_aim_view_supplies_only_a_path(tmp_path):
+    data = pair()
+    a, b = data["views"].values()
+    (tmp_path / "physical.jpg").write_bytes(b"test digest only")
+    a.update(image="physical.jpg")
+    del a["sha256"]
+    rig = dict(cameras={"B": b["camera"]}, images={"B": "./physical.jpg"})
+    b.update(camera="aim.json")
+    (tmp_path / "aim.json").write_text(json.dumps(rig))
+    src = tmp_path / "job.json"
+    src.write_text(json.dumps(data))
+    _, info = refine_rail(src, "belt", BASE)
+    assert not info["accepted"] and "independent" in info["reason"]
+
+
+def test_inline_camera_image_belongs_to_the_reference_directory(tmp_path):
+    from rail_residual import RailResidual
+
+    data = pair()
+    data["views"]["A"]["camera"]["image"] = "./protected.png"
+    data["views"]["hold"] = dict(use="check", image="protected.png")
+    src = tmp_path / "job.json"
+    src.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="held"):
+        RailResidual(src, "belt")
+    with pytest.raises(ValueError, match="held"):
+        refine_rail(src, "belt", BASE)
+
+
 def test_true_depth_is_supported_by_opposite_pixel_shifts():
     data = pair()
     for v, cz in zip(data["views"].values(), [.50, 1.50]):

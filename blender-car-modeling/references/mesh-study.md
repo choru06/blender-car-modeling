@@ -36,6 +36,8 @@ s.mark("P5", "window canopy", "up", [[787,305], [831,305], [871,314]],
 
 This appends a new named feature to one working view in memory. It can run before adding any patches. Repeat the same feature name on a second view for comparison. Existing features and check views are protected. Omit `width` for native pixels. With a width, the height is rounded to the nearest pixel and pixel centres are mapped back independently on the two axes. Use `up/down` at a fixed X and `left/right` at a fixed Y. Optional `omit` takes part selectors. Omit the budget to measure without imposing a tolerance. The first photo mark records the image digest. Keep the authoring code or use [mark](shape.md#freeze-the-drawing) for a portable file.
 
+Enlargements repeat the edge pixel. Clicks outside the displayed image are rejected.
+
 ### Replace the topology of one part
 
 ~~~python
