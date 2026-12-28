@@ -7,7 +7,7 @@ import numpy as np
 from body_sketch import select, vec
 from contour_review import jumps
 from contour_owner import owners
-from quality import check, file_id
+from quality import check
 from shape_bounds import within_body
 from shape_warp import weight
 
@@ -54,8 +54,7 @@ def _support(study, point, radii, axes, lock):
 
 def _matches(study, row, index, radii):
     """Nearest working mark in the same local region of the same authored patch."""
-    cameras, rows = study._measure()
-    files = {k: path for k, _, path, _, _ in cameras}
+    rows = study._measured_rows()
     names = list(study._parts)
     ends = np.cumsum([len(p.points) for p in study._parts.values()])
 
@@ -76,7 +75,7 @@ def _matches(study, row, index, radii):
     view = row["info"]["view"]
     axis = ray(row, False)
     candidates = {}
-    stamp = file_id(files[view]) if files[view] else None
+    seen = set(row["cam"].sources)
     for r in rows:
         key = r["info"]["view"]
         if key == view or row["info"]["feature"] != r["info"]["feature"]:
@@ -84,7 +83,7 @@ def _matches(study, row, index, radii):
         # Reflection cannot turn a second crop or a pan from one location into a baseline.
         if abs(axis @ ray(r, False)) >= np.cos(np.radians(8)):
             continue
-        if stamp and files[key] and stamp == file_id(files[key]):
+        if seen & r["cam"].sources:
             continue
         # A reflection represents the same control only for an authored mirror.
         distance = (r["xyz"] - point) / radii
@@ -103,6 +102,8 @@ def _matches(study, row, index, radii):
             angle = np.degrees(np.arccos(np.clip(cosine, 0, 1)))
             if angle > 8:
                 candidates[key] = (d, int(i), round(float(angle), 2))
+        if key in candidates:
+            seen.update(r["cam"].sources)
     return source, candidates
 
 
@@ -343,15 +344,15 @@ def trial(study, view, feature, *, axes, radius, max_mm, index=None, lock=(), ha
         return hold("A fold or local regression appeared on full review.")
     compared = {a["info"]["view"]: (a, b) for a, b in zip(probe._before, candidate._measured_rows())
                 if a["info"]["feature"] == feature}
-    for key, i in ((view, index), (pair[1], matches[pair[1]][1])):
+    for key, i in {view: index, **{k: m[1] for k, m in matches.items()}}.items():
         if not _stable(*compared[key], i, candidate._packed()["points"], change["max_motion_mm"]):
             return hold("The physical contour support changed. Inspect the old and new edges.")
         if "hidden_by" in owners(candidate._packed(), compared[key][1], i):
             return hold("The proposed contour is behind other geometry. Check the assembly.")
     changed = compared[view][1]
     after_source, after_matches = _matches(candidate, changed, index, radii)
-    peer = pair[1]
-    if after_source != source or peer not in after_matches or after_matches[peer][1] != matches[peer][1]:
+    if after_source != source or any(k not in after_matches or after_matches[k][1] != m[1]
+                                     for k, m in matches.items()):
         return hold("The supporting part or nearest paired mark changed. Inspect both contours.")
     if not within_body(data, study._dimensions, candidate._packed()["points"]):
         return hold("Would enlarge a violation of the vehicle envelope.")

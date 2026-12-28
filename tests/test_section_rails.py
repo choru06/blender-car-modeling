@@ -82,6 +82,32 @@ def test_custom_displacement_checks_the_same_return(lateral, reason):
     assert trial is points and not info["accepted"] and reason in info["reason"]
 
 
+def test_aim_sources_protected_in_rail_and_custom_modes(tmp_path):
+    from rail_residual import RailResidual
+
+    data = pair()
+    rig = dict(cameras={k: v["camera"] for k, v in data["views"].items()},
+               images=dict(A="a.jpg", B="./a.jpg"))
+    for v in data["views"].values():
+        v["camera"] = "pose.json"
+    src = tmp_path / "job.json"
+    src.write_text(json.dumps(data))
+    (tmp_path / "pose.json").write_text(json.dumps(rig))
+    trial = np.zeros_like(BASE)
+    trial[:, 2] = BUMP * 5
+    for candidate, info in (RailResidual(src, "belt").propose(BASE, [trial]),
+                            refine_rail(src, "belt", BASE)):
+        assert candidate is BASE and not info["accepted"] and "independent" in info["reason"]
+    rig["images"]["B"] = "b.jpg"
+    (tmp_path / "pose.json").write_text(json.dumps(rig))
+    data["views"]["C"] = dict(use="check", image="a.jpg")
+    src.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="held"):
+        RailResidual(src, "belt")
+    with pytest.raises(ValueError, match="held"):
+        refine_rail(src, "belt", BASE)
+
+
 def test_true_depth_is_supported_by_opposite_pixel_shifts():
     data = pair()
     for v, cz in zip(data["views"].values(), [.50, 1.50]):

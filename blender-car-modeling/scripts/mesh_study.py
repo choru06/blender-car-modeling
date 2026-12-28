@@ -131,8 +131,44 @@ class Study:
             held = v.get("use") == "check"
             if held or name in names:
                 specs[name] = v if features and not held else dict(v, features={})
-        cases = shape_view.prepare(self._packed(), specs, self._dimensions, self._base)
+        cases = shape_view.prepare(self._packed() if features else {}, specs, self._dimensions, self._base)
         return [case for case in cases if case[3] == "guide"]
+
+    def mark(self, view, feature, edge, pixels, *, width=None, parts="*", side="both", omit=(), per_1000=0):
+        """Append a new working contour from native pixels or a full, uncropped preview."""
+        from quality import array
+
+        check(view in self._views and self._views[view].get("use", "guide") == "guide",
+              "Choose a working camera")
+        original = self._views[view]
+        features = original.get("features", {})
+        check(isinstance(feature, str) and feature.strip() and len(feature) <= 80 and feature not in features,
+              "Use a new feature name")
+        check(edge in shape_view.DIRECTIONS and side in ("both", "left", "right"), "Check direction and side")
+        check(type(per_1000) in (int, float) and np.isfinite(per_1000) and per_1000 >= 0,
+              "Provide a nonnegative per_1000 budget")
+        points = array(pixels, (None, 2), "pixel marks")
+        _, cam, photo, _, _ = self._guides({view})[0]
+        if width is not None:
+            check(type(width) is int and 1 < width <= 30000, "Use the uncropped displayed width")
+            h, scale = shape_view.pixel_grid(cam.size, width)
+            check(h > 1, "Invalid display height")
+            points = (points + .5) / scale - .5
+        check(0 < len(points) <= 512 and (points >= 0).all() and (points < cam.size).all(),
+              "Use 1..512 visible marks")
+        entry = dict(edge=edge, mark=points.tolist(), side=side, per_1000=per_1000)
+        for k, values in (("parts", parts), ("except", omit)):
+            check(isinstance(values, (str, tuple, list)), "Use part selectors")
+            values = [values] if isinstance(values, str) else list(values)
+            check(all(isinstance(v, str) and v for v in values) and (values or k == "except"), "Use part selectors")
+            entry[k] = values
+        updated = dict(original, features={**features, feature: entry})
+        if photo:
+            updated["sha256"] = file_id(photo)
+        # Do not mutate existing probes' frozen view dictionaries.
+        self._views = {**self._views, view: updated}
+        self._working = None
+        return self
 
     def _measure(self):
         """Share a single guide evaluation across scores, diagnostics, probes and sheets."""

@@ -59,7 +59,10 @@ def _guides(reference, feature, views):
         check(re.fullmatch("[0-9a-fA-F]{64}", digest), f"{k}: supply a guide photo or its sha256")
         source["sha256"] = digest
         sources[k] = source
-    fit = RailResidual(dict(data, views=sources), feature)
+    images = {k: root / v for k, v in data.get("images", {}).items() if k in sources and isinstance(v, (str, Path))}
+    fit = RailResidual(dict(data, views=sources, images=images), feature)
+    for key, identities in fit._declared.items():
+        check(not any(("photo", path) in identities for path in reserved), f"{key}: shared held photo")
     return fit, entries, data.get("dimensions", {})
 
 

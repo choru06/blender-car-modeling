@@ -234,6 +234,16 @@ def test_second_hidden_observation_in_a_peer_cannot_pull(tmp_path):
     assert c is not s and 2.95 < info["motion_mm"] < 3.01
 
 
+def test_every_contributing_mark_needs_visible_support_after_motion(tmp_path):
+    third = cam("rear", 700, 145)
+    s = setup(tmp_path, first=cam("side", 500, 143), peer=cam("front", 300, 140),
+              reserve={"third": third}, mirror=False)
+    s.add("Seal", [[210, 100, 801], [210, 400, 801], [210, 400, 830], [210, 100, 830]], Q)
+    assert "hidden_by" not in s.evidence("third", "roof", 0)
+    c, info = trial(s, lock=["Seal"])
+    assert c is s and "behind" in info["reason"]
+
+
 def test_new_occlusion_after_a_trial_is_not_a_valid_improvement(tmp_path):
     s = setup(tmp_path, mirror=False)
     cover = [[-50, -600, 801], [50, -600, 801], [50, -600, 830], [-50, -600, 830]]

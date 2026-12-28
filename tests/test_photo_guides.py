@@ -99,6 +99,33 @@ def test_aim_mapping_and_reserved_photos_are_excluded(tmp_path):
         Guides(dict(views=dict(A=VIEWS["A"], B=VIEWS["B"], H=views["H"]))).anchors(anchors)
 
 
+def test_tie_and_anchors_agree_on_nested_check_status_and_aim_photo(tmp_path):
+    a, b = VIEWS.values()
+    clicks = {k: Guides(VIEWS).pixel(k, POINT) for k in VIEWS}
+    bad = dict(cameras=dict(A=a, B=dict(b, use="check")))
+    (tmp_path / "aim.json").write_text(json.dumps(bad))
+    path = tmp_path / "given.json"
+    dims = dict(DIMS, height=1600, section=235, width=1890, track=[1590, 1590], diameter=715)
+    path.write_text(json.dumps(dict(dimensions=dims, views=dict(A=dict(camera="aim.json"), B=dict(camera="aim.json")))))
+    from mesh_study import Study
+
+    for g in (Guides(bad), Guides(dict(views=dict(A=a, B=dict(camera=bad["cameras"]["B"])))),
+              Guides(path),
+              Guides(dict(cameras=VIEWS, images=dict(A="one.jpg", B="./one.jpg")))):
+        with pytest.raises(ValueError, match="working"):
+            g.anchors({k: [v] for k, v in clicks.items()})
+        with pytest.raises(ValueError, match="working"):
+            g.tie(clicks)
+    with pytest.raises(ValueError, match="working"):
+        Study(path).guides()
+
+
+def test_raw_view_ids_can_be_named_like_image_metadata():
+    g = Guides(dict(image=VIEWS["A"], sha256=VIEWS["B"]))
+    p, _ = g.tie({k: g.pixel(k, POINT) for k in ("image", "sha256")})
+    np.testing.assert_allclose(p, POINT, atol=1.e-8)
+
+
 def test_aim_file_and_nested_views_in_display_pixels(tmp_path):
     aim = tmp_path / "request.json"
     aim.write_text(json.dumps({"cameras": VIEWS, "images": {"A": "unused.jpg"}}))

@@ -11,6 +11,8 @@ corners = g.anchors({"P5": [[1281, 490], [1465, 540]],
 
 한 사진에 좌우 유리 끝이 함께 보이면 `g.mirror_trace("P32", near, far)`로 대칭 가설을 시험한다. 원근 때문에 반대편의 대응점이 같은 높이에 놓이지 않을 수 있다. 실차 사진 수를 셀 때는 한 장으로 유지한다.
 
+작업 사진에 윤곽 표식이 없다면 [`s.mark`](blender-car-modeling/references/mesh-study.md#start-from-unmarked-photos)로 표시한다. 예를 들어 `s.mark("P5", "roof", "up", clicks, width=1800)`은 잘리지 않은 전체 사진을 1800픽셀 너비로 축소해 읽은 좌표를 원본으로 변환한다. 미리보기의 일부를 잘랐다면 잘라낸 위치를 먼저 더한다.
+
 서로 다른 시점에서 보이는 유리와 어깨선을 따로 확인한다. `scripts`를 Python 경로에 추가하고 카메라를 등록한 작업용 사진을 쓴다. 아래 수치는 예시이며 차종마다 다시 정한다.
 
 ~~~python

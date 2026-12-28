@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 
 from car_tools import Shots
-from quality import array, camera_record, check, intersect, read
+from quality import array, camera_record, camera_sources, check, intersect, read
 
 
 def _camera(raw, frame, dims, width):
@@ -46,21 +46,6 @@ def _noise(noise_px):
     )
 
 
-def _sources(record, base, key):
-    """Read declared identities only. Paths belong to the file that declared them."""
-    refs = set()
-    stamp = record.get("sha256")
-    if stamp:
-        check(isinstance(stamp, str), "Invalid photo digest")
-        refs.add(("digest", stamp.lower()))
-    images = record.get("images")
-    for name in (record.get("image"), images.get(key) if isinstance(images, dict) else None):
-        if name:
-            check(isinstance(name, (str, Path)), "Invalid image path")
-            refs.add(("path", (base / name).resolve()))
-    return refs
-
-
 def _skip(reason, **info):
     return None, {"sigma_mm": None, **info, "warning": reason}
 
@@ -94,24 +79,29 @@ class Guides(Shots):
         for key, view in views.items():
             check(isinstance(view, dict), f"{key}: supply a camera or view object")
             raw = view.get("camera", view)
-            identities = _sources(data, root, key) | _sources(view, root, key)
+            identities = camera_sources(view, root, key)
+            if views is not data:
+                identities |= camera_sources(data, root, key)
+            reserved = view.get("use", "guide") != "guide"
             if isinstance(raw, (str, Path)):
                 source = root / raw
                 if source not in files:
                     files[source] = read(source)
                 obj = files[source]
                 raw = camera_record(obj, view, key)
-                identities |= _sources(obj, source.parent, view.get("id", key))
-                identities |= _sources(raw, source.parent, view.get("id", key))
+                if "cameras" in obj:
+                    identities |= camera_sources(obj, source.parent, view.get("id", key))
+                    reserved |= obj.get("use", "guide") != "guide"
+                identities |= camera_sources(raw, source.parent, view.get("id", key))
             elif isinstance(raw, dict):
-                identities |= _sources(raw, root, key)
+                identities |= camera_sources(raw, root, key)
             check(isinstance(raw, dict) and "matrix_world" in raw, f"{key}: need a calibrated pinhole camera")
             frame = view.get("camera_frame", raw.get("camera_frame", default))
             cameras[key] = _camera(raw, frame, dims, width)
             centre = tuple(np.asarray(cameras[key]["matrix_world"])[:3, 3].round(6))
             identities.add(("centre", centre))
             self._observations[key] = identities
-            if view.get("use", "guide") != "guide":
+            if reserved or raw.get("use", "guide") != "guide":
                 self._reserved.update(identities)
         super().__init__({"cameras": cameras})
 
@@ -121,6 +111,16 @@ class Guides(Shots):
             check(key in self.cameras and not self._observations[key] & self._reserved, "Choose working cameras")
             check(not self._observations[key] & used, "Repeated working photo or camera centre")
             used.update(self._observations[key])
+
+    def tie(self, pixels, noise_px=1.0):
+        """Use the same working-view identities for individual ties and landmark columns."""
+        _noise(noise_px)
+        self._working(pixels)
+        return super().tie(pixels, noise_px)
+
+    def on(self, view, pixels, *, x=None, y=None, z=None):
+        self._working([view])
+        return super().on(view, pixels, x=x, y=y, z=z)
 
     def anchors(self, pixels, *, noise_px=1.0):
         """Triangulate matching landmark columns. Return one (xyz_mm or None, diagnostics) per row."""

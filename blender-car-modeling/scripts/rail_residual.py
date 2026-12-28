@@ -146,10 +146,17 @@ class RailResidual:
                 continue
             cam = v.get("camera")
             check(cam is not None, f"{k}: supply a calibrated camera")
-            poses[k] = {key: v[key] for key in ("id", "camera_frame") if key in v}
+            poses[k] = {key: v[key] for key in ("id", "camera_frame", "use", "sha256") if key in v}
+            if v.get("image"):
+                poses[k]["image"] = base / v["image"]
             poses[k]["camera"] = base / cam if isinstance(cam, str) else cam
-        guides = Guides(dict(data, views=poses))
+        images = data.get("images", {})
+        resolved = {k: base / v for k, v in images.items() if k in specs and isinstance(v, (str, Path))}
+        guides = Guides(dict(data, views=poses, images=resolved))
+        self._declared = {k: guides._observations[k] for k in selected}
         reserved = {key for k, v in held.items() for key in _identity(v, guides.cameras.get(k), base)}
+        reserved.update(guides._reserved)
+        reserved.update(("photo", name.resolve()) for k, name in resolved.items() if k in held)
         self.slices = {}
         self._scans = {}
         self._limits = {}
@@ -184,7 +191,7 @@ class RailResidual:
     @cached_property
     def _identities(self):
         # Preserve cheap raw measurements when no held identities need checking.
-        return {k: set(_identity(*source)) for k, source in self._sources.items()}
+        return {k: set(_identity(*source)) | self._declared[k] for k, source in self._sources.items()}
 
     def _raw(self, points_mm, *, require_visible=False):
         xyz = array(points_mm, (None, 3), "rail") / 1000

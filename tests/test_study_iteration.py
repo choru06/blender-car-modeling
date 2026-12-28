@@ -166,6 +166,51 @@ def test_bad_replacement_never_mutates_source(tmp_path):
         assert s.scores() == score
 
 
+def test_append_scaled_marks_before_geometry_and_keep_old_probe(tmp_path):
+    guide = dict(TOP, features={}, size=[320, 201])
+    held = dict(guide, ortho="front", use="check", features={"unused": None})
+    path = tmp_path / "guides.json"
+    write(path, dict(dimensions=D, views=dict(working=guide, check=held)))
+    s = Study(path)
+    points = np.array([[160, 57], [170, 57]], float)
+    scaled = (points + .5) * np.array([153 / 320, 96 / 201]) - .5
+    parts = ["roof"]
+    assert s.mark("working", "top", "up", scaled, width=153, parts=parts, per_1000=8) is s
+    parts.clear()
+    scaled[:] = -100
+    s.add("roof", P, Q, mirror=True)
+    assert s.scores()["guide"]["worst"] == 6.25
+    probe = s.probe("roof")
+    s.mark("working", "bottom", "down", [[160, 141]])
+    assert s.scores()["guide"]["n"] == 3
+    untouched, info = probe.review(probe.points)
+    assert untouched.scores()["guide"]["n"] == 2 and info["changed"] == 0
+    with pytest.raises(ValueError, match="working"):
+        s.mark("check", "secret", "up", points)
+    with pytest.raises(ValueError, match="new feature"):
+        s.mark("working", "top", "up", points)
+
+
+def test_new_photo_marks_hold_a_digest_even_if_input_had_none(tmp_path):
+    path = tmp_path / "side.png"
+    assert cv.imwrite(str(path), np.zeros((200, 320), np.uint8))
+    s = study(tmp_path, side=dict(TOP, image=path.name, features={}))
+    s.mark("side", "roof", "up", [[160, 57]])
+    assert cv.imwrite(str(path), np.ones((200, 320), np.uint8))
+    with pytest.raises(ValueError, match="photo differs"):
+        s.scores()
+
+
+@pytest.mark.parametrize("kwargs", [dict(width=0), dict(side="near"), dict(omit=[None]),
+                                     dict(parts=[]), dict(per_1000=-4), dict(pixels=[[0, -1]])])
+def test_bad_marks_leave_measurements_untouched(tmp_path, kwargs):
+    s = study(tmp_path)
+    before = s.scores()
+    with pytest.raises(ValueError):
+        s.mark("P", "extra", "left", **dict({"pixels": [[5, 20]]}, **kwargs))
+    assert s.scores() == before
+
+
 def test_reflow_preserves_border_and_guide_context(tmp_path):
     s = study(tmp_path)
     y, x = np.indices((7, 9), dtype=float)

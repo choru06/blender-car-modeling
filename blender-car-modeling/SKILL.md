@@ -19,6 +19,7 @@ Put `scripts` on the host Python path. Start with [mm rulers](references/photo-p
 from mesh_study import Study
 s = Study("given.json")  # dimensions and calibrated views
 g = s.guides(width=1800)  # anchors, on, pair, follow, mirror_trace
+# s.mark("P1", "roof", "up", clicks, width=1800)  # new full-frame trace
 s.grid(hood_rows, [0, 0, 1], name="Hood", mirror=True)  # +Y half
 # Add other panels with grid() or add(name, points, quads, role=...).
 print(s.diagnose(2), s.topology())

@@ -19,6 +19,21 @@ def file_id(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+def camera_sources(record, base, key):
+    """Read declared identities only. Paths belong to the file that declared them."""
+    refs = set()
+    stamp = record.get("sha256")
+    if stamp:
+        check(isinstance(stamp, str), "Invalid photo digest")
+        refs.add(("photo", stamp.lower()))
+    images = record.get("images")
+    for name in (record.get("image"), images.get(key) if isinstance(images, dict) else None):
+        if name:
+            check(isinstance(name, (str, Path)), "Invalid image path")
+            refs.add(("photo", (base / name).resolve()))
+    return refs
+
+
 def camera_record(obj, view, key):
     """Read a single pose or select a named camera from an aim request."""
     check(isinstance(obj, dict), f"{key}: expected a camera or an aim request")

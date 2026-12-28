@@ -5,7 +5,7 @@ A sample is a screen-space scanline, not a fixed vertex correspondence. Units ar
 import numpy as np
 import cv2 as cv
 from body_sketch import select, axle_shift, heights
-from quality import camera_record, check, file_id, read
+from quality import camera_record, camera_sources, check, file_id, read
 
 
 AXES = {
@@ -200,6 +200,8 @@ def at_scanlines(uv, z, edges, points, orientation, perspective=False, support=F
 
 def view_data(name, config, d, base):
     detail = dict(config)
+    sources = camera_sources(detail, base, name)
+    reserved = False
     im = None
     if "image" in detail:
         from PIL import Image
@@ -213,12 +215,23 @@ def view_data(name, config, d, base):
             check("size" not in detail or detail["size"] == list(src.size), name + ": photo size changed")
             detail["size"] = list(src.size)
         im = p
+    root = base
     if "camera" in detail and isinstance(detail["camera"], str):
-        obj = read(base / detail["camera"])
+        path = base / detail["camera"]
+        obj = read(path)
+        root = path.parent
+        if "cameras" in obj:
+            sources |= camera_sources(obj, root, detail.get("id", name))
+            reserved = obj.get("use") in ("held", "check")
         detail["camera"] = camera_record(obj, detail, name)
     if detail.get("camera"):
+        sources |= camera_sources(detail["camera"], root, detail.get("id", name))
+        reserved |= detail["camera"].get("use") in ("held", "check")
+        check(not reserved or detail.get("use") == "check", f"{name}: choose a working camera")
         detail.setdefault("size", [detail["camera"]["width"], detail["camera"]["height"]])
-    return Camera(detail, d), im
+    cam = Camera(detail, d)
+    cam.sources = sources
+    return cam, im
 
 
 class _Features(list):
@@ -293,8 +306,10 @@ def prepare(model, specs, d, base):
         if "sha256" in v:
             check(stamp and stamp == v["sha256"], f"{view}: input photo differs from the marked image")
         if stamp:
+            cam.sources.add(("photo", stamp))
+        for source in cam.sources:
             check(
-                stamps.setdefault(stamp, usage) == usage,
+                stamps.setdefault(source, usage) == usage,
                 f"{view}: the same image cannot be both guide and check",
             )
         # Cropping, changing magnification or renaming a camera does not create a new view.

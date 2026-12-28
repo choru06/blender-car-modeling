@@ -25,6 +25,17 @@ print(s.topology(), s.diagnose(2))
 
 `s.net(name)` returns fresh copies of XYZ and quad indices in the input frame. Repeat scores, diagnostics and probes on the same Study to share measured contours. The in-memory cache checks camera and image bytes and drops large edge pools over 32 MiB. Use the public methods to change geometry. Private arrays are internal snapshots.
 
+### Start from unmarked photos
+
+Use `s.guides(width=1100)` for [physical points](photo-guides.md) and `s.mark` for projected extrema. Place marks on the original full image or a full uncropped resize. Change the example view and pixels to match your shot.
+
+~~~python
+s.mark("P5", "window canopy", "up", [[787,305], [831,305], [871,314]],
+       width=1100, parts="role:sideglass", side="left", per_1000=8)
+~~~
+
+This appends a new named feature to one working view in memory. It can run before adding any patches. Repeat the same feature name on a second view for comparison. Existing features and check views are protected. Omit `width` for native pixels. With a width, the height is rounded to the nearest pixel and pixel centres are mapped back independently on the two axes. Use `up/down` at a fixed X and `left/right` at a fixed Y. Optional `omit` takes part selectors. Omit the budget to measure without imposing a tolerance. The first photo mark records the image digest. Keep the authoring code or use [mark](shape.md#freeze-the-drawing) for a portable file.
+
 ### Replace the topology of one part
 
 ~~~python
