@@ -228,11 +228,15 @@ def set_on_sheets(P0, quads, made, pairs, side, C, done, middle, slack=()):
     drawn = {name: X.copy() for name, X in C.items()}
     went_to = made.points()
 
-    def lay(p, gs, mid, helper):
-        """Two sheets that hardly turn cross each other anywhere along a hand's breadth. A drawn line is that crossing; a helper line only has to lie on the metal, so it goes straight down to it"""
+    sure = {v: w for v, w in getattr(made, "W", {}).items() if v not in made.given}
+
+    def lay(p, gs, mid, helper, *known):
+        """Two sheets that hardly turn cross each other anywhere along a hand's breadth. A drawn line is that crossing; a helper line only has to lie on the metal, so it goes straight down to it.
+        known: points of the net between which it lies. How well the photos know them says which way it may give, see sheets.meet"""
         if helper and len(gs) == 2:
             return (made.meet(p, [gs[0]], mid) + made.meet(p, [gs[1]], mid)) / 2
-        return made.meet(p, gs, mid)
+        W = [sure[v] for v in known if v in sure]
+        return made.meet(p, gs, mid, W=np.repeat(np.mean(W, 0)[None], len(p), 0)) if W and not helper else made.meet(p, gs, mid)
 
     rows = defaultdict(list)
     for v, name, u in pairs:
@@ -266,7 +270,7 @@ def set_on_sheets(P0, quads, made, pairs, side, C, done, middle, slack=()):
                 continue
             i = np.flatnonzero((t >= ua - 1e-9) & (t <= ub + 1e-9))
             if len(i):
-                Z = lay(Y[i], list(gs), np.abs(X[i, 1]) < 1e-6, helper)
+                Z = lay(Y[i], list(gs), np.abs(X[i, 1]) < 1e-6, helper, a, b)
                 far_ = np.linalg.norm(Z - Y[i], axis=1)
                 want[i], trust[i] = Z - Y[i], far_ < (60 if len(gs) == 1 else 25)
         Y += even_shift(t * edit.measure(X)[-1], want, trust, [b * edit.measure(X)[-1] for b in bends])
@@ -296,7 +300,7 @@ def set_on_sheets(P0, quads, made, pairs, side, C, done, middle, slack=()):
             p[1] = 0
         gs = made.of.get(v, ())
         if (not fixed or v in getattr(made, "inside", ())) and v not in made.given and 0 < len(gs) < 3:  # a point between two others that lie on the sheet has to lie on it too, or the sheet gets a bump there
-            q = lay(p[None], list(gs), np.array([v in middle]), all(n.startswith(("F_", "C_")) for n in names))[0]
+            q = lay(p[None], list(gs), np.array([v in middle]), all(n.startswith(("F_", "C_")) for n in names), v)[0]
             if np.linalg.norm(q - p) < (4 if fixed else 12):
                 p = q
         P[v] = p
@@ -349,7 +353,7 @@ def set_on_sheets(P0, quads, made, pairs, side, C, done, middle, slack=()):
                 p = p if np.linalg.norm(p - here) > 40 else here
                 gs = made.of.get(v, ())
                 if v not in rim and v not in made.given and 0 < len(gs) < 3:
-                    q = lay(p[None], list(gs), np.array([v in middle]), name.startswith(("F_", "C_")))[0]
+                    q = lay(p[None], list(gs), np.array([v in middle]), name.startswith(("F_", "C_")), v)[0]
                     p = q if np.linalg.norm(q - p) < (12 if len(gs) == 1 else 3) else p  # where two sheets hardly turn, their crossing wanders. There the line has the say
                 if v in middle:
                     p[1] = 0
@@ -466,14 +470,15 @@ class Turned:
             more = np.clip(goal - np.interp(t, got[:, 0], got[:, 1]), -30, 30)
             w = np.exp(-(((np.arange(-60, 61)) / 400 * s[-1] / 45.0) ** 2))
             more = np.convolve(np.pad(more, 60, "edge"), w / w.sum(), "valid")
-            part = np.ones(len(quads))
+            part = 1.0 - np.array([getattr(made, "small", {}).get(g, 0.0) for g in made.belongs])  # a small face stays one calm piece of sheet. The large one beside it bends
+            calm = part.copy()
             if own is not None and still and more.max() > 0:
                 # A sheet that bends one way does not fall away from a ridge below or beside it, for then it would have to come up again to reach it: a dent all along, and no line around it is wrong.
                 # The narrow face on the other side turns, and what is still missing it gives in the last ironing, see finish.beside_lines
                 firm = {f for a, b in E for f in faces[tuple(sorted((a, b)))] if own[f] in still and (centre[f] - (P[a] + P[b]) / 2)[2] > -0.5 * np.linalg.norm(centre[f] - (P[a] + P[b]) / 2)}
                 part[beside(sorted(firm))] = 0.0
             rest = np.array([v for v in held if n not in where[v]], int)
-            self.fields.append(dict(part=part, mask=mask, tree=tree, more=np.radians(more) / 2, L=L, rest=cKDTree(P[rest]) if len(rest) else None))
+            self.fields.append(dict(part=part, calm=calm, mask=mask, tree=tree, more=np.radians(more) / 2, L=L, rest=cKDTree(P[rest]) if len(rest) else None))
             self.report[n] = dict(sheets_deg=round(float(np.median(got[:, 1])), 1), asked_deg=np.round(ask, 1).tolist())
 
     def across(self, P):
@@ -496,7 +501,7 @@ class Turned:
             along = f["L"][np.where(i == 0, 1, -2)] - f["L"][np.where(i == 0, 0, -1)]
             along /= np.linalg.norm(along, axis=1)[:, None] + 1e-9
             past = np.where(tip, np.maximum(-((p[k] - f["L"][i]) * along).sum(1), 0), 0)
-            by[k] += f["more"][i] * np.where(f["more"][i] > 0, f["part"][face[k]], 1.0) * shape * np.exp(-((past / 50.0) ** 2))
+            by[k] += f["more"][i] * np.where(f["more"][i] > 0, f["part"][face[k]], f["calm"][face[k]]) * shape * np.exp(-((past / 50.0) ** 2))
         return by
 
     def corners(self, P):

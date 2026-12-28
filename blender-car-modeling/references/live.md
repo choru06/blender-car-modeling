@@ -56,7 +56,7 @@ The two edges of a belt strip, a cowl trim or a wheel arch cladding are one line
 "bands": {"BeltUp": {"beside": "Belt", "mm": 19, "fade_mm": 200}, "ArchIn": {"beside": "Arch", "mm": [54, 61, 65, 60, 55]}}
 ~~~
 
-mm is one width, or a few along the other line when the photos show that it grows. fade_mm leaves the ends where they are, for a strip that goes on into another one. Lines that ended on the moved edge are carried on or cut short in their own direction.
+mm is one width, or a few along the other line when the photos show that it grows. fade_mm leaves the ends where they are, for a strip that goes on into another one. A strip that nearly has one width gets it without being asked, but there the line only goes along as one calm move, and not at all if that would take more than 8 mm. Lines that ended on the moved edge are carried on or cut short in their own direction.
 
 ## Every line ends somewhere
 

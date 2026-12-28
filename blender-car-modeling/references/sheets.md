@@ -11,6 +11,10 @@ The skin of a car is a few large, calm sheets that cross in the drawn edges. `li
 7. A sheet too stiff for its lines gets more numbers. If that does not help it gets them taken away again, because then the lines contradict each other and more numbers would only make waves.
 8. The net is set down on the result: points between lines on their sheet, points of an edge where two sheets cross.
 
+9. A small face between drawn edges, up to 220 mm wide and fading out until 320, bends one way only, like paper (`plain`). A cushion bends both ways, and no press makes one between two edges. Its edges are not nailed down: they stay where the photos show them and give way in depth until the faces on both sides are calm.
+10. Two small faces turn at their common edge by what all their edges say together with turn_deg. Beside a large sheet the small face stays as it is and the large one bends. turns_by_faces in the report shows what was asked and what came out.
+11. A finished line keeps the form it was drawn with. What the metal moves it by is one calm move, no wave shorter than 320 mm.
+
 Usually nothing has to be set. When something is wrong:
 
 ~~~json
@@ -36,6 +40,7 @@ Usually nothing has to be set. When something is wrong:
 | camera_mm | How far the cameras may disagree about depth |
 | depth_mm | How far a line may move in depth |
 | sure | {line pattern: mm}. Lines solved from three or more photos, door gaps above all: here the sheet comes to the line, not the line to the sheet. 1.5 to 3 |
+| plain | false for a plan or for one sheet whose small face is meant to be a bowl, such as a badge or a cup |
 | stiff, steady | Calm of all sheets, and how evenly the section changes along the car |
 | finer | Rounds of step 6, 0 to switch off |
 

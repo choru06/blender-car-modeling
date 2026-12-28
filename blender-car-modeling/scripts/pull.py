@@ -1078,7 +1078,7 @@ def snug(lines, nodes, panels, most=14.0):
         if k not in fixed or not names:
             continue
         X = fixed[k]
-        through = [n for n in names if end(n, X)[0] > 15 or another(n, *end(n, X))]
+        through = [n for n in names if end(n, X)[0] > (80 if n.startswith(("F_", "C_")) else 15) or another(n, *end(n, X))]
         if len(through) == 1:
             foot, d, _ = edit.near(lines[through[0]], X)
             if 0.3 < d < most:
@@ -1100,10 +1100,10 @@ def snug(lines, nodes, panels, most=14.0):
                 out.append(dict(corner=k, crossing=through, mm=round(gap, 1)))
         for n in names:
             d, e = end(n, X)
-            if n in through or not 0.05 < d < most + 1 or another(n, d, e):
+            if n in through or not 0.05 < d < (80 if n.startswith(("F_", "C_")) else most + 1) or another(n, d, e):  # a helper line has no place of its own
                 continue
             s = edit.measure(lines[n])[-1]
-            lines[n] = edit.pull(lines[n], e, X, min(120.0, 0.6 * s))
+            lines[n] = edit.pull(lines[n], e, X, min(max(120.0, 30.0 * d), (0.6 if d < 4 else 0.9) * s))  # the further it has to go, the longer the way. A short one is a hook
             if d > 0.3:
                 out.append(dict(corner=k, end_of=n, mm=round(d, 1)))
     return {k: X if isinstance(X, str) else fixed[k] for k, X in nodes.items()}, out

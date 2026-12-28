@@ -147,6 +147,8 @@ python -B $T study ./quarter-test --compact
 | joints | 범퍼, 그릴, 램프처럼 각진 곳을 꼭짓점부터 푼다. 눈높이 사진에서 수평선만으로는 깊이를 알 수 없지만 꼭짓점은 사진 두 장이면 정해진다. 한 장으로 눌린 면은 한 면으로 묶는다. [선 따기](blender-car-modeling/references/strokes.md) |
 | critique의 세기 검사 | 캐릭터라인을 가로지르는 명암 변화를 사진과 모델에서 비교해, 어느 선이 몇 도 덜 꺾였는지 구간별로 알려 준다. live의 turn_deg와 step_mm으로 그만큼 각을 세운다 |
 | strength | 캐릭터라인의 강약을 사진에서 읽는다. 선을 11cm씩 나눠 구간마다 몇 도 꺾여야 하는지 구하고, 범퍼 턱이나 베벨처럼 선이 나란히 붙은 곳은 옆 선의 빛이 섞이지 않게 제 면만 보고, 그 값이 들어간 새 설정을 써 준다. [마감](blender-car-modeling/references/finish.md) |
+| loops | 램프, 그릴, 창, 번호판 자리처럼 모서리가 둥근 선을 점으로 따지 않고 변 몇 개와 모서리 반지름으로 읽는다. 모든 사진에 한꺼번에 맞추고, 사진 절반으로 맞춘 선을 나머지 절반으로 검증해서 나아진 것만 남긴다. 만나던 선은 계속 만나고, 작은 면을 둘러싼 선들은 한 장의 차분한 면 위에 놓인다. [순서와 읽는 법](blender-car-modeling/references/bench.md) |
+| bench | 고치는 중인 패널과 바로 옆 이웃만 1분 안팎에 만들어 사진, 이전, 지금을 위아래로 놓고 보여 준다. 여기서 깨끗해진 것만 차 전체 빌드로 넘긴다. 전체 빌드 결과의 bench 칸이 다음에 고칠 자리를 많이 틀린 순서로 알려 준다. [작업대](blender-car-modeling/references/bench.md) |
 | live의 마감 | 면을 다려 우글거림을 없애고, 파팅라인 양쪽 가장자리를 한 선에서 같은 거리로 놓는다. 깊이가 틀린 선은 면이 밀어낸 만큼 보고한다. 캐릭터라인 옆이나 귀퉁이에서 격자가 접혀 쥐파먹은 듯 보이는 곳은 그 자리만 다시 깔고, 각진 선 여럿이 한 점에 몰려 그래도 안 되면 실차 금형처럼 서로 녹아들게 한다. 남으면 위치를 알려 준다. 우글거리는 면이 남으면 FAIL이며 asset이 받지 않는다. [마감](blender-car-modeling/references/finish.md) |
 | flow | 섭디비전 전 격자를 파트가 분리되고 파팅라인이 실제 폭으로 벌어진 상태로 보여 준다. 찌그러진 사각형, 폴, 맞은편에 짝이 없는 점을 표시한다. [격자 규칙](blender-car-modeling/references/topology.md) |
 | peek | 단면과 격자 흐름을 2초 만에 그려 왜 지저분하거나 밋밋한지 보여 준다. [반복 작업](blender-car-modeling/references/loop.md) |

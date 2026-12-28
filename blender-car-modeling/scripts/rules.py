@@ -118,7 +118,7 @@ def widths(C, panels, look=(), given=(), sure=(), leave=(), most=(4.0, 12.0)):
         limit = most[0] if f["material"] == "paint" or any(fnmatchcase(f["line"], k) for k in sure) else most[1]
         f["kept"] = f["kind"] != "free" and f["moves_mm"] <= limit and min(mm) > 0 and f["line"] not in bands and not any(b["beside"] == f["line"] for b in bands.values())
         if f["kept"]:
-            bands[f["line"]] = {"beside": f["beside"], "mm": f["mm"][0] if len(mm) == 1 else f["mm"], "fade_mm": 60}
+            bands[f["line"]] = {"beside": f["beside"], "mm": f["mm"][0] if len(mm) == 1 else f["mm"], "fade_mm": 60, "found": True}
     return bands, found
 
 
@@ -155,6 +155,8 @@ def waists(C, panels, look=(), leave=(), least=3.0, share=0.35, most=14.0, thin=
         way -= (way * t[i]).sum(1)[:, None] * t[i]
         way /= np.linalg.norm(way, axis=1)[:, None] + 1e-9
         by = np.interp(s, v if v[-1] > v[0] else v[::-1], lack if v[-1] > v[0] else lack[::-1])
+        for e, far in ((0, s), (-1, s[-1] - s)):  # where a line ends others meet it, and that corner stays
+            by = by * np.clip(far / 40.0, 0, 1) if abs(X[e, 1]) > 1 else by
         C[tail] = X + way * by[:, None]
         out.append(dict(line=tail, beside=lead, kind="waist", narrow_mm=round(float(w[k]), 1), shoulder_mm=round(float(level[k]), 1), moves_mm=round(float(by.max()), 1), xyz_mm=X[int(np.argmax(by))].round().astype(int).tolist()))
     return out

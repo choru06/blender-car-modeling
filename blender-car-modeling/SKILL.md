@@ -36,7 +36,7 @@ Already in Blender? Run `shape given.json first --blend Body.blend --sheet --com
 | Repeating edits? | [probe.linearize](references/study-linearize.md) · [Studio](references/study-look.md) · `s.review_sheet("first")` · [Openings](references/image-review.md#find-daylight-through-the-body) |
 | How to construct? | [Patches](references/artist.md) · [Round corners](references/rounded-panel.md) · [Loops](references/routing.md) · [Shut line](references/panel-returns.md) · [Atlas](references/atlas/index.md) |
 | Other starting data? | [Registered designs](references/designs.md) · [Ortho](references/ortho.md) · [Cabin](references/cabin.md) |
-| Live plan? | [Converge](references/loop.md) on the first usable shell. Reuse its best net. Inspect unread regions, `SHEET_CRUMPLED`, `LINE_WOBBLES`, `GAP_FOLDS` and dressed views. |
+| Live plan? | [Loops, then bench](references/bench.md) panel by panel. [Converge](references/loop.md) on the first usable shell. Reuse its best net. Inspect unread regions, `SHEET_CRUMPLED`, `LINE_WOBBLES`, `GAP_FOLDS` and dressed views. |
 
 Reopen the file. Check [interfaces](references/shape-joints.md), [movement](references/structure.md), highlights and [UV charts](references/study-uv.md). Run [audit](references/production.md) on evaluated geometry with shared UVs for mirrored panels. [All tools](references/tools.md).
 

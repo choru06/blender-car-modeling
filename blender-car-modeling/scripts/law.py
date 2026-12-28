@@ -561,6 +561,9 @@ def extremes(x, least):
     return np.array(k)
 
 
+CALM = 0.5  # degrees a line sways by that has nothing to be pulled out of it
+
+
 def taut(X, most=1.0, ends=None, step=5.0, rounds=900):
     """The same line with as few changes of its bend as will do: straight runs and even bows, like a string that is pulled taut in a tube of `most` mm round what was read.
 
@@ -627,9 +630,44 @@ def taut(X, most=1.0, ends=None, step=5.0, rounds=900):
     return X + np.stack([np.interp(s, u, c_) for c_ in go.T], 1)
 
 
-def strung(C, names, most=1.0, corner=25.0, near=1.5, pins=()):
+def carried(X0, X, most=1.0, ends=None, wave=160.0):
+    """The drawn line, moved as calmly as will do. What a line is moved by on its way into the metal is known at the points of the net, and each of those is off by half a mm in its own way. Taken point by
+    point the best drawing comes back as a worm. So the drawing keeps its form and only the move is fitted: a shift, a lean, a bow and so on, until all of it lies within `most` mm, but no wave shorter
+    than twice `wave`. ends: see taut. X0 and X hold the same points. None if no calm move comes near"""
+    X0, X = np.asarray(X0, float), np.asarray(X, float)
+    s = edit.measure(X0)
+    t, D = s / max(s[-1], 1e-9), X - X0
+    for e, p in zip((0, -1), (None, None) if ends is None else ends):
+        if p is not None:
+            D[e] = np.asarray(p, float) - X0[e]
+    level = [abs(X0[e, 1]) < 1e-6 and abs(X0[0, 1] - X0[-1, 1]) > 1 for e in (0, -1)]  # over the middle of the car it goes on as its own mirror image
+    u = t if level[0] else 1 - t if level[1] else 2 * t - 1
+    w = np.sqrt(np.gradient(s)) + 1e-9
+    w = w / w.max()
+    w[[0, -1]] = 300.0
+    top = max(2, int(s[-1] / wave))
+    out = D
+    for k in range(1, top + 1):
+        go = np.zeros_like(D)
+        for c in range(3):
+            if any(level):
+                A = np.stack([u ** (2 * i + (1 if c == 1 else 0)) for i in range(k + 1)], 1)
+            else:
+                A = np.polynomial.chebyshev.chebvander(u, k)
+            go[:, c] = A @ np.linalg.lstsq(A * w[:, None], D[:, c] * w, rcond=None)[0]
+        out = go
+        if np.linalg.norm(D - go, axis=1).max() <= most:
+            break
+    if np.linalg.norm(D - out, axis=1).max() > 3 * most:  # not one calm move: something along it was laid anew, and it has to stay there
+        return None
+    go = D[[0, -1]] - out[[0, -1]]
+    return X0 + out + (1 - t)[:, None] * go[0] + t[:, None] * go[1]
+
+
+def strung(C, names, most=1.0, corner=25.0, near=1.5, pins=(), drawn=None):
     """Every line of a drawing taut, see taut. Lines that go on into each other are one string, so there is no corner at a door gap where the car has none. What ends on another line goes along with it.
     pins: places that are told by a number, like Belt@x=-300. What ends within 4 mm of one goes there, or it would slip away from it a little in every round.
+    drawn: {line: points} as they were before the metal moved them. A line that still has the same points keeps that form and is only carried along, see carried.
     C is changed in place -> what each line swayed by before and after, degrees"""
     pin = lambda p: next((np.asarray(q, float) for q in pins if np.linalg.norm(np.asarray(q, float) - p) < 4.0), None)
     names = [n for n in names if n in C and len(C[n]) > 1]
@@ -702,7 +740,14 @@ def strung(C, names, most=1.0, corner=25.0, near=1.5, pins=()):
             whole.append(X if not whole else X[1:])
             cut.append(cut[-1] + len(X) - (1 if len(whole) > 1 else 0))
         cut = [0] + [c - 1 for c in cut[1:]]
-        Y = taut(np.vstack(whole), most, goal)
+        X = np.vstack(whole)
+        like = [drawn.get(n) if drawn else None for n, _ in strings[i]]
+        if all(L is not None and len(L) == len(was[n]) for L, (n, _) in zip(like, strings[i])):
+            like = [np.asarray(L, float)[:: 1 if e == 0 else -1] for L, (_, e) in zip(like, strings[i])]
+            Y = carried(np.vstack([L if not k else L[1:] for k, L in enumerate(like)]), X, most, goal)
+        else:
+            Y = carried(X, X, most, goal) if len(X) > 4 and sways(X)[0] < CALM else None  # it is as simple as it can be. Made of runs and bows it would only get corners
+        Y = taut(X, most, goal) if Y is None else Y
         for (n, e), a, b in zip(strings[i], cut[:-1], cut[1:]):
             C[n] = Y[a : b + 1] if e == 0 else Y[a : b + 1][::-1]
             for f in (0, -1):
@@ -740,13 +785,13 @@ def turn_breaks(C, folds, corner=25.0, most=10.0):
     return out
 
 
-def run_on(C, names, corner=40.0, calm=4.0, most=(4.0, 9.0)):
+def run_on(C, names, corner=40.0, calm=4.0, most=(4.0, 9.0), drawn=None):
     """Lines that go on into each other go on as one. -> what was found at each joint, the lines themselves are changed in place
 
     Each line was read and solved for itself and then pulled to the common point, so near it both swerve: the light and the gap make a little hook there, which is what looks nibbled.
     The way each line takes a bit farther off is well known from its whole length. The stretch around the joint is laid anew between these two ways, as short as will do,
     and no point leaves its place by more than most mm: the second number holds where the two swerve by more than 25 degrees, because there the common point itself is wrong.
-    Two lines that meet at more than corner degrees make a corner and stay as they are"""
+    Two lines that meet at more than corner degrees make a corner and stay as they are. drawn: {line: points} as they were drawn. What turned there as much in the drawing is a corner that was meant"""
     ends = [(n, e) for n in names if n in C and len(C[n]) > 2 and edit.measure(np.asarray(C[n], float))[-1] > 24 for e in (0, -1)]
     if len(ends) < 2:
         return []
@@ -775,6 +820,10 @@ def run_on(C, names, corner=40.0, calm=4.0, most=(4.0, 9.0)):
         o, best = len(A) - 1, None
         around = lambda Q, r: _wriggle(Q[max(0, o - r - 8) : o + r + 9])
         first = around(P, 12)
+        if drawn and all(n in drawn and len(drawn[n]) > 2 for n, _ in (one, two)):
+            way = [_in_steps((lambda X, e: X[::-1] if e == 0 else X)(np.asarray(drawn[n], float), e), 3.0)[0] for n, e in (one, two)]
+            if np.linalg.norm(way[0][-1] - way[1][-1]) < 1.5 and first < _wriggle(np.vstack([way[0][-21:], way[1][::-1][1:21]])) + calm:
+                continue
         if first > calm:
             for r in (4, 6, 9, 13, 18, 25, 32):  # steps of 3 mm on either side
                 i, j = o - r, o + r

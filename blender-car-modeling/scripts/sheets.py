@@ -36,7 +36,39 @@ def bending(f, stiff=0.05):
     return K
 
 
+PLAIN_MM = (3000.0, 2000.0, 700.0)  # radii a small face keeps to: the way it hardly bends, its twist, the way it bends
+SMALL_MM = (220.0, 320.0)  # faces narrower than the first are such a face, wider than the second are not
+FIRM = 10.0  # how much louder than one guess this speaks. The lines around a small face err in depth all together
+
+
+def plain(f, X, area, edge, radii=PLAIN_MM, firm=FIRM):
+    """What a small face between drawn edges is: a piece of sheet that bends one way only, like paper. A pillow bends both ways, and no press makes one between two edges.
+    X: middles of its patches, area: their sizes, edge: points of the lines around it, which say which way it bends. -> matrix beside the energy and how much of a small face it is, or None"""
+    uv, _ = f.chart(X)
+    mid = uv.mean(0)
+    s, t = np.linalg.svd(uv - mid, full_matrices=False)[2]
+    long_, short = sorted((np.ptp((uv - mid) @ s) + 1, np.ptp((uv - mid) @ t) + 1), reverse=True)
+    share = float(np.clip((SMALL_MM[1] - short) / (SMALL_MM[1] - SMALL_MM[0]), 0, 1))
+    if share <= 0 or len(edge) < 8 or long_ < 30:
+        return None
+    p, h = f.chart(edge)
+    p = (p - mid) / 100
+    A = np.c_[np.ones(len(p)), p, p[:, 0] ** 2 / 2, p[:, 0] * p[:, 1], p[:, 1] ** 2 / 2]
+    q = np.linalg.solve(A.T @ A + np.diag([1e-6, 1e-6, 1e-6, 1, 1, 1]) * 1e-2 * len(p), A.T @ h)
+    e, V = np.linalg.eigh([[q[3], q[4]], [q[4], q[5]]])
+    bends, still = V[:, np.abs(e).argmax()], V[:, np.abs(e).argmin()]
+    round_ = 1e4 / max(float(np.abs(e).max()), 1e-6)  # mm, by its edges
+    round_ = 0.6 * round_ if round_ < 0.8 * radii[2] else radii[2]  # around the corner of a bumper it bends as much as they do
+    d = 3.0
+    at = lambda *w: f.rows(uv + sum(np.asarray(x) * d for x in w))
+    here = at(0 * bends)
+    rows = [(at(still) + at(-still) - 2 * here, radii[0]), ((at(still, bends) - at(still, -bends) - at(bends, -still) + at(-bends, -still)) / 4 * np.sqrt(2), radii[1]), (at(bends) + at(-bends) - 2 * here, round_)]
+    w = share * firm * area / max(short, 25.0) ** 2
+    return sum((R * (w * (r / d**2) ** 2)[:, None]).T @ R for R, r in rows), share
+
+
 CUT_MM = 15.0  # how well a mere cut knows its depth
+MEET_MM = 0.3  # so far two sheets may miss each other at a line that the photos hold in its place
 
 
 def cut_points(on, cuts):
@@ -289,6 +321,7 @@ def evidence(R, y, s2, K, stiff=(10.0, 3.0, 1.0, 0.3, 0.1, 0.03, 0.01, 3e-3, 1e-
 
 DRIFT = 15.0  # grey values by which the light over a whole sheet may be wrong
 TURN = 0.6  # degrees. How exactly two sheets take the turn that their line was given
+READ = 4.0  # degrees. How well the light tells a turn. Between two small faces their edges know it as well
 OTHER_WAY = 8.0  # degrees the metal has to turn by itself against the asked way before the sign is taken for a slip
 UNLIKE = 18.0  # degrees between the asked turn and the one the lines give. So much is another shape, not another strength
 
@@ -372,6 +405,7 @@ class Sheets:
             if g is not None and r["round"]:
                 self.rim.setdefault(g, []).append(dict(r, at=np.asarray(r["at"], float), out=np.asarray(r["out"], float)))
         self.crown, bowls = {}, set(spec.get("crown") or ())
+        self.one_way, self.small, shaped = {}, {}, [{int(v) for n, seq in on.items() if not n.startswith(("F_", "C_")) and not n.endswith("~") for v in seq}]
         calm = float(spec.get("calm", 1.0))
         ring = Belt(P[half_ids(P)]) if np.ptp(P[:, 0]) > 2500 else None
         for g in sorted(set(self.belongs)):
@@ -413,6 +447,13 @@ class Sheets:
                 dense = chart(np.concatenate([(1 - a) * (1 - b) * R4[:, 0] + a * (1 - b) * R4[:, 1] + a * b * R4[:, 2] + (1 - a) * b * R4[:, 3] for a in nine for b in nine]))[0]
                 self.crown[g] = bowl(self.made[g], dense, dense[np.tile(told_one_way, 9)], 1.0 if m @ chart.R[2] > 0 else -1.0, 25.0)
             self.soft[g] = float(say.get("calm", calm))
+            if say.get("plain", spec.get("plain", True)):
+                R4 = P[quads[face]]
+                small = plain(self.made[g], R4.mean(1), 0.5 * np.linalg.norm(np.cross(R4[:, 2] - R4[:, 0], R4[:, 3] - R4[:, 1]), axis=1), P[[v for v in ids if any(int(v) in x for x in shaped)]])
+                if small is not None:
+                    self.one_way[g], self.small[g] = small
+                    if "light" not in say:  # it mirrors the parts around it, and what a photo shows on it says little about its form
+                        self.lit[g] *= 1.0 - small[1]
             self.rest[g] = self.at_rest(g, metal_of(spec.get("metal"), {p for p, r in root.items() if r == g}))
             for v in ids:
                 self.of.setdefault(int(v), []).append(g)
@@ -522,6 +563,28 @@ class Sheets:
             a, b = (self.made[k].slope(p)[0] for k in (g, h))
             a, b = a / (np.linalg.norm(a) + 1e-9) * np.sign(a @ ng), b / (np.linalg.norm(b) + 1e-9) * np.sign(b @ nh)
             out[v] = float(np.degrees(np.arccos(np.clip(a @ b, -1, 1))) * (np.sign(d @ (b - a)) or 1.0))
+        return out
+
+    def by_faces(self, folds, many=9):
+        """Two small faces between drawn edges turn by what their edges say and the light together. What the light alone asks for would bend them to have its way afterwards, and a bent small face is a
+        pillow. So where both are small the turn is measured here, and from now on folds asks for no more. -> {line: [asked, what the faces give]}"""
+        now, out = self.turns(), {}
+        for n in sorted({n for v in self.bend for n in self.real[v]}):
+            rule = turn_profile.match(folds, n)
+            seq = [int(v) for v in self.on.get(n, ())]
+            if turn_profile.degrees(rule, n) is None or len(seq) < 4:
+                continue
+            s = fold_distances(self.P0, seq)
+            r = [(s[i] / s[-1], now[v], self.bend[v][5]) for i, v in enumerate(seq) if v in now and min(self.small.get(g, 0.0) for g in self.bend[v][:2]) > 0.5]
+            if len(r) < 3 or len(r) < 0.6 * sum(v in now for v in seq):
+                continue
+            t, has, ask = np.array(r).T
+            A = np.vander(t, 3)
+            has_ = np.polyval(np.linalg.lstsq(A, np.clip(has, -80, 80), rcond=None)[0], np.linspace(0, 1, many).clip(t.min(), t.max()))
+            out[n] = [round(float(np.median(ask)), 1), round(float(np.median(has)), 1)]
+            pattern = escape(n)
+            folds.pop(pattern, None)
+            folds[pattern] = {**{k: x for k, x in rule.items() if k != "turn_kind"}, "turn_deg": has_.round(1).tolist()}
         return out
 
     def right_way(self, folds):
@@ -792,7 +855,7 @@ class Sheets:
                         full[1], J[1] = -full[1], -J[1]
                     if full[0] @ full[1] < 0.2:
                         continue
-                    w = 1 / np.radians(TURN) ** 2 / 3 if told else loose**2 / np.radians(0.25) ** 2 / 3
+                    w = 1 / np.radians(TURN * (READ / TURN) ** min(self.small.get(a_, 0.0), self.small.get(b_, 0.0))) ** 2 / 3 if told else loose**2 / np.radians(0.25) ** 2 / 3
                     r = full[0] - full[1] - J[0] @ self.c[at[a_]] + J[1] @ self.c[at[b_]]
                     A[at[a_], at[a_]] += w * J[0].T @ J[0]
                     A[at[b_], at[b_]] += w * J[1].T @ J[1]
@@ -869,10 +932,30 @@ class Sheets:
                 for h, LC in sides:
                     A[at[g], at[h]] -= LB @ C @ LC.T
 
-    def meet(self, p, names, flat=None, rounds=8):
-        """Straight on to one sheet, or into the edge where two of them cross. Two sheets that hardly turn cross nowhere in particular: there the line keeps its place"""
+    def meet(self, p, names, flat=None, rounds=8, W=None):
+        """Straight on to one sheet, or into the edge where two of them cross. Two sheets that hardly turn cross nowhere in particular: there the line keeps its place.
+
+        W: how well the photos know each point, 3x3 per point in 1/mm². Then a point goes to the metal the way that nobody sees, along the lines of sight, and stays in its place in the pictures.
+        Straight on to the metal is not that way, and where two sheets turn by ten degrees a third of a mm in one of them carries their crossing 2 mm aside: so the lines of a whole car left
+        their places in the photos by a mm on average and by 7 at the worst, and every round of pulling lost again what it had won. The sheets take up the third of a mm, see iron.py"""
         p0, p = p, p.copy()
         forms = [self.made[g] for g in names]
+        if W is not None:
+            V = np.linalg.inv(W)
+            loose = np.eye(len(forms)) * (0.05 if len(forms) == 1 else MEET_MM) ** 2
+            for _ in range(rounds):
+                last = p
+                G = np.stack([f.slope(p) for f in forms], 1)
+                if flat is not None:
+                    G[flat, :, 1] = 0
+                r = np.stack([f.off(p) for f in forms], 1) - np.einsum("nki,ni->nk", G, p - p0)
+                H = np.einsum("nki,nij->nkj", G, V)
+                p = p0 - np.einsum("nki,nk->ni", H, np.linalg.solve(np.einsum("nki,nli->nkl", H, G) + loose, r[..., None])[..., 0])
+                if flat is not None:
+                    p[flat, 1] = p0[flat, 1]
+                if len(p) and np.abs(p - last).max() < 1e-4:
+                    break
+            return p
         for _ in range(rounds):
             last = p
             S = [f.slope(p) for f in forms]
@@ -927,7 +1010,8 @@ class Sheets:
         f = self.made[g]
         if not hasattr(f, "K"):
             f.K = f.energy()
-        return (f.K if g not in self.give else f.uneven(self.give[g])) * self.soft[g] + np.eye(f.n0) * 1e-7
+        K = (f.K if g not in self.give else f.uneven(self.give[g])) * self.soft[g] + np.eye(f.n0) * 1e-7
+        return K if self.one_way.get(g) is None else K + self.one_way[g]
 
     def told(self, g):
         """What one sheet was told: rows, heights, how well each is known (mm² along the height), whose the points are, where, and which way is out"""
