@@ -1087,6 +1087,15 @@ def build(spec, lines, sag):
                 free=sum(1 for r in rows if r["bridge"]))  # fmt: skip
 
 
+def from_the_front(rule, X):
+    """A fold here tells its fade from the start of its line to the end, cage.py from the front of the car to the back. On a line that was drawn from back to front the crease died at the wrong end:
+    the shoulder of a real car melted away at the front door, where it runs on sharp as a knife, and stood sharp in the rear door, where it fades"""
+    fade = rule.get("fade_mm")
+    if X is None or not isinstance(fade, (list, tuple)) or len(fade) != 2 or X[0][0] <= X[-1][0]:
+        return rule
+    return dict(rule, fade_mm=[fade[1], fade[0]])
+
+
 def temper(sharp, on_line, folds, lines, pts, usual):
     """How strong each folded edge is. A ridge that fades loses its angle gradually instead of stopping."""
     strength, radius = [], []

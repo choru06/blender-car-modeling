@@ -90,6 +90,9 @@ print(guide["views"]["P5"]["trace_mm"])
 
 - 사진을 맞춘 뒤 `fit`의 마지막 카메라와 `landmarks.json`을 함께 확인한다. `pull`이 `PULL_LAYOUT`을 보고하면 해당 끝점과 이어지는 패널부터 확인한다.
 - `folds` 안에서 양각은 `"turn_kind": "ridge"`, 음각은 `"turn_kind": "hollow"`로 쓴다. 이때 `turn_deg`는 0 이상의 크기다. 부호 각도도 지원한다. `turn_kind` 없이 `"turn_deg": -7`을 쓰면 7도 음각이다. `auto`는 최초 케이지의 휨을 참고한다. `strength`가 보류한 방향은 다른 각도와 부위 단면을 보고 직접 판단한다. 완성한 뒤 `signed_sections`에서 반대 방향으로 찍혔는지 점검한다.
+- 펜더, 앞뒤 문, 쿼터는 한 장으로 찍은 옆면을 자른 것이다. `surface.cuts`에 넣은 틈은 `live`가 붙여서 다듬고 마지막에 자른다. `GAP_FOLDS`가 나오면 그 틈선의 깊이부터 여러 사진으로 다시 확인한다. 실제로 꺾이는 자리라면 `surface.cuts`에서 빼고 `folds`에 넣는다.
+- 자동차의 선은 거의 모두 직선에 살짝 곡률을 준 모양이다. `live`는 모든 선을 그린 자리에서 1mm 안(`taut_mm`)에서 가장 단순한 곡선으로 당겨 펴고, `pull`은 사진이 구별하지 못하는 범위에서 최대 6mm까지 편다. 사진이 증명하는 굽힘과 모서리는 남는다. 위치는 그대로 두고 흔들림만 빼려면 `pull`에 `"straighten": true`를 넣는다. 완성된 철판 위에서 왔다 갔다 하는 선은 `LINE_WOBBLES`로 불합격이다.
+- 우글거리거나 구겨지거나 찌그러져 보이는 면은 다른 것이 다 맞아도 불합격이다(`SHEET_CRUMPLED`). 모든 마무리가 끝난 철판에서 빛이 왔다 갔다 하는지를 여덟 방향으로 잰다. 점을 손으로 옮겨 고치지 말고 그 면을 둘러싼 선을 고친다.
 - `live`의 `SHEET_CROSS`는 도장 외판의 서로 관통하는 삼각형을 찾은 것이다. `report.json`의 `crossings.locations`에서 패널과 Body 면 번호를 확인한다. 분할 해상도에 따라 쌍 수가 달라진다.
 - 해치백의 뒤 유리가 게이트와 함께 움직이는 경우 `structure`에 `"follows": {"RearGlass":"gate"}`를 지정한다. 실차 구조에 맞춰 선택한다. 기존 좌우 이름을 사용하는 리그는 차량 우측이 +Y인지 확인한다.
 - 조립과 내보내기에서 구조 실패가 유지된다. 명시적 힌지를 사용하면 기본적으로 다시 불러와 회전 검사를 한다. `asset`의 `"verify": true`로 직접 요청할 수도 있다. 중간 각도와 안쪽 프레임을 확인한다. 실패한 파일은 진단용으로만 쓴다. [검사 범위와 한계](blender-car-modeling/references/verification.md)를 참고한다.
@@ -152,6 +155,8 @@ python -B $T study ./quarter-test --compact
 | joints | 범퍼, 그릴, 램프처럼 각진 곳을 꼭짓점부터 푼다. 눈높이 사진에서 수평선만으로는 깊이를 알 수 없지만 꼭짓점은 사진 두 장이면 정해진다. 한 장으로 눌린 면은 한 면으로 묶는다. [선 따기](blender-car-modeling/references/strokes.md) |
 | critique의 세기 검사 | 캐릭터라인을 가로지르는 명암 변화를 사진과 모델에서 비교해, 어느 선이 몇 도 덜 꺾였는지 구간별로 알려 준다. live의 turn_deg와 step_mm으로 그만큼 각을 세운다 |
 | strength | 캐릭터라인의 강약을 사진에서 읽는다. 선을 11cm씩 나눠 구간마다 몇 도 꺾여야 하는지 구하고, 범퍼 턱이나 베벨처럼 선이 나란히 붙은 곳은 옆 선의 빛이 섞이지 않게 제 면만 보고, 그 값이 들어간 새 설정을 써 준다. [마감](blender-car-modeling/references/finish.md) |
+| loops | 램프, 그릴, 창, 번호판 자리처럼 모서리가 둥근 선을 점으로 따지 않고 변 몇 개와 모서리 반지름으로 읽는다. 모든 사진에 한꺼번에 맞추고, 사진 절반으로 맞춘 선을 나머지 절반으로 검증해서 나아진 것만 남긴다. 만나던 선은 계속 만나고, 작은 면을 둘러싼 선들은 한 장의 차분한 면 위에 놓인다. [순서와 읽는 법](blender-car-modeling/references/bench.md) |
+| bench | 고치는 중인 패널과 바로 옆 이웃만 1분 안팎에 만들어 사진, 이전, 지금을 위아래로 놓고 보여 준다. 여기서 깨끗해진 것만 차 전체 빌드로 넘긴다. 전체 빌드 결과의 bench 칸이 다음에 고칠 자리를 많이 틀린 순서로 알려 준다. [작업대](blender-car-modeling/references/bench.md) |
 | live의 마감 | 면을 다려 우글거림을 없애고, 파팅라인 양쪽 가장자리를 한 선에서 같은 거리로 놓는다. 깊이가 틀린 선은 면이 밀어낸 만큼 보고한다. 캐릭터라인 옆이나 귀퉁이에서 격자가 접혀 쥐파먹은 듯 보이는 곳은 그 자리만 다시 깔고, 각진 선 여럿이 한 점에 몰려 그래도 안 되면 실차 금형처럼 서로 녹아들게 한다. 남으면 위치를 알려 준다. 우글거리는 면이 남으면 FAIL이며 asset이 받지 않는다. [마감](blender-car-modeling/references/finish.md) |
 | flow | 섭디비전 전 격자를 파트가 분리되고 파팅라인이 실제 폭으로 벌어진 상태로 보여 준다. 찌그러진 사각형, 폴, 맞은편에 짝이 없는 점을 표시한다. [격자 규칙](blender-car-modeling/references/topology.md) |
 | peek | 단면과 격자 흐름을 2초 만에 그려 왜 지저분하거나 밋밋한지 보여 준다. [반복 작업](blender-car-modeling/references/loop.md) |

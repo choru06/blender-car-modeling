@@ -274,21 +274,27 @@ def heard(r):
     return r["jump"] > 0.08 and r["tone"] > 0.012 and r["mm_per_px"] < 6
 
 
+APART = 40.0  # degrees round the car between the first and the last photo that have to see one round crease in one place
+
+
 def strayed(rows, n, least=3):
     """How far beside the line a soft crease really runs, one number for every EVEN mm on which so many photos agree, None elsewhere. Seen on the right half of the car.
-    One photo is no witness: where the light changes on a round edge wanders with what it mirrors. Three that stand in different places and name the same mm are one"""
+    One photo is no witness: where the light changes on a round edge wanders with what it mirrors. Three that stand in different places and name the same mm are one.
+    In different places means round the car: three photos of the front corner, left and right, mirror the same bank of clouds in the same shoulder, and agreed on a crease 13 mm beside the real one"""
     k = max(1, int(np.ceil(n * ALONG / EVEN)))
     box = [[] for _ in range(k)]
     for r in rows:
         if heard(r):
             for i, x in r["jump_along"]:
-                box[min(k - 1, int(i * ALONG / EVEN))].append((x * (1 if r["side"] == "right" else -1), 1 / r["mm_per_px"] ** 2, r["photo"]))
+                box[min(k - 1, int(i * ALONG / EVEN))].append((x * (1 if r["side"] == "right" else -1), 1 / r["mm_per_px"] ** 2, r["photo"], r.get("stands")))
     out = []
     for b in box:
         x, w = (np.array([q[j] for q in b], float) for j in (0, 1)) if b else (np.zeros(0), np.zeros(0))
         m = middle(x, w) if len(b) else 0.0
         with_ = np.abs(x - m) < max(3.0, 0.4 * abs(m))
-        out.append(round(m, 1) if len({q[2] for q, k in zip(b, with_) if k}) >= least and w[with_].sum() > 0.6 * w.sum() else None)
+        from_ = [q[3] for q, k in zip(b, with_) if k]
+        round_ = None in from_ or len(from_) > 1 and max(from_) - min(from_) >= APART
+        out.append(round(m, 1) if len({q[2] for q, k in zip(b, with_) if k}) >= least and w[with_].sum() > 0.6 * w.sum() and round_ else None)
     return out
 
 
@@ -354,7 +360,8 @@ def ask(eye, P, sides, dark=DARK, side=None, like=0, beside=0.0, wide=15.0, own=
         edge, clear, sign_, course = jump(J, u, m, like, True, 32.0, 40.0)
     each = max(4, int(EVEN / ALONG))
     tone = float(np.median([np.mean(p["sides"]) for p in got]))
-    return dict(photo=eye.name, mm_per_px=round(m, 2), length=round(float(ok.sum() * ALONG)), gap=round(float(np.median(w)), 2), spread=round(float(np.percentile(w, 75) - np.percentile(w, 25)) / 2, 2), found=round(float((w > 0.45).mean()), 2),
+    to = eye.e.eye - P[len(P) // 2]
+    return dict(photo=eye.name, stands=round(float(np.degrees(np.arctan2(to[0], abs(to[1]))))), mm_per_px=round(m, 2), length=round(float(ok.sum() * ALONG)), gap=round(float(np.median(w)), 2), spread=round(float(np.percentile(w, 75) - np.percentile(w, 25)) / 2, 2), found=round(float((w > 0.45).mean()), 2),
                 noise=round(float(np.median(other)), 2), off=round(float(np.median(off - lean)), 1), beside=round(float(np.mean(np.abs(off - lean))), 1), places=[(p["first"], round(float(x), 2), round(p["mm"], 2)) for p, x in zip(got, off)], step=round(float(np.median([p["step"] for p in got])), 2), tone=round(tone, 3), jump=round(clear, 2), jump_mm=round(edge, 1), jump_way=sign_, jump_along=[[int(ok_[s]), round(float(np.median(course[s : s + each])), 1)] for s in range(0, len(course) - each // 2, each)], pieces=[[p["first"], round(p["mm"], 2)] for p in got], **({"hollow": np.sum(said, 0).round(1).tolist()} if said else {}))  # fmt: skip
 
 

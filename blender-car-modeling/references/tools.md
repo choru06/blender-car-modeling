@@ -67,6 +67,8 @@ Use a new output directory each time except for iterate, which manages numbered 
 | parts parts.json car | [Parts](parts.md): wheels, lamps, grille, mirrors, handles, interior as real geometry on the body. |
 | witness witness.json w1 | [Is it really there](witness.md). Every line of a finished body as a question to all photos: joint or not, how wide, how far beside the line. strips.jpg lays every joint flat, photo above model. outline.jpg shows where the car in the photo ends beside the model. Three minutes, no Blender. |
 | pull pull.json p1 | [Lines go where the photos saw them](witness.md): all lines, corners and cameras in one system, checked on photos that had no say. One to three minutes. |
+| loops loops.json L1 | [Lines with few numbers](bench.md): openings, lamps and creases as sides and radii, fitted to all photos at once, meeting in their corners and lying on calm faces. Five minutes, no Blender. |
+| bench bench.json b1 | [A few panels alone](bench.md) beside the photos, with what is wrong there. About a minute. |
 | shots shots.json s1 | [The body through the photo cameras](loop.md), beside each photo, and the worst places cut out at the same size. Two to three minutes for ten photos. |
 | converge converge.json c1 | [The whole loop by itself](loop.md): build, draw, measure, mend, build again. Keeps a round only if the body as a whole is better. One build and six minutes a round. |
 | structure structure.json out | [How the parts meet and move](structure.md). Cuts through every joint, hinges of doors, hood and tailgate, what they hit on the way, inner panels and door frames. Two to three minutes, no Blender. |

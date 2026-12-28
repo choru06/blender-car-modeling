@@ -37,7 +37,8 @@ panels = dict(Top=["Roof: a > b", "Rear1: b > c", "Edge: c > d", "Front1: d > a"
 nodes = dict(a="Roof@start", b="Roof@end", c="Edge@end", d="Edge@start", e="Belt@end", f="Belt@start", g="Sill@end", h="Sill@start")
 for name, L in (("true", true), ("low", low)):
     (work / f"{name}-lines.json").write_text(json.dumps({n: X.tolist() for n, X in L.items()}), encoding="utf8")
-    tool("live", dict(lines=f"{name}-lines.json", panels=panels, nodes=nodes, look=[["Glass", "glass"], ["*", "paint"]]), name)
+    # Four rows on the door of both. Its height asks for 3.2, so a mm more or less in the roof decides between three and four, and what is judged here is the roof
+    tool("live", dict(lines=f"{name}-lines.json", panels=panels, nodes=nodes, look=[["Glass", "glass"], ["*", "paint"]], rows={"Door": [0, 4]}), name)
 
 
 def look(eye):

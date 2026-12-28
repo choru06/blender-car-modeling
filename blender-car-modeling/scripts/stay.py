@@ -18,6 +18,7 @@ from scipy.spatial import cKDTree
 
 helper = lambda n: n.startswith(("F_", "C_"))
 LEAN = 0.12  # a square may lose so much of its shape before the net is laid anew
+STANDS, FEW = 0.05, 0.004  # unless it is one of a few and still far from lying down
 
 
 def key(part, carve, detach, ids=None):
@@ -118,9 +119,11 @@ def moved(P, quads, on, old, new):
     Q = P + U
     was, now = weave.squareness(P, quads), weave.squareness(Q, quads)
     worse = was - now
-    i = int(np.argmax(np.where((now < 0.2) & (P[quads].mean(1)[:, 1] >= -1e-6), worse, -1)))
-    if now[i] < 0.2 and worse[i] > LEAN:
-        return None, f"a square near {np.round(Q[quads[i]].mean(0)).astype(int).tolist()} would lean too far"
+    bad = (now < 0.2) & (worse > LEAN) & (P[quads].mean(1)[:, 1] >= -1e-6)
+    if bad.any():
+        i = int(np.argmax(np.where(bad, worse, -1)))
+        if now[bad].min() < STANDS or bad.sum() > FEW * len(quads) / 2:  # one square of a thousand that leans, but stands, is ironed out later. Laid anew for it, a clean roof got a net that folded in two other places
+            return None, f"a square near {np.round(Q[quads[i]].mean(0)).astype(int).tolist()} would lean too far"
     return Q, None
 
 
@@ -218,7 +221,7 @@ def follow(kept, what, lines, folds, usual):
                 continue
             sharp = [(int(to[a]), int(to[b])) for a, b in z["sharp"].tolist() if to[a] >= 0 and to[b] >= 0]
             made = {n for n in said["made"] if n in used}
-            strength, radius = cage.temper(sharp, on, {k: {x: y for x, y in r.items() if x in ("radius_mm", "fade_mm")} for k, r in folds.items() if k in made}, lines, X, usual)
+            strength, radius = cage.temper(sharp, on, {k: cage.from_the_front({x: y for x, y in r.items() if x in ("radius_mm", "fade_mm")}, lines.curves[k].p) for k, r in folds.items() if k in made}, lines, X, usual)
             w = said["woven"]
             out.append(dict(points=X, quads=to[quads[fs]], owner=owner[fs], on_line=on, sharp=sharp, strength=strength, radius=radius, names=made, faults=[tuple(f) for f in said["faults"] if _base(f[0]) in names],
                             counted={i: c for i, c in said["counts"].items() if _base(i) in names}, woven=dict(w, parts=[t for t in w["parts"] if set(t["part"]) & names], lids={n: new[n] for n in said["lids"] if n in new}, stayed=True), apart=[c for c in said["apart"] if was["carve"].get(c) in names]))  # fmt: skip

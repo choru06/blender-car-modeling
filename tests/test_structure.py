@@ -95,7 +95,8 @@ class Edges(unittest.TestCase):
         far = []
         for rounds in ((), ((corner, 30.0),)):
             body, *_ = finished(m, lines, rounds=rounds)
-            d = {p: np.linalg.norm(edge_of(body, p, corner, 0, 60) - corner, axis=1).min() for p in ("Door", "Side", "Fender")}
+            X = {p: edge_of(body, p, corner, 0, 60) - corner for p in ("Door", "Side", "Fender")}
+            d = {p: (v := x[np.linalg.norm(x, axis=1).argmin()], np.linalg.norm(v) * np.sign(v @ X["Door"].mean(0)))[1] for p, x in X.items()}  # into the door +, the side may still lie beyond the drawn corner
             far.append((d["Door"], min(d["Side"], d["Fender"])))
         self.assertGreater(far[1][0], far[0][0] + 4)
         self.assertLess(abs((far[1][0] - far[1][1]) - (far[0][0] - far[0][1])), 1.5)  # and the joint is as wide there as before

@@ -56,7 +56,7 @@ The two edges of a belt strip, a cowl trim or a wheel arch cladding are one line
 "bands": {"BeltUp": {"beside": "Belt", "mm": 19, "fade_mm": 200}, "ArchIn": {"beside": "Arch", "mm": [54, 61, 65, 60, 55]}}
 ~~~
 
-mm is one width, or a few along the other line when the photos show that it grows. fade_mm leaves the ends where they are, for a strip that goes on into another one. Lines that ended on the moved edge are carried on or cut short in their own direction.
+mm is one width, or a few along the other line when the photos show that it grows. fade_mm leaves the ends where they are, for a strip that goes on into another one. A strip that nearly has one width gets it without being asked, but there the line only goes along as one calm move, and not at all if that would take more than 8 mm. Lines that ended on the moved edge are carried on or cut short in their own direction.
 
 ## Every line ends somewhere
 
@@ -71,7 +71,7 @@ Both are drawn on both halves from one curve, so the sides cannot drift apart.
 
 ## How crisp each character line is
 
-Give every line in folds its own edge: a word (knife 1.5, crisp 4, firm 10, soft 25, gentle 60 mm), a radius in mm, or radius_mm with hold (0 to 1, how much of the angle is held) and fade_mm at both ends. The radius is real, see below. A border between two materials always folds, because glass, plastic and paint are separate meshes.
+Give every line in folds its own edge: a word (knife 1.5, crisp 4, firm 10, soft 25, gentle 60 mm), a radius in mm, or radius_mm with hold (0 to 1, how much of the angle is held) and fade_mm [over how many mm it dies away at the start of its line, at the end]. The radius is real, see below. A border between two materials always folds, because glass, plastic and paint are separate meshes.
 
 ## A mesh for every material
 
@@ -160,11 +160,11 @@ gaps opens shut lines in the same run. The skin is split along these edges, both
 
 ## How the body is made
 
-1. Edits run in their order. Ends that meet within weld_mm become one point.
+1. Edits run in their order. Ends that meet within weld_mm become one point. Then every line is pulled **taut**: of all lines within taut_mm (1 unless told otherwise, 0 switches it off) of what was drawn the one is taken whose bend changes at the fewest places. So a car line is what it nearly always is, a straight one with a little bow in it, and a wriggle that no photo can show goes. Lines that go on into each other are one string, what ends on another line goes along with it, and a corner or an S higher than the tube stays. It is done once more after sheets and lines were solved together.
 2. Lines turn into edge chains with few points. Facing chains get the same number.
 3. Points between the lines settle like a bent sheet. Folds work as hinges. Points on lines never move.
 4. Large sheets and whole lines are solved together, then the net is set down on them. A line stays where its photos show it and gives way in depth. Where several lines meet, all of them meet in one point. fair 0 keeps all lines rigid.
-5. [finish](finish.md) subdivides, irons, rolls the character lines and opens the gaps. No wobbly face passes: SHEET_WAVY is a FAIL.
+5. [finish](finish.md) subdivides, irons, rolls the character lines and opens the gaps. No wavy, crumpled or dented face passes: SHEET_CRUMPLED and SHEET_WAVY are a FAIL.
 
 Panels, nodes and layouts work as in [cage](cage.md). Runs of a line with corners are called Line_0, Line_1 and so on. folds accepts patterns. look gives each panel a material: paint, glass, gloss black, plastic, silver, satin (dark metal), lamp, red, mesh, chrome. Only the panel plan is laid out by hand. Say so when asked.
 

@@ -885,7 +885,7 @@ def run(src, dst, background):
     folder = (src.parent / spec["body"]).resolve(strict=True)
     body = read(folder / "report.json").get("issues", []) if (folder / "report.json").is_file() else []
     wobbly = [f"{i['where']} {i['deg']} deg" if i.get("deg") is not None else f"{i['where']} {i.get('mm')} mm"
-              for i in body if i["code"] in ("SHEET_HOLLOW", "SHEET_WAVY", "SHEET_BLOTCHED", "SHEET_NICKED") and i["severity"] == "FAIL"]
+              for i in body if i["code"] in ("SHEET_HOLLOW", "SHEET_WAVY", "SHEET_BLOTCHED", "SHEET_NICKED", "SHEET_CRUMPLED") and i["severity"] == "FAIL"]
     check(not wobbly or spec.get("draft"), "This body has wobbly faces: " + ", ".join(wobbly[:6]) + ". Cure them first (references/finish.md). To look at parts on it meanwhile say draft: true. A draft is never handed over")
     cams = read((src.parent / spec["cameras"]).resolve(strict=True)) if spec.get("cameras") else {}
     car, made, names = Car(folder, cams.get("cameras", cams)), [], set()

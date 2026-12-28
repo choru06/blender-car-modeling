@@ -15,6 +15,7 @@ from scipy.sparse.linalg import splu, spsolve
 from scipy.spatial import cKDTree
 
 REACH = 34.0  # mm. A ripple shorter than about six times this goes, a crown longer than that stays
+SWAY = 5.0  # degrees. A nick of a mm is no reason to lay a hand's breadth of good sheet another way: on a real car the wall of a pocket came out crumpled by that, and no nick was left
 unit = lambda v: v / (np.linalg.norm(v, axis=-1, keepdims=True) + 1e-12)
 
 
@@ -466,7 +467,7 @@ def press(X, q, cut, same=None, reach=REACH, most=6.0, firm=None, hold=None, tur
     same: (point, its mirror image) across the middle.
     runs: (points in order along each line, how stiff), so a line that gives way stays one calm curve. An edge the eye sees against a dark gap is stiffer than a crease.
     pairs: (point on the rim of one part, two points on the rim of its neighbour, share of the first): both rims go together.
-    turns: (points on a line, their neighbours on one side, on the other, signed degrees, mm of line each stands for[, direction]). A character line is as
+    turns: (points on a line, their neighbours on one side, on the other, signed degrees, mm of line each stands for[, direction[, which side gives]]). A character line is as
     strong as the angle its two sheets meet at, so the sheets lean towards the line until they do. Farther off they stay where the photos have them.
     start: where the points were before an earlier round. hold, firm, runs and most count from there, so rounds come closer to the answer and do not drift"""
     n = len(X)
@@ -527,6 +528,9 @@ def press(X, q, cut, same=None, reach=REACH, most=6.0, firm=None, hold=None, tur
         also(S, np.full(len(v), 2e5 / reach**6), np.zeros(len(v)))
     told, rows_ = dict(before=[], asked=[], after=[]), []
     for v, one, two, goal, piece, *direction in turns:
+        gives = np.ones((2, len(v)))  # which of the two sheets leans until the turn is there
+        if len(direction) == 2:
+            *direction, gives = direction
         da, db = X[one] - X[v], X[two] - X[v]
         ha, hb = np.linalg.norm(da, axis=1), np.linalg.norm(db, axis=1)
         up = unit(N[one] + N[two])
@@ -544,7 +548,7 @@ def press(X, q, cut, same=None, reach=REACH, most=6.0, firm=None, hold=None, tur
                 raise ValueError("Negative turn_deg conflicts with a ridge")
             want = np.where(sign, sign * np.abs(want), want)
         W = 60.0 * piece / r[one] ** 3
-        S = csr_matrix((np.r_[1 / ha, 1 / hb, -1 / ha - 1 / hb], (np.tile(row_(v), 3), np.r_[one, two, v])), (len(v), n))
+        S = csr_matrix((np.r_[gives[0] / ha, gives[1] / hb, -gives[0] / ha - gives[1] / hb], (np.tile(row_(v), 3), np.r_[one, two, v])), (len(v), n))
         rows_.append((also(S, W, now - want), now, want))
     u = solve(A_, y, X[f]) + gone[f]
     most = np.broadcast_to(np.asarray(most, float), (n,))[f]
@@ -809,6 +813,81 @@ def on_to(P, X, q, most=14):
     return K[np.arange(len(P)), j], d[np.arange(len(P)), j]
 
 
+def sheets_of(q, cut, own=None):
+    """Which sheet each square belongs to: squares hang together over every edge that is no crease. cut: edges (pairs of points) where one sheet ends"""
+    S = seams(q)
+    n = int(q.max()) + 1
+    key = lambda e: np.sort(np.asarray(e, np.int64).reshape(-1, 2), 1) @ np.array([n, 1])
+    k = ~np.isin(key(S[0]), key(cut)) if len(cut) else np.ones(len(S[0]), bool)
+    return connected_components(coo_matrix((np.ones(k.sum()), (S[1][k], S[2][k])), (len(q), len(q))), False)[1]
+
+
+def glide(P, X, q, sheet, keep, least=1e-4):
+    """Points that were slid along the metal lie in it again. P: where they are now, X: where they were, q: squares, sheet: which sheet each square belongs to, see sheets_of, keep: points that stay as they are.
+
+    A point that is slid by a few mm goes straight on, and the metal does not: on a radius of 60 mm it stands 0.8 mm out after 10 mm. Its neighbour was slid less, and so each row of a net
+    came out of the sheet in its own way. That is what streaks and crumples beside a corner are made of. The place on the old squares is taken with the ways of their corners, so that no flat facet shows through"""
+    out, go = P.copy(), (np.linalg.norm(P - X, axis=1) > least) & ~keep
+    order = np.argsort(sheet, kind="stable")
+    for f in np.split(order, np.flatnonzero(np.diff(sheet[order])) + 1):
+        ids, small = np.unique(q[f], return_inverse=True)
+        small = small.reshape(-1, 4)
+        move = np.flatnonzero(go[ids])
+        if not len(move):
+            continue
+        S, p = X[ids], X[ids][small]
+        n = cross(p[:, 2] - p[:, 0], p[:, 3] - p[:, 1])
+        N = np.zeros_like(S)
+        for c in range(4):
+            np.add.at(N, small[:, c], n)
+        N = unit(N)
+        near = np.zeros(len(ids), bool)
+        near[move] = True
+        ask = near[small].any(1)
+        for _ in range(4):
+            near[small[ask]] = True
+            ask = near[small].any(1)
+        t = np.vstack([small[ask][:, [0, 1, 2]], small[ask][:, [0, 2, 3]]])
+        K = on_to(P[ids[move]], S, small[ask])[0]
+        k = min(6, len(t))
+        i = cKDTree(S[t].mean(1)).query(K, k)[1].reshape(len(K), k)
+        A, B, C = (S[t[i, c]] for c in range(3))
+        u, v, w = B - A, C - A, K[:, None] - A
+        uu, uv, vv, wu, wv = ((x * y).sum(2) for x, y in ((u, u), (u, v), (v, v), (w, u), (w, v)))
+        size = np.maximum(uu * vv - uv**2, 1e-12)
+        b, c = (vv * wu - uv * wv) / size, (uu * wv - uv * wu) / size
+        W = np.stack([1 - b - c, b, c], 2)
+        flat = np.linalg.norm((W[..., None] * S[t[i]]).sum(2) - K[:, None], axis=2)
+        best = (np.maximum(-W.min(2), 0) * 10 + flat).argmin(1)
+        r = np.arange(len(K))
+        W, T = np.clip(W[r, best], 0, 1), t[i[r, best]]
+        W /= W.sum(1, keepdims=True)
+        far = ((K[:, None] - S[T]) * N[T]).sum(2)  # how far each corner's own plane lies off: the metal bends towards all three (Boubekeur and Alexa, Phong tessellation)
+        round_ = K - ((W * far)[..., None] * N[T]).sum(1)
+        out[ids[move]] = K + 0.5 * (round_ - K)  # half of it is the arc through both ends
+    return out
+
+
+def swayed(X, Y, q, line, S, clear=8.0, crease=5.0):
+    """By how many degrees does the sheet from X to Y face another way beside what was broken? Told on its squares farther than `clear` mm from any nick and `crease` mm from the creases, 95 of 100 below it.
+    Metal that lies back over itself is no metal: where that is to be cured nothing beside it counts, and it is 0"""
+    now = nicks(X, q, line, S)
+    if now.max(initial=0) > 90:
+        return 0.0
+    moved = (np.linalg.norm(Y - X, axis=1) > 0.05)[q].any(1)
+    bad = X[S[0][now > 0]].mean(1)
+    f = np.flatnonzero(moved)
+    for from_, far in ((bad, clear), (X[line], crease)):
+        if len(from_) and len(f):
+            f = f[cKDTree(from_).query(Y[q[f]].mean(1))[0] > far]
+    if not len(f):
+        return 0.0
+    way = lambda P: unit(cross(P[:, 2] - P[:, 0], P[:, 3] - P[:, 1]))
+    d, i = cKDTree(X[q].mean(1)).query(Y[q[f]].mean(1), 4)
+    was = unit((way(X[q])[i] / (d + 0.5)[..., None]).sum(1))
+    return float(np.percentile(np.degrees(np.arccos(np.clip((was * way(Y[q[f]])).sum(1), -1, 1))), 95))
+
+
 def heal(X, q, hard, line, apart=15.0, reach=75.0, rim=None):
     """Lays the sheet anew around every nick, place by place. rim: of the hard points those that are no crease, like the edge of a panel. With it the places that are left after that are melted, see _melt. -> X, degrees of the nicks that are left per edge, the edges, how many edges before and after"""
     X, S, was = X.copy(), seams(q), X
@@ -901,7 +980,7 @@ def _heal(X, q, hard, line, was, at, apart, free_line, most=2.5):
                 if W is None:  # what still lies askew goes point by point to where its worst corner is best
                     W = untangle(Z, q, kept, 25)[0]
                 then = nicks(W, q, line, S).sum()
-                if then < best[0] and on_to(W[moves], was, q)[1].max() < most:
+                if then < best[0] and on_to(W[moves], was, q)[1].max() < most and swayed(X, W, q, line, S) < SWAY:
                     best = (then, W)
             if best[0] < 0.35 * before:  # the smallest place that does: the crease keeps its roll all around it
                 return best[1]
@@ -942,7 +1021,7 @@ def _melt(X, q, wall, line, was, at, apart, most=4.0, reach=(18.0, 27.0, 36.0)):
             Z[free] = on_to(Z[free], Y, q[rows[q].any(1)])[0]
             for W in (Y, Z):
                 then = nicks(W, q, line, S).sum()
-                if then < best[0] and on_to(W[free], was, q)[1].max() < most:
+                if then < best[0] and on_to(W[free], was, q)[1].max() < most and swayed(X, W, q, line, S) < SWAY:
                     best = (then, W)
             if best[1] is not None and best[0] <= 0.05 * now.sum():
                 return best[1]

@@ -27,6 +27,7 @@ Use `python -B <skill>/scripts/car.py ACTION input.json new_folder --compact`. W
 
 - **Adjust** with [rails](references/section-rails.md), [local sections](references/section-trial.md), [fixed borders](references/panel-flow.md) or [fast probes](references/study-linearize.md). Revert regressions.
 - **Construct** [loops](references/routing.md), [corners](references/rounded-panel.md), [shut lines](references/panel-returns.md) and [cabins](references/cabin.md). [Topology atlas](references/atlas/index.md).
+- **Live plans** fit [loops, bench one region](references/bench.md), then [converge](references/loop.md). Inspect `SHEET_CRUMPLED`, `LINE_WOBBLES` and `GAP_FOLDS`.
 - **Reopen** and check [interfaces](references/shape-joints.md), highlights, [movement](references/structure.md) and [evaluated geometry and UVs](references/production.md). [All tools](references/tools.md).
 
 Preserve tolerances. Separate evidence, assumptions and unresolved regions. Checks alone cannot certify photographic equivalence or production readiness.

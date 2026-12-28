@@ -22,7 +22,7 @@ import numpy as np
 from quality import check, file_id, flag, read, result, write
 
 MOVES = [["pull", "strength"], ["pull"], ["strength"]]
-FACES = ("SHEET_HOLLOW", "SHEET_WAVY", "SHEET_BLOTCHED", "SHEET_NICKED", "NET_FOLDED", "LIP_NIBBLED")
+FACES = ("SHEET_HOLLOW", "SHEET_WAVY", "SHEET_BLOTCHED", "SHEET_NICKED", "SHEET_CRUMPLED", "NET_FOLDED", "LIP_NIBBLED")
 LOCAL = FACES + ("SHEET_CROSS", "TURN_REVERSED", "TURN_HELD", "TURN_UNSEEN", "GAP_NOT_CUT", "LINE_LOST", "CREASE_ELSEWHERE",
                  "CANNOT_OPEN", "HINGE_UNTESTED", "OPENS_TIGHT")
 GAIN = 0.97  # a round has to take away 3 percent of what is wrong

@@ -101,6 +101,13 @@ def doctor(exe):
     return 0 if good else 1
 
 
+def ready(blender):
+    """Said now and not after the first ten minutes of work"""
+    if not shutil.which(blender):
+        raise ValueError("Missing Blender. Use --blender with an executable path.")
+    return blender
+
+
 def another(blender):
     """Runs one more command of this skill in a process of its own, so that what one needs in memory is gone before the next begins"""
 
@@ -356,7 +363,7 @@ def job(a, folder):
             raise ValueError(tool + " uses a fresh output directory")
         from importlib import import_module
         return import_module(tool).run(src, folder, background)
-    if tool in ("aim", "frames", "gather", "snap", "hunt", "wire", "stroke", "joints", "peek", "flow", "zoom", "gloss", "partline", "seed", "fit", "adjust", "outline", "suspect", "settle", "strength", "structure", "witness", "pull", "delta"):
+    if tool in ("aim", "frames", "gather", "snap", "hunt", "wire", "stroke", "joints", "peek", "flow", "zoom", "gloss", "partline", "seed", "fit", "adjust", "outline", "suspect", "settle", "strength", "structure", "witness", "pull", "loops", "delta"):
         if any((a.blend, a.trial, a.registration, a.request, a.controls)):
             raise ValueError(tool + " takes one JSON and a fresh output folder")
         from importlib import import_module
@@ -396,12 +403,18 @@ def job(a, folder):
         from shots import run
 
         return run(src, folder, background)
+    if tool == "bench":
+        if any((a.blend, a.trial, a.registration, a.request, a.controls)):
+            raise ValueError("bench takes one JSON and a fresh output folder")
+        from bench import run
+
+        return run(src, folder, another(ready(a.blender)))
     if tool == "converge":
         if any((a.blend, a.trial, a.registration, a.request, a.controls)):
             raise ValueError("converge takes one JSON and a fresh output folder")
         from converge import run
 
-        return run(src, folder, another(a.blender))
+        return run(src, folder, another(ready(a.blender)))
     if tool == "critique":
         if any((a.blend, a.trial, a.registration, a.request, a.controls)):
             raise ValueError("critique takes one JSON and a fresh output folder")
@@ -570,7 +583,7 @@ def compact(gate):
         short["verdict"] = b["verdict"]["say"]
     if gate.get("codes"):
         blocking = ("SHEET_CROSS", "TURN_REVERSED", "SHEET_HOLLOW", "CANNOT_OPEN", "OPEN_INTERSECTION",
-                    "PULL_LAYOUT", "FOLDED_QUAD", "SHEET_NICKED", "SHEET_BLOTCHED", "SHEET_WAVY",
+                    "PULL_LAYOUT", "FOLDED_QUAD", "SHEET_CRUMPLED", "SHEET_NICKED", "SHEET_BLOTCHED", "SHEET_WAVY", "LINE_WOBBLES",
                     "LINE_LOST", "CREASE_ELSEWHERE", "TURN_BREAKS", "FORM_SUPPORT_JUMP", "FORM_MASK_WORSE",
                     "FORM_CHECK_WORSE", "FORM_REGRESSION")
         codes = gate["codes"]
@@ -649,8 +662,10 @@ def main():
             "structure",
             "witness",
             "pull",
+            "loops",
             "shots",
             "converge",
+            "bench",
             "hunt",
             "confirm",
             "photos",

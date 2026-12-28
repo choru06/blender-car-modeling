@@ -12,6 +12,7 @@ Use host Python with `scripts` on the import path. Keep only working images in t
 | Reviewed silhouettes | [Sections](photo-sections.md) with `photo_sections.sections` | Upper bounds on width and crown at chosen X stations. Do not loft the hull as a finished car. |
 | Same seam in two angles | [Physical rail](#make-a-physical-rail) | A few editable XYZ controls. Keep sharp corners and hidden stretches separate. |
 | Apparent roof or fender edge | [Contour](#adjust-a-body-in-progress) | One scan per accepted site, independent of the mesh. Try a reversible adjustment. |
+| Existing live plan and matching renders | [Fit loops, then bench](bench.md) | Use many views to adjust connected lines. Build just the affected panels before requesting a full body. |
 | Indentation or bead | [Signed relief](relief.md) against an uncut sheet | A dark line or a specular streak is not a depth measurement. Use [optional maps](cues.md) only if helpful. |
 
 ## Trace once per visible span
