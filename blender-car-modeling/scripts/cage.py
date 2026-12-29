@@ -8,6 +8,8 @@ from collections import Counter, defaultdict
 from copy import deepcopy
 from fnmatch import fnmatchcase
 from pathlib import Path
+import dense
+import guide
 import re
 import numpy as np
 from quality import check, flag, read, write
@@ -386,20 +388,21 @@ def spoke(a, b, lift, label):
     return dict(path=path, a=0.0, b=1.0, bridge=True, free=False)
 
 
-def true_corners(patches, strips=(), tidy=False, plain=(), ways=None):
-    """Each panel in the best way that leaves no side too short to hold a square. ways: {panel: 2, 1 or 0} where another way than the first was found better"""
+def true_corners(patches, strips=(), tidy=False, plain=(), ways=None, cuts=None):
+    """Each panel in the best way that leaves no side too short to hold a square. ways: {panel: 2, 1 or 0} where another way than the first was found better.
+    cuts: {panel: the parts a guide line makes of it}, taken in the first way"""
     if not tidy:
-        made, notes = corners_of([p for p in patches if p["id"] not in plain], strips)
-        return made + [dict(p) for p in patches if p["id"] in plain], notes
+        made, notes = corners_of([p for p in patches if base_name(p["id"]) not in plain], strips)
+        return made + [dict(p) for p in patches if base_name(p["id"]) in plain], notes
     out, notes = [], []
     size = lambda side: sum(abs(q["b"] - q["a"]) * q["path"].length for q in side)
     for p in patches:
-        if p["id"] in plain:
+        if base_name(p["id"]) in plain and len(p["sides"]) == 4:
             out.append(dict(p))
             continue
-        for way in range((ways or {}).get(p["id"], 2), -1, -1):
+        for way in range((ways or {}).get(base_name(p["id"]), 2), -1, -1):
             try:
-                made, told = corners_of([dict(p, sides=[[dict(q) for q in side] for side in p["sides"]])], strips, way)
+                made, told = corners_of([dict(x, sides=[[dict(q) for q in side] for side in x["sides"]]) for x in ((cuts or {}).get(p["id"], [p]) if way == 2 else [p])], strips, way)
             except ValueError:
                 if way == 0:
                     raise
@@ -411,6 +414,7 @@ def true_corners(patches, strips=(), tidy=False, plain=(), ways=None):
     return out, notes
 
 
+TURNS = 8  # nets that are laid to turn over single panels, see choose
 NICK = 13.0  # mm. A side of a panel shorter than this is no side
 
 
@@ -702,7 +706,7 @@ def tight(path, a, b, longest, least=11.0):
     turn = np.arccos(np.clip((d0 * d1).sum(1), -1, 1))
     inside = (here > 0.7 * w) & (here < f[-1] - 0.7 * w)
     turn = np.where(inside, turn, 0)
-    h = np.clip(0.75 * w / np.maximum(turn, 1e-3), least, longest)
+    h = np.minimum(np.maximum(0.75 * w / np.maximum(turn, 1e-3), least), dense.at(longest, P))
     for order in (range(1, n + 1), range(n - 1, -1, -1)):  # neighbours differ by no more than about half
         for k in order:
             j = k - 1 if order.step > 0 else k + 1
@@ -730,9 +734,10 @@ def spacing(rows, counts, sag, longest):
 
 def allocate(patches, rows, sag, longest, asked, twins=(), wanted=None):
     ideal = []
+    size_of = lambda r: float(dense.at(longest, r["path"].at(np.linspace(*r["span"], 9))).mean()) if isinstance(longest, dense.Wide) else longest
     for r in rows:
         if r["bridge"]:
-            ideal.append(max(1.0, r["length"] / longest))
+            ideal.append(max(1.0, r["length"] / size_of(r)))
         else:
             ideal.append(max(1.0, rhythm(r["path"], *r["span"], sag, longest)[0] if sag is not None else tight(r["path"], *r["span"], longest)[0]))
     fixed, sums = {}, []
@@ -750,7 +755,7 @@ def allocate(patches, rows, sag, longest, asked, twins=(), wanted=None):
                 fixed[pid, k] = int(pair[k])
     # A panel may give a line fewer points than it wants, never so few that the edge cuts across its bend.
     ideal = np.array(ideal)
-    bent = np.array([not r["bridge"] and i > 1.35 * r["length"] / longest for r, i in zip(rows, ideal)])  # a small corner needs nearly all of its points
+    bent = np.array([not r["bridge"] and i > 1.35 * r["length"] / size_of(r) for r, i in zip(rows, ideal)])  # a small corner needs nearly all of its points
     least = np.where([r["bridge"] for r in rows], 1, np.maximum(1, np.ceil(ideal * np.where(bent, 0.7, 0.5) - 0.05)))
     for (pid, k), n in fixed.items():  # a count set by hand may be lower than the rule allows. All other rows keep theirs
         for i in (k, k + 2):
@@ -827,7 +832,7 @@ def detach(patches, rows, gaps):
     return {i: top(i) for i in ids}, twins
 
 
-def weave_parts(pts, quads, owner, chain, rows, part, curves, longest, carve, gaps, snap, beside, about, banks=(), seen=None):
+def weave_parts(pts, quads, owner, chain, rows, part, curves, longest, carve, gaps, snap, beside, about, banks=(), seen=None, creases=None):
     """Every detached part gets a net of its own. Where both sides of a gap came out with the same count their points stand face to face"""
     face = np.array([part[o] for o in owner], object)
     names = list(dict.fromkeys(face))
@@ -854,16 +859,16 @@ def weave_parts(pts, quads, owner, chain, rows, part, curves, longest, carve, ga
         here, seen = (P.tobytes(), q.tobytes(), tuple(owner[i] for i in mine), tuple(sorted((e, tuple(sorted(x))) for e, x in lines.items()))), {} if seen is None else seen
         if here not in seen:  # the same part again, while another one is tried another way
             before = {k: X for k, X in curves.items()}
-            got = weave.weave(P, q, [owner[i] for i in mine], lines, curves, longest, [j for j in carve if j[1] in panels], snap, gaps=(*gaps, *beside))
+            got = weave.weave(P, q, [owner[i] for i in mine], lines, curves, longest, [j for j in carve if j[1] in panels], snap, gaps=(*gaps, *beside), creases=creases)
             seen[here] = deepcopy(got), {k: X for k, X in curves.items() if before.get(k) is not X}
         got, lids_ = deepcopy(seen[here])
         curves.update(lids_)
         nets.append(got)
         told.append(dict(part=sorted(panels), **got[4]))
-    nets = weave.balance(nets, curves, gaps, longest, snap, beside, banks)
+    nets = weave.balance(nets, curves, gaps, longest, snap, beside, banks, creases=creases)
     for t, (X, q, own, lines, more) in zip(told, nets):
         t["done"], t["after"] = [*t["done"], *more], weave.score(X, q, lines, owner=own)
-    nets, matched = weave.match(nets, curves, gaps, snap, beside, banks)
+    nets, matched = weave.match(nets, curves, gaps, snap, beside, banks, longest, creases)
     lids = {f"{j[0]}_{i}": curves[f"{j[0]}_{i}"] for j in carve for i in range(4)}
     for P, q, own, lines, _ in nets:
         P_.append(P), Q_.append(q + n)
@@ -969,6 +974,23 @@ def choose(first, laid, ids, size, curves):
                 worse = {(i, way) for _, i, way in w if t is None or t["cost"].get(i, 1e9) > best[k]["cost"].get(i, 0) - 0.2}
                 refused |= worse if t is not None and worse else {(i, way) for _, i, way in w} if len(w) == 1 else set()
                 share[k] *= 0.5
+    # What no panel wished for by itself can still be best for the part: a guide sends its rows on into the neighbours. So the dearest panels are turned over one by one, in all parts at once
+    asked_ = {k: set() for k in asked}
+    for _ in range(TURNS):
+        best = {k: min(tried, key=lambda t: t["part"][k]) for k in asked}
+        ways, go = {i: best[of[i]]["ways"][i] for i in changed}, False
+        for k in asked:
+            quads = sum(o in parts[k] for o in map(base_name, best[k]["net"]["owner"]))
+            if best[k]["part"][k][1] < 0.35 * quads:  # calm enough
+                continue
+            dear = sorted((i for i in changed if of[i] == k), key=lambda i: -best[k]["cost"].get(i, 0))
+            turn = next(((i, w) for i in dear for w in ("first", 0, "plain") if w != ways[i] and (i, w, ) not in asked_[k]), None)
+            if turn:
+                asked_[k].add(turn)
+                ways[turn[0]], go = turn[1], True
+        if not go:
+            break
+        ask(ways)
     best = {k: min(tried, key=lambda t: t["part"][k]) for k in asked}
     ask({i: best[of[i]]["ways"][i] for i in changed})
     done = min(tried, key=lambda t: t["all"])
@@ -982,27 +1004,43 @@ def build(spec, lines, sag):
     check(even is None or 12 <= even <= 300, "Use even_mm 12..300")
     check(0.5 <= sag <= 20 and 80 <= longest <= 800, "Use sag_mm 0.5..20 and longest_mm 80..800")
     if even is not None:
-        sag, longest = None, float(even)
+        sag, longest = None, spec.get("wide") or float(even)
     raw, nodes, snap = layout(spec, lines)
     patches = net.resolve(raw, lines.curves)
     gap = max(net.orient(p, snap) for p in patches)
-    pins = pin(patches)
     tidy = even is not None and spec.get("weave", False)
+    square = guide.squared(patches) if tidy and spec.get("guides", {}) is not False else []
+    pins = pin(patches)
+    guides, cuts, ask_ = [], {}, spec.get("guides", {})
+    if tidy and ask_ is not False:  # what helps the squares and is not on the car
+        check(set(ask_) <= {p["id"] for p in patches} or spec.get("part_of_car"), "guides: no such panel: " + ", ".join(sorted(set(ask_) - {p["id"] for p in patches})))
+        for p in list(patches):
+            if ask_.get(p["id"]):
+                k = patches.index(p)
+                patches[k : k + 1] = guide.drawn(p, ask_[p["id"]], nodes)
+                guides.append(dict(panel=p["id"], guides=len(ask_[p["id"]]), by="plan"))
+            elif p["id"] not in ask_ and p["id"] not in {j for j in (spec.get("carve") or {}).values()}:
+                parts, told = guide.find(p, longest, {n: c.p for n, c in lines.curves.items()}, spec.get("strips", ()))
+                if told and told["guides"]:
+                    cuts[p["id"]] = parts
+                if told:
+                    guides.append(dict(told, by="net"))
     whole, given = patches, {n: c.p for n, c in lines.curves.items()}
     beside, seen = spec.get("beside") or {}, {}
+    creases = {lines.name(k): v for k, v in (spec.get("creases") or {}).items()} if isinstance(spec.get("creases"), dict) else {}
 
     def laid(plain=(), ways=None):
         """The net with each panel divided in one certain way"""
         plain = set(plain)
         while True:
             try:
-                patches, poles = true_corners([dict(p, sides=[[dict(q) for q in side] for side in p["sides"]]) for p in whole], spec.get("strips", ()), tidy, plain, ways)
+                patches, poles = true_corners([dict(p, sides=[[dict(q) for q in side] for side in p["sides"]]) for p in whole], spec.get("strips", ()), tidy, plain, ways, cuts)
                 faults = corner_faults(patches)
                 corners = net.split(patches, snap)
                 rows = net.edges(patches, snap)
                 break
             except ValueError as error:  # where two panels leave each other no room, the one named keeps its four plain sides
-                named = {p["id"] for p in whole if re.search(rf"\b{re.escape(p['id'])}\b", str(error))} - plain
+                named = {base_name(p["id"]) for p in whole if re.search(rf"\b{re.escape(base_name(p['id']))}\b", str(error))} - plain
                 if not named:
                     raise
                 plain |= named
@@ -1017,14 +1055,17 @@ def build(spec, lines, sag):
         on_line, woven = None, None
         if tidy:  # the patches say where the lines run, this says how the squares lie between them
             pts, quads, owner, on_line, woven = weave_parts(pts, quads, owner, chain, rows, part, dict(given), longest, [(n, p, [given[f"{n}_{i}"] for i in range(4)]) for n, p in (spec.get("carve") or {}).items()],
-                                                            tuple(spec.get("detach") or ()), snap, beside, spec.get("part_of_car") or [pts[:, 0].mean(), np.median(pts[:, 2])], spec.get("banks") or (), seen)  # fmt: skip
+                                                            tuple(spec.get("detach") or ()), snap, beside, spec.get("part_of_car") or [pts[:, 0].mean(), np.median(pts[:, 2])], spec.get("banks") or (), seen, creases)  # fmt: skip
         return dict(patches=patches, poles=poles, faults=faults, corners=corners, rows=rows, counts=counts, pts=pts, quads=quads, chain=chain, owner=owner, on_line=on_line, woven=woven, plain=plain, ways=dict(ways or {}))
 
     got = laid()
     if tidy:
-        got = choose(got, laid, {p["id"] for p in whole}, longest, given)
+        got = choose(got, laid, {base_name(p["id"]) for p in whole}, longest, given)
     patches, poles, faults, corners, rows, counts, pts, quads, chain, owner, on_line, woven = (got[k] for k in ("patches", "poles", "faults", "corners", "rows", "counts", "pts", "quads", "chain", "owner", "on_line", "woven"))
     if tidy:
+        for g in guides:  # a cut that did not prove itself in the whole net was not taken
+            g["used"] = g["panel"] not in got["plain"] and (g["by"] == "plan" or bool(g["guides"]) and got["ways"].get(g["panel"], 2) == 2)
+        woven["guides"], woven["square_corners"] = guides, square
         check(not woven["left_out"], "No calm block of squares around " + ", ".join(woven["left_out"]) + ". It lies too close to an edge of its panel")
     else:
         quads = net.unify(quads, owner)

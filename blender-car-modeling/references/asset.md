@@ -19,7 +19,7 @@ The driver's right is +Y, left is −Y. A mirrored group takes the absolute Y of
 - panels are patterns with a space between them, parts patterns with | between them. sides makes a left and a right one. only: "left" takes the panels of one side, for a fuel door. hinge is front, rear, top, bottom, centre, a point in mm, or {"at": point, "axis": direction, "opens_deg": 68}. [structure](structure.md) finds that axis, tries it against the body around it and writes groups.json, which can be taken over as it is.
 - Each group hangs on an empty at its hinge. Its own Z is the hinge axis, so turning it about Z opens the door. opens_deg is written on it. Wheels turn about their centre.
 - Panes are objects of their own. Every material is.
-- levels are steps of subdivision, the finest first. Each becomes a LOD with the same names.
+- levels are steps of subdivision, the finest first. Each becomes a LOD with the same names. On a body with light.npz (every body, unless the plan says `"light": false`) a level leaves out whole rows of squares where the metal is plain and keeps them where it bends: 0.35, 1 and 3 mm off at the most. No point moves, and both sides of a gap keep the same rows.
 - The car is set on its wheels: both axles on the ground, however the frame it was drawn in leans.
 - true_mm brings the body to the size of the data sheet. Wheels move along but stay round. Above 3 percent it fails, because then the cameras are wrong. The report says how much was stretched. Pass it on to the user.
 - Everything is unwrapped, empty materials and building attributes are removed, faces without area are dissolved.

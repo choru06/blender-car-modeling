@@ -15,6 +15,9 @@ from collections import defaultdict
 from fnmatch import fnmatchcase
 
 import math
+
+import along as course
+import dense
 import numpy as np
 from scipy.sparse import coo_matrix
 
@@ -22,7 +25,8 @@ import shell_net as net
 from quality import squareness
 
 MATCH = 12.0  # what one square too many on one side of a gap is worth
-POLE, ON_LINE, AT_GAP = 8.0, 5.0, 6.0  # what a transition costs, in the same measure as the squares it saves, what more if a pole of it stands on a line,
+AT_EDGE, AT_LINE = 200.0, 15.0  # a row that ends right beside an edge of the part, or beside a line drawn on it. The first rows there carry the light along the edge, so rows end further in or not at all
+POLE, ON_LINE, AT_GAP = 30.0, 5.0, 6.0  # what a row that ends inside a panel costs, in the same measure as the squares it saves: a row that runs on costs nothing where it is needed. Where it only crowds a place that asks for wide squares, it ends. What more if a pole of it stands on a line,
 # and what it costs to end at a gap, where the points of the neighbour should stand opposite
 
 
@@ -45,14 +49,15 @@ def base(name):
 class Net:
     """One half of the sheet while its rows are being sorted"""
 
-    def __init__(self, P, quads, owner, on_line, size, curves=None, gaps=()):
+    def __init__(self, P, quads, owner, on_line, size, curves=None, gaps=(), creases=None):
         self.curves, self.turns, self.gaps = {} if curves is None else curves, {}, gaps
         self.P = [np.asarray(p, float) for p in P]
         self.Q = [tuple(int(v) for v in q) for q in quads]
         self.owner = list(owner)
         self.line = {key(*map(int, e)): set(n) for e, n in on_line.items()}
-        self.size = float(size)
+        self.size, self.wide_ = size, {}
         self.done = []
+        self.creases = creases or {}
         self.need = None  # edge on a gap -> how many squares its stretch lacks against the other side
         self.look()
 
@@ -137,6 +142,11 @@ class Net:
         u, v = sorted(t[int(np.linalg.norm(Y - self.P[x], axis=1).argmin())] for x in (a, b))
         return float(k[(t >= u - more) & (t <= v + more)].sum())
 
+    def by_edge(self, *ids):
+        """Would a row that ends among these points spoil the first row along an edge, a crease or another line? The light breaks on a crease as it does on an edge"""
+        ids = [v for v in ids if v is not None and v >= 0]
+        return AT_EDGE if any(v in self.rim or not self.names.get(v, set()).isdisjoint(self.creases) for v in ids) else AT_LINE if any(v in self.names for v in ids) else 0.0
+
     def beside(self, rungs, between, which):
         """The row next to a row, rung by rung. None where there is none or where it does not run along"""
         n = len(rungs)
@@ -157,13 +167,22 @@ class Net:
 
     def end(self, rung, change=0):
         """What it costs that a gap gets more or fewer squares there. Once the other side is known: a win where it brings both to the same count"""
+        if abs(self.P[rung[0]][1]) < 1 and abs(self.P[rung[1]][1]) < 1:  # on the middle of the car the rows meet their own mirror image. A change of steps there is a diamond on the bonnet
+            return POLE
         if self.need is not None and change:
             d = self.need.get(key(*rung))
             return 0.0 if d is None else MATCH * (abs(d - change) - abs(d))
         return AT_GAP * any(fnmatchcase(n, k) for n in self.line.get(key(*rung), ()) for k in self.gaps)
 
-    def cost(self, w):
-        return np.log2(max(w, 1e-6) / self.size) ** 2
+    def here(self, v):
+        """How wide a square is meant to be at this point"""
+        got = self.wide_.get(v)
+        if got is None:
+            got = self.wide_[v] = float(dense.at(self.size, self.P[v][None])[0]) if isinstance(self.size, dense.Wide) else float(self.size)
+        return got
+
+    def cost(self, w, v):
+        return math.log2(max(w, 1e-6) / self.here(v)) ** 2
 
     # three rows into one
     def thin_place(self):
@@ -189,7 +208,7 @@ class Net:
                 if self.bend(z, a, b, y) > 40 or any(self.turn_on(k, z, y) > 20 for k in names[0]):
                     continue
                 ok[i] = True
-                gain[i] = self.cost(self.len(z, a)) + self.cost(self.len(a, b)) + self.cost(self.len(b, y)) - self.cost(w)
+                gain[i] = self.cost(self.len(z, a), a) + self.cost(self.len(a, b), a) + self.cost(self.len(b, y), a) - self.cost(w, a)
                 clean[i] = not names[0] and self.regular(z) and self.regular(y)
                 extra[i] = ON_LINE * sum(v in self.names or v in self.rim for v in (z, y))
             row = np.zeros(n - 1, bool)
@@ -198,14 +217,14 @@ class Net:
                     continue
                 mine = base(self.owner[between[i]])
                 row[i] = mine == base(self.owner[L[i]]) == base(self.owner[R[i]]) and key(rungs[i][0], rungs[i + 1][0]) not in self.line and key(rungs[i][1], rungs[i + 1][1]) not in self.line and None not in (Z[i], Z[i + 1], Y[i], Y[i + 1])
-            run = lambda i: 0.5 * (self.len(*[r[0] for r in rungs[i : i + 2]]) + self.len(*[r[1] for r in rungs[i : i + 2]])) / self.size
+            run = lambda i: 0.5 * (self.len(*[r[0] for r in rungs[i : i + 2]]) + self.len(*[r[1] for r in rungs[i : i + 2]])) / self.here(rungs[i][0])
             for i0 in range(n):
                 if not ok[i0]:
                     continue
                 first = i0 == 0 and len(self.by[key(*rungs[0])]) == 1
                 if not first and not (i0 >= 1 and row[i0 - 1] and clean[i0] and self.regular(rungs[i0 - 1][0]) and self.regular(rungs[i0 - 1][1])):
                     continue
-                total = -(self.end(rungs[0], -2) if first else POLE + extra[i0])
+                total = -(self.end(rungs[0], -2) if first else POLE + extra[i0] + self.by_edge(Z[i0], Y[i0], Z[i0 - 1], Y[i0 - 1], *rungs[i0], *rungs[i0 - 1]))
                 for i1 in range(i0 + 1, n):
                     if not (row[i1 - 1] and ok[i1]):
                         break
@@ -215,7 +234,7 @@ class Net:
                         continue
                     if not (first or last) and i1 - i0 < 2:
                         continue
-                    got = total - (self.end(rungs[-1], -2) if last else POLE + extra[i1])
+                    got = total - (self.end(rungs[-1], -2) if last else POLE + extra[i1] + self.by_edge(Z[i1], Y[i1], Z[i1 + 1], Y[i1 + 1], *rungs[i1], *rungs[i1 + 1]))
                     if got > best[0]:
                         best = (got, (rungs, between, Z, Y, L, R, i0, i1, first, last))
         return best
@@ -249,7 +268,7 @@ class Net:
             made += [(z_, p, a, z), (p, q, b, a), (q, y_, y, b), (a, b, y, z)]
             owner += [self.owner[between[f]]] * 4
         self.swap(gone, made, owner)
-        self.done.append(dict(kind="three into one", rows=int(i1 - i0), at_mm=np.round(self.P[Z[(i0 + i1) // 2]]).astype(int).tolist()))
+        self.done.append(dict(kind="three into one", ends=int(not first) + int(not last), rows=int(i1 - i0), at_mm=np.round(self.P[Z[(i0 + i1) // 2]]).astype(int).tolist()))
         return True
 
     # one row into three
@@ -260,20 +279,20 @@ class Net:
             if n < 2 or ring:
                 continue
             w = np.array([self.len(a, b) for a, b in rungs])
-            gain = np.array([self.cost(x) - 3 * self.cost(x / 3) for x in w])
+            gain = np.array([self.cost(x, r[0]) - 3 * self.cost(x / 3, r[0]) for x, r in zip(w, rungs)])
             clean = np.array([self.regular(a) and self.regular(b) and len(self.by[key(a, b)]) == 2 for a, b in rungs])
             extra = np.array([ON_LINE * sum(v in self.names or v in self.rim for v in e) for e in rungs])
             for i0 in range(n):
                 first = i0 == 0 and len(self.by[key(*rungs[0])]) == 1
                 if not first and not (i0 >= 1 and clean[i0 - 1]):
                     continue
-                total = -(self.end(rungs[0], 2) if first else POLE + extra[i0 - 1])
+                total = -(self.end(rungs[0], 2) if first else POLE + extra[i0 - 1] + self.by_edge(*rungs[i0], *rungs[i0 - 1]))
                 for i1 in range(i0 + 1, n):
-                    total += (gain[i1 - 1] + gain[i1]) / 2 * 0.5 * (self.len(rungs[i1 - 1][0], rungs[i1][0]) + self.len(rungs[i1 - 1][1], rungs[i1][1])) / self.size
+                    total += (gain[i1 - 1] + gain[i1]) / 2 * 0.5 * (self.len(rungs[i1 - 1][0], rungs[i1][0]) + self.len(rungs[i1 - 1][1], rungs[i1][1])) / self.here(rungs[i1][0])
                     last = i1 == n - 1 and len(self.by[key(*rungs[-1])]) == 1
                     if not last and not (i1 < n - 1 and clean[i1 + 1]):
                         continue
-                    got = total - (self.end(rungs[-1], 2) if last else POLE + extra[i1 + 1])
+                    got = total - (self.end(rungs[-1], 2) if last else POLE + extra[i1 + 1] + self.by_edge(*rungs[i1], *rungs[i1 + 1]))
                     if got > best[0]:
                         best = (got, (rungs, between, i0, i1, first, last))
         return best
@@ -309,7 +328,7 @@ class Net:
             made += [(a, m, u, c), (m, n_, v, u), (n_, b, d, v), (u, v, d, c)]
             owner += [self.owner[f]] * 4
         self.swap(gone, made, owner)
-        self.done.append(dict(kind="one into three", rows=int(i1 - i0), at_mm=np.round(self.P[rungs[(i0 + i1) // 2][0]]).astype(int).tolist()))
+        self.done.append(dict(kind="one into three", ends=int(not first) + int(not last), rows=int(i1 - i0), at_mm=np.round(self.P[rungs[(i0 + i1) // 2][0]]).astype(int).tolist()))
         return True
 
     # a whole row more or less, from one edge of the part to another
@@ -321,17 +340,17 @@ class Net:
             if n < 2 or ring or len({v for r in rungs for v in r}) < 2 * n or any(len(self.by[key(*r)]) != 1 for r in (rungs[0], rungs[-1])):
                 continue
             w = np.array([self.len(a, b) for a, b in rungs])
-            run = np.array([0.5 * (self.len(rungs[i][0], rungs[i + 1][0]) + self.len(rungs[i][1], rungs[i + 1][1])) / self.size for i in range(n - 1)])
+            run = np.array([0.5 * (self.len(rungs[i][0], rungs[i + 1][0]) + self.len(rungs[i][1], rungs[i + 1][1])) / self.here(rungs[i][0]) for i in range(n - 1)])
             mean = lambda c: float(((c[1:] + c[:-1]) / 2 * run).sum())
-            cost = np.array([self.cost(x) for x in w])
-            more = -self.end(rungs[0], 1) - self.end(rungs[-1], 1) - mean(np.array([2 * self.cost(x / 2) for x in w]) - cost)
+            cost = np.array([self.cost(x, r[0]) for x, r in zip(w, rungs)])
+            more = -self.end(rungs[0], 1) - self.end(rungs[-1], 1) - mean(np.array([2 * self.cost(x / 2, r[0]) for x, r in zip(w, rungs)]) - cost)
             if more > best[0] and not self.undoes("double", rungs):
                 best = (more, ("double", rungs, between))
             less = -self.end(rungs[0], -1) - self.end(rungs[-1], -1)
             if less > best[0] and not self.undoes("take out", rungs) and all(self.may_meet(*r) for r in rungs):
                 Z, Y = self.beside(rungs, between, 0)[0], self.beside(rungs, between, 1)[0]
-                side = [[self.len(r[k], v) if v is not None else self.size for r, v in zip(rungs, V)] for k, V in enumerate((Z, Y))]
-                less -= mean(np.array([sum(self.cost(x + d / 2) - self.cost(x) for x in (p, q)) for p, q, d in zip(*side, w)]) - cost)
+                side = [[self.len(r[k], v) if v is not None else self.here(r[k]) for r, v in zip(rungs, V)] for k, V in enumerate((Z, Y))]
+                less -= mean(np.array([sum(self.cost(x + d / 2, r[0]) - self.cost(x, r[0]) for x in (p, q)) for p, q, d, r in zip(*side, w, rungs)]) - cost)
                 if less > best[0]:
                     best = (less, ("take out", rungs, between))
         return best
@@ -340,7 +359,7 @@ class Net:
         """A row that was put in here is not taken out again, or the two would go on for ever"""
         a, b = rungs[len(rungs) // 2]
         p = (self.P[a] + self.P[b]) / 2
-        return any(was != how and np.linalg.norm(q - p) < 1.5 * self.size for was, q in getattr(self, "rows_done", ()))
+        return any(was != how and np.linalg.norm(q - p) < 1.5 * self.here(a) for was, q in getattr(self, "rows_done", ()))
 
     def may_meet(self, a, b):
         """Can these two points become one? Not two corners, not two lines, and no pole with six or with two"""
@@ -405,6 +424,30 @@ class Net:
         n = np.cross(P[Q[:, 2]] - P[Q[:, 0]], P[Q[:, 3]] - P[Q[:, 1]])
         return n[:50].sum(0) if len(n) else None
 
+    def room_for(self, panel, curves):
+        """One row more through the place where a lid is to be set in, for a grid too wide to leave a block around it"""
+        X = np.vstack([c[:-1] for c in curves])
+        middle = X.mean(0)
+        wide = 2 * np.linalg.norm(X - middle, axis=1).mean()
+        best = (1e9, None)
+        for rungs, between, ring in self.strips():
+            if ring or len({v for r in rungs for v in r}) < 2 * len(rungs) or any(len(self.by[key(*r)]) != 1 for r in (rungs[0], rungs[-1])):
+                continue
+            near = [i for i, f in enumerate(between) if base(self.owner[f]) == panel]
+            if not near:
+                continue
+            c = np.array([sum(self.P[v] for v in self.Q[between[i]]) / 4 for i in near])
+            far = np.linalg.norm(c - middle, axis=1)
+            j = near[int(far.argmin())]
+            if far.min() < 0.75 * wide:  # the widest row that passes the lid
+                price = -self.len(*rungs[j]) + 0.2 * far.min()
+                if price < best[0]:
+                    best = (price, (rungs, between))
+        if best[1] is None:
+            return False
+        self.row("double", *best[1])
+        return True
+
     # a round lid in the grid
     def carve(self, name, panel, curves, ring_share=0.32):
         """curves: the closed line in four pieces, corner to corner. A block of the grid around it is taken out, and the line gets exactly as many points as the block has around it"""
@@ -441,7 +484,7 @@ class Net:
                     want = ring_share * wide
                     price = np.linalg.norm(R.mean(0) - middle) / wide * 2 + np.abs(np.log(away / want)).mean() + 0.6 * np.abs(np.log(away / want)).max()
                     step = 3.1416 * wide / len(ring)
-                    price += 0.8 * abs(np.log(step / (0.55 * self.size)))
+                    price += 0.8 * abs(np.log(step / (0.55 * float(dense.at(self.size, middle[None])[0]))))
                     if price < best[0]:
                         best = (price, G)
         if best[1] is None:
@@ -552,9 +595,10 @@ class Pace:
             turn = np.degrees(np.arccos(np.clip((d[1:] * d[:-1]).sum(1), -1, 1)))
             turn = np.r_[0, np.cumsum(np.where(turn > 0.3, turn, 0))]
             self.first.append(sum(map(len, X))), self.gap.append(t[1]), self.last.append(s[-1])
-            X.append(x), S.append(t), T.append(turn), L.append(t / step + turn / per_turn + 1e5 * n)
+            X.append(x), S.append(t), T.append(turn), L.append((np.r_[0, np.cumsum(np.diff(t) / dense.at(step, (x[1:] + x[:-1]) / 2))] if isinstance(step, dense.Wide) else t / step) + turn / per_turn + 1e5 * n)
         self.first, self.gap, self.last = map(np.array, (self.first, self.gap, self.last))
         self.X, self.turn, self.load, self.s = (np.concatenate(k) if k else np.zeros(0) for k in (X, T, L, S))
+        self.of, self.tree = np.repeat(np.arange(len(X)), [len(x) for x in X]) if X else np.zeros(0, int), None
 
     def cell(self, k, u):
         r = np.clip(u, 0, self.last[k]) / self.gap[k]
@@ -582,14 +626,144 @@ class Pace:
         i = int(np.linalg.norm(a + u[:, None] * d - p, axis=1).argmin())
         return (i + u[i]) * self.gap[k]
 
+    def finds(self, k, P):
+        """find for many points at once, each on its own line"""
+        if self.tree is None:
+            from scipy.spatial import cKDTree
+
+            self.tree = cKDTree(np.c_[self.X, 1e6 * self.of])
+        i = self.tree.query(np.c_[P, 1e6 * np.asarray(k)])[1] - self.first[k]
+        last = np.rint(self.last[k] / self.gap[k]).astype(int)
+        best, far = None, None
+        for a in (np.maximum(i - 1, 0), np.minimum(i, last - 1)):  # the nearest of the points 2.5 mm apart, and the pieces on both sides of it
+            A = self.X[self.first[k] + a]
+            d = self.X[self.first[k] + a + 1] - A
+            u = np.clip(((P - A) * d).sum(1) / ((d * d).sum(1) + 1e-9), 0, 1)
+            g = np.linalg.norm(A + u[:, None] * d - P, axis=1)
+            best, far = (a + u, g) if best is None else (np.where(g < far, a + u, best), np.minimum(g, far))
+        return best * self.gap[k]
+
     def bends(self, k, u, reach=8.0):
         i, f = self.cell(np.array([k, k]), np.array([u - reach, u + reach]))
         t = self.turn[i] + f * (self.turn[i + 1] - self.turn[i])
         return float(t[1] - t[0])
 
 
-def relax(P, quads, on_line, curves, middle, rounds=90, still=()):
+FRONT = 1.7  # how much more the first row along an edge weighs than the squares behind it
+FLOW = 0.7  # how much of the way to the edges' own direction a square is turned, against the way it lies in already
+
+
+def upright(X, Q, N, held, along_, pairs, back, middle=(), rounds=40, even=0.35, lines=(), aim=None):
+    """All squares set upright at once. Pushing each point a little towards its neighbours never moves a long strip whose two edges have slipped against each other: that takes one shift of the whole row.
+    So the best rectangle is found for every square by itself, and then all points for all rectangles in one system (local and global, Bouaziz 2012, Sorkine 2007).
+    The rectangle lies along the edges of the panel, not as the square happens to lie: a whole field of squares can be upright and still cross the panel askew. along.py says which way that is.
+
+    held: points that stay. along_: {point: way it can slide}. pairs: (point, neighbour, neighbour) that want even steps. back: brings moved points home to their lines and sheets"""
+    from scipy.sparse import csr_matrix, identity
+    from scipy.sparse.linalg import splu
+
+    n, m = len(X), len(Q)
+    # what every point may do: slide along its line, or move within its sheet
+    rows, cols, vals, k = [], [], [], 0
+    ref = np.eye(3)[np.abs(N).argmin(1)]
+    A_ = np.cross(N, ref)
+    A_ /= np.linalg.norm(A_, axis=1)[:, None] + 1e-12
+    B_ = np.cross(N, A_)
+    for v in range(n):
+        for d in () if held[v] else (along_[v],) if v in along_ else (A_[v], B_[v]):
+            rows += [3 * v, 3 * v + 1, 3 * v + 2]
+            cols += [k] * 3
+            vals += d.tolist()
+            k += 1
+    if not k:
+        return X
+    G = csr_matrix((vals, (rows, cols)), (3 * n, k))
+    # each corner against the middle of its square
+    r = np.repeat(np.arange(4 * m), 4)
+    c = np.repeat(Q, 4, axis=0).ravel()
+    w = np.tile((np.eye(4) - 0.25).ravel(), m)
+    S = csr_matrix((w, (r, c)), (4 * m, n))
+    E = csr_matrix((np.tile([1.0, -0.5, -0.5], len(pairs)), (np.repeat(np.arange(len(pairs)), 3), pairs.ravel())), (len(pairs), n))
+    from scipy.sparse import diags, kron, vstack
+
+    # a row crosses the middle of the car square, or both halves meet in a kink there
+    by = edges_of(Q.tolist())
+    cross = [(a, b) if a in middle else (b, a) for a, b in by if (a in middle) != (b in middle)] if middle else []
+    cross = [(v, w) for v, w in cross if v in along_]
+    D = csr_matrix((np.concatenate([[*(-along_[v]), *along_[v]] for v, _ in cross]) if cross else [], (np.repeat(np.arange(len(cross)), 6), np.array([[3 * v, 3 * v + 1, 3 * v + 2, 3 * w, 3 * w + 1, 3 * w + 2] for v, w in cross], int).ravel())), (len(cross), 3 * n))
+    front = course.first_rows(Q, lines)  # the row beside an edge keeps one width from end to end. What has to give does so further in
+    wish = np.array([aim.get(e, np.nan) for e in course.first_rows(Q, lines, edges=True)]) if aim else None
+    evenly = course.widths(*front, aim=wish)
+    heavy = np.ones(m)
+    if len(front[0]):
+        heavy[front[0]] = FRONT
+    edge_ = {int(v) for a, b in by if (a, b) in lines or len(by[a, b]) == 1 for v in (a, b)} if len(front[0]) else set()
+    loose = np.array([0.3 if int(v) not in edge_ and (int(a) in edge_) != (int(b) in edge_) else 1.0 for v, a, b in pairs])  # a strip two rows wide is shared by both
+    M = vstack([kron(diags(np.repeat(heavy, 4)) @ S, identity(3)), even * kron(diags(loose) @ E, identity(3)) if len(pairs) else even * kron(E, identity(3)), 1.5 * D]).tocsr()
+    H = M @ G
+    solve = splu((H.T @ H + 1e-3 * identity(k)).tocsc()).solve
+    way, _sure = course.field(X, Q, lines) if FLOW else (None, None)
+    askew = lambda Y: float(((course.off(Y, Q, way) / 45) ** 2).sum()) * FLOW if FLOW else 0.0
+    def rows_off(Y):
+        """How far the first rows are from the one width they should have"""
+        if not len(front[0]):
+            return 0.0
+        q = Y[Q]
+        u, v = (q[:, 1] - q[:, 0] + q[:, 2] - q[:, 3]) / 2, (q[:, 3] - q[:, 0] + q[:, 2] - q[:, 1]) / 2
+        lu, lv = (np.linalg.norm(x, axis=1)[:, None] + 1e-9 for x in (u, v))
+        return 0.5 * float((np.log(np.concatenate(evenly(lu, lv)) / np.concatenate((lu, lv))) ** 2).sum())
+
+    worst = squareness(X, Q)
+    lean = lambda s, Y: askew(Y) + rows_off(Y) + float((np.clip(1 - s, 0, 2) ** 2).sum()) + 0.02 * float(((D @ Y.ravel()) ** 2).sum()) / (np.linalg.norm(X[Q[:, 0]] - X[Q[:, 1]], axis=1).mean() ** 2 + 1e-9)
+    cost = lean(worst, X)
+    for _ in range(rounds):
+        q = X[Q]
+        u, v = (q[:, 1] - q[:, 0] + q[:, 2] - q[:, 3]) / 2, (q[:, 3] - q[:, 0] + q[:, 2] - q[:, 1]) / 2
+        lu, lv = np.linalg.norm(u, axis=1)[:, None] + 1e-9, np.linalg.norm(v, axis=1)[:, None] + 1e-9
+        a, b = u / lu, v / lv
+        s, d = a + b, a - b
+        s, d = s / (np.linalg.norm(s, axis=1)[:, None] + 1e-9), d / (np.linalg.norm(d, axis=1)[:, None] + 1e-9)
+        a, b = (s + d) / np.sqrt(2), (s - d) / np.sqrt(2)
+        if FLOW:
+            n_ = np.cross(a, b)
+            a = a + FLOW * (course.nearest(a, n_, way) - a)
+            a /= np.linalg.norm(a, axis=1)[:, None] + 1e-9
+            b = np.cross(n_, a)
+        lu, lv = evenly(lu, lv)
+        a, b = a * lu / 2, b * lv / 2
+        goal = (np.stack([-a - b, a - b, a + b, b - a], 1) * heavy[:, None, None]).reshape(-1, 3)
+        rest = np.r_[goal.ravel(), np.zeros(3 * len(pairs) + len(cross))] - M @ X.ravel()
+        go = (G @ solve(H.T @ rest)).reshape(-1, 3)
+        short = np.full(n, np.inf)
+        edge = np.linalg.norm(q - np.roll(q, -1, 1), axis=2)
+        for j in range(4):
+            np.minimum.at(short, Q[:, j], np.minimum(edge[:, j], edge[:, j - 1]))
+        go *= np.minimum(1.0, 0.5 * short / np.maximum(np.linalg.norm(go, axis=1), 1e-9))[:, None]
+        for share in (1.0, 0.5, 0.25):
+            Y = back(X + share * go)
+            now = squareness(Y, Q)
+            for _ in range(4):  # whatever would be folded by this stays where it was
+                bad = (now < 0.2) & (now < worst - 1e-4)
+                if not bad.any():
+                    break
+                stay = np.unique(Q[bad])
+                Y[stay] = X[stay]
+                now = squareness(Y, Q)
+            got = lean(now, Y)
+            if not ((now < 0.2) & (now < worst - 1e-4)).any() and got < cost - 1e-4:
+                break
+        else:
+            break
+        done = cost - got < 0.002 * cost
+        X, worst, cost = Y, now, got
+        if done:
+            break
+    return X
+
+
+def relax(P, quads, on_line, curves, middle, rounds=90, still=(), size=None, creases=None):
     """Every square turns towards a rectangle, every row towards equal steps. The sheet itself stays where it is."""
+    size_ = size
     P, Q = np.asarray(P, float), np.asarray(quads, int)
     n = len(P)
     topo = net.Topology(Q, n)
@@ -610,7 +784,7 @@ def relax(P, quads, on_line, curves, middle, rounds=90, still=()):
     steps, beside_, line_of = {}, defaultdict(list), {k: i for i, k in enumerate(known)}
     for a, b in on_line:
         beside_[int(a)].append(int(b)), beside_[int(b)].append(int(a))
-    pace = Pace([curves[k] for k in known], usual_step(P, Q))
+    pace = Pace([curves[k] for k in known], size if isinstance(size, dense.Wide) else usual_step(P, Q))
     for v, found in names.items():
         both = [curves[k] for k in found if k in curves]
         if len(found) != 1 or degree[v] != 2 or not both or v in middle:
@@ -651,6 +825,28 @@ def relax(P, quads, on_line, curves, middle, rounds=90, still=()):
     tri = net.triangles(Q)
     from scipy.spatial import cKDTree
     search = cKDTree(P[tri].mean(1)) if len(inside) else None
+    if rounds >= 10 and len(slow):
+        ways = pace.place(lk, u_[slow])[1]
+        go_ = {int(v): ways[i] for i, v in enumerate(slow)}
+        for v in middle:
+            two = [w for w in topo.nbr[v] if w in middle]
+            if not hold[v] and len(two) == 2:
+                d = X[two[1]] - X[two[0]]
+                d[1] = 0
+                go_[int(v)] = d / (np.linalg.norm(d) + 1e-9)
+            else:
+                hold[v] = hold[v] or len(two) != 2
+
+        def home(Y):
+            Y = Y.copy()
+            Y[slow] = pace.place(lk, pace.finds(lk, Y[slow]))[0]
+            if search is not None and len(inside):
+                Y[inside] = onto(P, tri, Y[inside], search=search)
+            return Y
+
+        by_crease = course.by_crease(X, on_line, curves, creases, lambda p: dense.at(size_, p[None])[0]) if creases and size_ is not None else None
+        X = upright(X, Q, net.normals(X, Q), hold, go_, pairs, home, middle, lines=on_line, aim=by_crease)
+        u_[slow] = pace.finds(lk, X[slow])
     for turn in range(rounds):
         q = X[Q]
         c = q.mean(1)
@@ -715,6 +911,9 @@ def relax(P, quads, on_line, curves, middle, rounds=90, still=()):
                 u_[slow] = np.where(np.isin(slow, back), us, u_[slow])
         if search is not None and (turn % 6 == 5 or turn == rounds - 1):
             X[inside] = onto(P, tri, X[inside], search=search)
+    if rounds >= 10 and len(slow):  # what went on step by step has let the long rows slip back a little
+        ways = pace.place(lk, u_[slow])[1]
+        X = upright(X, Q, net.normals(X, Q), hold, {**go_, **{int(v): ways[i] for i, v in enumerate(slow)}}, pairs, home, middle, rounds=12, lines=on_line, aim=by_crease)
     for v in slow:
         X[v] = along(slide[v], X[v])
     return X
@@ -825,10 +1024,14 @@ def score(P, quads, on_line=(), sharp=(), owner=None):
 def price(P, quads, owner, size, on_line=None, curves=None):
     """What each panel's squares cost: leaning, too narrow, too long, poles, and corners cut short. The same measure for every way to divide it"""
     P, Q = np.asarray(P, float), np.asarray(quads, int)
-    q = P[Q]
+    q, wide = P[Q], size
+    size = dense.at(size, q.mean(1))
     l = np.linalg.norm(np.roll(q, -1, 1) - q, axis=2) + 1e-9
     w, h = (l[:, 0] + l[:, 2]) / 2, (l[:, 1] + l[:, 3]) / 2
     c = 6 * np.clip(1 - squareness(P, Q), 0, 1.5) ** 2 + 0.4 * np.clip(np.log2(w / size) ** 2, 0, 9) + 0.4 * np.clip(np.log2(h / size) ** 2, 0, 9)
+    c += 3 * (course.off(P, Q, course.field(P, Q, on_line or ())[0]) / 45) ** 2  # and rows that run askew to the edges
+    three, at_edge = course.three_sided(P, Q, on_line or ())
+    c += 2.0 * three + 4.0 * at_edge  # a square that is a triangle to the eye, and right at an edge
     c += 4 * np.clip(-np.log2(l.min(1) / size) - 2.6, 0, 3) ** 2  # an edge a sixth as long as the others or shorter pinches everything around it
     out, who = defaultdict(float), [base(o) for o in owner]
     for o, x in zip(who, c):
@@ -847,14 +1050,14 @@ def price(P, quads, owner, size, on_line=None, curves=None):
     edges = [(e, next(iter(found))) for e, found in (on_line or {}).items() if len(found) == 1 and next(iter(found)) in curves and key(*e) in by]
     known = sorted({n for _, n in edges})
     if known:  # one square that goes round a bend of 90 degrees is a chopped corner, whatever its own angles are
-        pace, at = Pace([curves[n] for n in known], size), {n: i for i, n in enumerate(known)}
+        pace, at = Pace([curves[n] for n in known], wide), {n: i for i, n in enumerate(known)}
         for e, n in edges:
             i, f = pace.cell(np.array([at[n]] * 2), np.array([pace.find(at[n], P[v]) for v in e]))
             t = pace.turn[i] + f * (pace.turn[i + 1] - pace.turn[i])
             over = max(abs(t[1] - t[0]) - 45, 0) / 30
             for g in by[key(*e)] if over else ():
                 out[who[g]] += min(4 * over**2, 16)
-            long = float(np.log2(max(np.linalg.norm(P[e[0]] - P[e[1]]), 1e-6) / size)) - 0.7  # a drawn line is held by its points. One long edge among short ones leaves the metal beside it to itself
+            long = float(np.log2(max(np.linalg.norm(P[e[0]] - P[e[1]]), 1e-6) / dense.at(wide, P[list(e)].mean(0)[None])[0])) - 0.7  # a drawn line is held by its points. One long edge among short ones leaves the metal beside it to itself
             for g in by[key(*e)] if long > 0 else ():
                 out[who[g]] += min(3 * long**2, 16)
     return dict(out)
@@ -928,10 +1131,10 @@ def improve_angles(points, quads, locks, target=0.60, rounds=8):
     return X
 
 
-def weave(P, quads, owner, on_line, curves, size, carve=(), middle_tol=1.0, thin=True, rounds=90, gaps=()):
+def weave(P, quads, owner, on_line, curves, size, carve=(), middle_tol=1.0, thin=True, rounds=90, gaps=(), creases=None):
     """All of it, on one half. Returns the new net and what was done to it"""
     before = score(P, quads, on_line, owner=owner)
-    W = Net(P, quads, owner, on_line, size, curves, gaps)
+    W = Net(P, quads, owner, on_line, size, curves, gaps, creases)
 
     def smooth(rounds):
         X, Q = np.array(W.P), np.array(W.Q)
@@ -941,7 +1144,7 @@ def weave(P, quads, owner, on_line, curves, size, carve=(), middle_tol=1.0, thin
         to = np.full(len(X), -1)
         to[ids] = np.arange(len(ids))
         lines = {key(int(to[a]), int(to[b])): n for (a, b), n in W.line.items() if a in used and b in used}
-        Y = relax(X[ids], to[Q], lines, curves, {int(to[v]) for v in middle}, rounds)
+        Y = relax(X[ids], to[Q], lines, curves, {int(to[v]) for v in middle}, rounds, size=size, creases=creases)
         for i, y in zip(ids, Y):
             W.P[i] = y
 
@@ -957,8 +1160,13 @@ def weave(P, quads, owner, on_line, curves, size, carve=(), middle_tol=1.0, thin
         smooth(rounds // 2)
         if turn == 0:  # a lid goes into a grid that is already in order
             for job in carve:
-                if W.carve(*job):
-                    left.remove(job[0])
+                for more in range(5):
+                    if W.carve(*job):
+                        left.remove(job[0])
+                        smooth(rounds // 3)
+                        break
+                    if more == 4 or not W.room_for(*job[1:]):
+                        break
                     smooth(rounds // 3)
         elif not did:
             break
@@ -1091,12 +1299,12 @@ def stretches(want):
                     yield n, a, b, p, q
 
 
-def balance(nets, curves, gaps, size, middle_tol=1.0, beside=None, banks=(), most=80):
+def balance(nets, curves, gaps, size, middle_tol=1.0, beside=None, banks=(), most=80, creases=None):
     """Both sides of a gap get the same number of squares. A row is added or taken out from edge to edge, or three become one a little way in,
     whichever is cheapest for the net. What a gap needs weighs more than an even step, and less than a net that breaks.
 
     banks: pairs of lines with a slim part between them, one row wide. Both sides of it need the same steps too"""
-    nets = [Net(X, Q, own, lines, size, curves, gaps) for X, Q, own, lines, _ in nets]
+    nets = [Net(X, Q, own, lines, size, curves, gaps, creases) for X, Q, own, lines, _ in nets]
     did = 0
 
     def tidy(W, rounds):
@@ -1105,7 +1313,7 @@ def balance(nets, curves, gaps, size, middle_tol=1.0, beside=None, banks=(), mos
         to = np.full(len(X), -1)
         to[ids] = np.arange(len(ids))
         lines = {key(int(to[a]), int(to[b])): n for (a, b), n in W.line.items() if to[a] >= 0 and to[b] >= 0}
-        for i, y in zip(ids, relax(X[ids], to[Q], lines, curves, {int(to[v]) for v in W.rim if abs(X[v, 1]) <= middle_tol}, rounds)):
+        for i, y in zip(ids, relax(X[ids], to[Q], lines, curves, {int(to[v]) for v in W.rim if abs(X[v, 1]) <= middle_tol}, rounds, size=size, creases=creases)):
             W.P[i] = y
 
     while did < most:
@@ -1121,13 +1329,17 @@ def balance(nets, curves, gaps, size, middle_tol=1.0, beside=None, banks=(), mos
         for W in nets:
             if not any(W.need.values()):
                 continue
-            for how, (win, at) in (("thin", W.thin_place()), ("split", W.split_place()), ("row", W.row_place())):
+            want = frozenset(W.need.items())
+            if getattr(W, "offers", (None,))[0] != want:  # a net that was not touched, with the same wishes, has the same to offer
+                W.offers = want, (("thin", W.thin_place()), ("split", W.split_place()), ("row", W.row_place()))
+            for how, (win, at) in W.offers[1]:
                 if at is not None and win > best[0]:
                     best = (win, W, (how, at))
         if best[1] is None:
             break
         W, (how, at) = best[1:]
         W.thin() if how == "thin" else W.split() if how == "split" else W.row(*at)
+        W.offers = (None,)
         tidy(W, 10)
         did += 1
     out = []
@@ -1143,20 +1355,20 @@ def balance(nets, curves, gaps, size, middle_tol=1.0, beside=None, banks=(), mos
     return out
 
 
-def match(nets, curves, gaps, middle_tol=1.0, beside=None, banks=()):
+def match(nets, curves, gaps, middle_tol=1.0, beside=None, banks=(), size=None, creases=None):
     """Both sides of a gap: between two corners with the same number of points on either side they come to stand face to face.
 
     beside: {line: edges as pairs of points} of parts that are finished. They stay, and this net comes to them"""
     P = [np.array(n[0]) for n in nets]
     want = along_gaps(P, [n[3] for n in nets], curves, gaps, beside, banks)
-    still, same, whole, pairs = defaultdict(set), 0, 0, []
+    still, same, whole, pairs, ways, straight = defaultdict(set), 0, 0, [], {}, {}
     rims = []
     for k, (_, Q, *_r) in enumerate(nets):
         rim = {v for e, f in edges_of(Q.tolist()).items() if len(f) == 1 for v in e}
         rims.append({v for v in rim if abs(P[k][v, 1]) <= middle_tol})
 
     def settle(k, X, hold, rounds):
-        return relax(X, nets[k][1], nets[k][3], curves, rims[k], rounds, hold)
+        return relax(X, nets[k][1], nets[k][3], curves, rims[k], rounds, hold, size=size, creases=creases)
 
     def carried(k, X):
         """What lies behind a moved edge goes along, less and less the further away it is"""
@@ -1178,7 +1390,13 @@ def match(nets, curves, gaps, middle_tol=1.0, beside=None, banks=()):
         near = np.isin(Q, list(ids)).any(1)
         near = np.isin(Q, np.unique(Q[near])).any(1)
         old, new = squareness(P[k], Q[near]), squareness(X, Q[near])
-        return new.min() < min(old.min(), 0.3) - 0.05 or new.mean() < old.mean() - 0.12
+        if new.min() < min(old.min(), 0.3) - 0.05 or new.mean() < old.mean() - 0.12:
+            return True
+        if k not in ways:  # points face to face are worth a little lean, not rows that cross the panel. A tail lamp between three finished parts ended up in diamonds
+            ways[k] = course.field(P[k], Q, nets[k][3])[0]
+            straight[k] = course.off(P[k], Q, ways[k])
+        turn = course.off(X, Q, ways[k])
+        return turn.mean() > max(straight[k].mean() + 5, 11)
 
     def moves(n, a, b, p, q):
         """Who has to go where along one stretch: {net: {point: place}}, and how many pairs that makes"""

@@ -123,6 +123,32 @@ class Converge(unittest.TestCase):
         self.assertEqual([i["code"] for i in report["issues"]], ["NOTHING_BETTER"])
 
 
+class Relaid(unittest.TestCase):
+    def test_parts_that_came_out_badly_get_other_squares(self):
+        """Same lines, a net of its own for every part that folded. No photo is asked in between, and in the end the plan names all nets and asks for none anew"""
+        asked = []
+
+        class Weaver(Shop):
+            def __call__(self, action, spec, folder):
+                if action != "live":
+                    return super().__call__(action, spec, folder)
+                plan = json.loads(Path(spec).read_text())
+                asked.append((plan.get("anew"), len(plan.get("net", ()))))
+                assert all((Path(spec).parent / x / "net.npz").exists() for x in plan.get("net", ()))
+                out = super().__call__(action, spec, folder)
+                bad = 3 if len(asked) == 1 else 1 if plan.get("anew") else 0
+                out["issues"] = [dict(code="SHEET_CRUMPLED", severity="FAIL", where="Shelf")] * bad
+                (Path(folder) / "net.npz").write_bytes(b"x")
+                (Path(folder) / "report.json").write_text(json.dumps(out))
+                return out
+
+        shop = Weaver()
+        report, _ = Converge.go(self, shop, rounds=1, moves=[["squares"]], lay=3)
+        self.assertEqual(asked, [(None, 0), ("hurt", 1), ("hurt", 2), ("hurt", 3), (None, 4)])
+        self.assertEqual(shop.calls.count("witness"), 2)
+        self.assertTrue(report["rounds"][1]["kept"], report["rounds"])
+
+
 class Stopped(unittest.TestCase):
     def test_a_command_the_system_killed_runs_again(self):
         """Out of memory says nothing about the car. Once more, and only then is the round lost"""

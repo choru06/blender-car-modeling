@@ -34,6 +34,7 @@ Usually nothing has to be set. When something is wrong:
 | certain | certain.json of `adjust`: how well each line point is known, every way on its own. Used while lines are still being settled |
 | sheets | Name the panels that are one surface, when `live` put them together wrongly. The names are free |
 | over | What a sheet is a height over: side, top, flat, or belt, a ring around the car for sheets that turn a corner |
+| mirror | Curves along which the paint mirrors a known height, found by `mirror`, see below |
 | step_mm | Distance of its numbers, along and up. Smaller only for small, strongly curved parts |
 | light | How much photos may bend it, 0 to 1. Low for small sheets: they mirror their neighbours |
 | photo_mm | How firmly lines stay in the photos |
@@ -57,3 +58,22 @@ Usually nothing has to be set. When something is wrong:
 - Two surfaces that only look alike are two sheets: a ledge under a lamp and the wing in front of it, a chamfer and the block it runs around.
 - Level lines alone pull a sheet to the wrong depth. Solve their corners first with [joints](strokes.md).
 - Judge with held out photos. A setting that lowers their error is right, one that only looks calmer may have ironed out the design.
+
+## The paint is a mirror: `mirror`
+
+Lines say where a face ends, not how it bends in between. A bumper face drawn between four good lines came out bent on 570 mm where the car has 3,800. What it mirrors tells: the horizon in the paint shows where the metal faces level, and it runs along the whole car.
+
+~~~json
+{"body": "body7", "cameras": "cameras.json", "images": "request.json", "faces": {"front door": ["DoorF*"], "bumper": ["Block"]}, "views": ["P3", "P5"], "most": 8}
+~~~
+
+`mirror mirror.json seen` lays every face flat out of every photo, pulls its light apart and follows the edges in what it mirrors. Look at mirrors.jpg: the numbered curves have to run along a reflection, not along a crease or the image of the next car. may_be says whether a curve looks like the horizon, a tree top or the foot of something. Write the good ones to the plan:
+
+~~~json
+"surface": {"mirror": {"bumper horizon": {"photo": "P3", "panels": ["Block"], "px": [[812, 604], [840, 603], [871, 603]], "up_deg": 0, "sure_deg": 0.5},
+                       "foot of the hedge": {"photo": "P5", "panels": ["DoorF*"], "px": [[410, 520], [470, 522], [533, 525]], "up_deg": null}}}
+~~~
+
+up_deg is the height over the horizon, 0 for the foot of far trees or the end of a flat road. null: nobody knows how high it is, only that it runs level. Then the height is worked out along with the metal. "side": "over" or "under" where only a bound is known. mirrors in report.json says how far each curve was from true before and after, in degrees. Compare the waves of both bodies: a mirror that makes a face worse was read wrongly.
+
+`plain`, for surface as a whole or for one of its sheets, may also be a number: how loudly a small face insists on bending one way only. 1 is usual.

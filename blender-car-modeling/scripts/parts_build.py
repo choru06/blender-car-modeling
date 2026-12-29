@@ -7,7 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bpy
 
-src, data, dst = sys.argv[sys.argv.index("--") + 1 :][:3]
+src, data, dst, *metal = sys.argv[sys.argv.index("--") + 1 :]
 bpy.ops.wm.open_mainfile(filepath=src)
 D = json.loads(Path(data).read_text(encoding="utf8"))
 # colour, metal, roughness, clear (0..1), glow
@@ -48,6 +48,13 @@ def material(n):
 
 
 body = bpy.data.objects["Body"]
+if metal:  # the same body with all its small squares wherever something is let in
+    from live_build import metal_of
+
+    old = body.data
+    body.data = metal_of(metal[0])
+    bpy.data.meshes.remove(old)
+    body.data.name = "Body"
 for n, v in D["materials"].items():
     mat = bpy.data.materials.get(n) or bpy.data.materials.new(n)
     if isinstance(v, str):

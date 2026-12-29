@@ -50,6 +50,20 @@ Give `frames` local files. It finds the shots, takes the sharpest frame of every
 - Action cameras, wide phone lenses and stabilisers bend lines and change the field of view during a shot. Give every still its own focal length and never use the edge of a wide picture for measuring.
 - Neighbouring frames are one viewpoint. Two frames a few steps apart on the same walk are two viewpoints and do count.
 
+## Places that are drawn wrong without a picture of their own
+
+A photo of the whole car shows a dark band there, and a dark band looks like one face joined to the next. Get a close picture of each before the panels are planned, best at night with the lamps on or with the part open.
+
+| Place | What it really is | What to look for |
+| --- | --- | --- |
+| Number plate below a tailgate | Two parts that do not touch. The tailgate ends in a lip whose underside runs 50 to 90 mm into the car. The floor of the recess ends lower and further in, rolls over and goes in below it. Between them is an open dark slot | The plate lamps in the slot, at night. A photo from a low place. The tailgate open |
+| Upper edge of a rear bumper | A shelf that goes on below the tailgate, not an edge beside it | Tailgate open, bumper off the car |
+| Bonnet at the grille and the lamps | The bonnet ends in a hem and the upper grille runs back below it | Bonnet open |
+| Foot of the windscreen | Bonnet, a hollow with the wipers, then glass, at three depths | From above, wipers in service position |
+| Wheel arch | The moulding turns in and a liner starts behind it | Wheel off |
+
+Something flat of a known size in the photos is a ruler and a level. A number plate (520 by 110 mm in Europe and on most Korean cars, 335 by 170 or 335 by 155 on the short Korean ones) measured in three photos with solved cameras gives its place within 3 mm and its lean within 2 degrees. The floor behind it is 8 to 12 mm further in. Lay each photo flat on one common plane first, see `plumb`: what lies on the plane keeps its place in all of them, what lies deeper slides to the side by its depth times the tangent of the angle you look from. The two plate lamps give the depth of the slot the same way.
+
 ## When something is unclear during the work
 
 Stop and look for it before you estimate it. Pass the current reports to `gather`:

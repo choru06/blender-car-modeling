@@ -30,6 +30,8 @@ def at_level(k):
                 m.levels = min(k, m.render_levels) if ob is not body else k
             elif m.type == "BEVEL" and ob is not body:
                 m.show_viewport = k > 0
+            elif m.name.startswith("Fillet"):  # a car seen from afar keeps its edges and no roll
+                m.show_viewport = k > 1
     cut = body.modifiers.get("Parting lines")
     if cut:
         cut.show_viewport = True
@@ -88,6 +90,31 @@ def home(name, y):
     return ("Body", "")
 
 
+def rougher(me, level):
+    """The body with only those rows of squares that thrift.py left for this level. Many small squares become one where all of them are there"""
+    n = len(me.polygons)
+    total = np.empty(n, "i")
+    me.polygons.foreach_get("loop_total", total)
+    if level > 1 or (total != 4).any():
+        return me
+    get = lambda name: (lambda x: (me.attributes[name].data.foreach_get("value", x), x)[1])(np.empty(n, "i"))
+    field, cell, span, rows = get("field"), get("cell"), get("span"), get(f"rows{max(level, 0)}")
+    a, b, wa, wb = cell % 64, cell // 64, span % 64, span // 64
+    lo, hi, inside = np.zeros((n, 2), "i"), np.full((n, 2), 8, "i"), np.ones(n, bool)
+    for k in range(1, 8):  # the rows that stay on both sides of every square
+        for d, (at, wide) in enumerate(((a, wa), (b, wb))):
+            on = (rows >> (k + 9 * d)) & 1 == 1
+            lo[:, d] = np.where(on & (at >= k), k, lo[:, d])
+            hi[:, d] = np.where(on & (at + wide <= k), np.minimum(hi[:, d], k), hi[:, d])
+            inside &= ~(on & (at < k) & (at + wide > k))
+    _, group = np.unique(np.c_[field, lo], axis=0, return_inverse=True)
+    group = group.ravel()
+    whole = np.bincount(group, wa * wb) == np.bincount(group, (hi - lo).prod(1)) / np.bincount(group)
+    whole &= np.bincount(group, ~inside) == 0  # where something was cut out of the body the small squares stay
+    corner = lambda x, y: np.flatnonzero(((a == lo[:, 0]) if x else (a + wa == hi[:, 0])) & ((b == lo[:, 1]) if y else (b + wb == hi[:, 1])))
+    return merged(me, group, whole, [corner(1, 1), corner(1, 0), corner(0, 0), corner(0, 1)])
+
+
 def coarser(me, step):
     """The finished body with only every second, fourth or eighth row of its squares. The points that stay do not move and keep their way out, so outline, gaps and light stay the same"""
     n = len(me.polygons)
@@ -95,28 +122,37 @@ def coarser(me, step):
     me.polygons.foreach_get("loop_total", total)
     if step < 2 or "field" not in me.attributes or (total != 4).any():
         return me
-    Q, field, cell, own, mat = np.empty(4 * n, "i"), *(np.empty(n, "i") for _ in range(4))
-    me.loops.foreach_get("vertex_index", Q)
-    for name, x in (("field", field), ("cell", cell), ("panel", own)):
-        me.attributes[name].data.foreach_get("value", x)
-    kind = np.zeros(n, "i")
-    if "kind" in me.attributes:
-        me.attributes["kind"].data.foreach_get("value", kind)
-    me.polygons.foreach_get("material_index", mat)
-    P, N = np.empty(3 * len(me.vertices), "f"), np.empty(3 * len(me.vertices), "f")
-    me.vertices.foreach_get("co", P), me.attributes["custom_normal"].data.foreach_get("vector", N)
-    Q, P, N, a, b = Q.reshape(-1, 4), P.reshape(-1, 3), N.reshape(-1, 3), cell % 64, cell // 64
+    field, cell = np.empty(n, "i"), np.empty(n, "i")
+    me.attributes["field"].data.foreach_get("value", field), me.attributes["cell"].data.foreach_get("value", cell)
+    a, b = cell % 64, cell // 64
     _, group, count = np.unique(np.stack([field, a // step, b // step], 1), axis=0, return_inverse=True, return_counts=True)
     group = group.ravel()
     lo_a, hi_a, lo_b, hi_b = (np.full(len(count), x) for x in (99, -1, 99, -1))
     np.minimum.at(lo_a, group, a), np.maximum.at(hi_a, group, a), np.minimum.at(lo_b, group, b), np.maximum.at(hi_b, group, b)
     whole = count == (hi_a - lo_a + 1) * (hi_b - lo_b + 1)  # where something was cut out of the body the small squares stay
-    new, first = np.zeros((len(count), 4), "i"), np.zeros(len(count), "i")
-    for k, (x, y) in enumerate(((lo_a, lo_b), (lo_a, hi_b), (hi_a, hi_b), (hi_a, lo_b))):
-        i = np.flatnonzero((a == x[group]) & (b == y[group]))
-        new[group[i], k] = Q[i, k]
+    return merged(me, group, whole, [np.flatnonzero((a == x[group]) & (b == y[group])) for x, y in ((lo_a, lo_b), (lo_a, hi_b), (hi_a, hi_b), (hi_a, lo_b))])
+
+
+def merged(me, group, whole, corners):
+    """One square for every whole group. corners: the small square in each corner of its group, in the order a square counts its points"""
+    n = len(me.polygons)
+    Q, own, mat, kind = np.empty(4 * n, "i"), np.empty(n, "i"), np.empty(n, "i"), np.zeros(n, "i")
+    me.loops.foreach_get("vertex_index", Q)
+    me.attributes["panel"].data.foreach_get("value", own)
+    if "kind" in me.attributes:
+        me.attributes["kind"].data.foreach_get("value", kind)
+    me.polygons.foreach_get("material_index", mat)
+    at = me.attributes["custom_normal"]
+    P, N = np.empty(3 * len(me.vertices), "f"), np.empty(3 * len(at.data), "f")
+    me.vertices.foreach_get("co", P), at.data.foreach_get("vector", N)
+    Q, P, N = Q.reshape(-1, 4), P.reshape(-1, 3), N.reshape(-1, 3)
+    N = N.reshape(-1, 4, 3) if at.domain == "CORNER" else N[Q]  # at a plain edge each side of it has a way of its own
+    new, first, way = np.zeros((len(whole), 4), "i"), np.zeros(len(whole), "i"), np.zeros((len(whole), 4, 3), "f")
+    for k, i in enumerate(corners):
+        new[group[i], k], way[group[i], k] = Q[i, k], N[i, k]
         first[group[i]] = i
     rest = np.flatnonzero(~whole[group])
+    way = np.vstack([way[whole], N[rest]])
     Q, src_ = np.vstack([new[whole], Q[rest]]), np.r_[first[whole], rest]
     used, Q = np.unique(Q, return_inverse=True)
     out = bpy.data.meshes.new(me.name)
@@ -131,7 +167,7 @@ def coarser(me, step):
     out.polygons.foreach_set("use_smooth", np.ones(len(src_), bool))
     out.attributes.new("panel", "INT", "FACE").data.foreach_set("value", own[src_])
     out.attributes.new("kind", "INT", "FACE").data.foreach_set("value", kind[src_])
-    out.attributes.new("custom_normal", "FLOAT_VECTOR", "POINT").data.foreach_set("vector", N[used].ravel())
+    out.attributes.new("custom_normal", "FLOAT_VECTOR", "CORNER").data.foreach_set("vector", way.ravel())
     return out
 
 
@@ -140,7 +176,9 @@ def build(level):
     at_level(level)
     bags = {}
     me = frozen(body)
-    if "cell" in me.attributes:  # squares per field of the cage tell how fine the finish was
+    if "span" in me.attributes:
+        me = rougher(me, level)
+    elif "cell" in me.attributes:  # squares per field of the cage tell how fine the finish was
         cells = np.empty(len(me.polygons), "i")
         me.attributes["cell"].data.foreach_get("value", cells)
         me = coarser(me, max(1, (cells.max() // 64 + 1) >> level))

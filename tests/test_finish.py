@@ -522,6 +522,20 @@ class Seats(unittest.TestCase):
         np.testing.assert_allclose(np.sort(frame(r)[:, 2]), np.sort(frame(flat)[:, 2]), atol=1e-4)  # one solve for all edges leaves some millionths
 
 
+class Pane(unittest.TestCase):
+    def test_a_folded_corner_grows_no_horn(self):
+        """One point of a pane faces sideways, as in a corner where the net had folded. It goes back into the bowl like the others"""
+        x, y = np.meshgrid(np.linspace(-300, 300, 25), np.linspace(-200, 200, 17))
+        P = np.stack([x.ravel(), y.ravel() + 700, -(x.ravel() ** 2) / 4000 - y.ravel() ** 2 / 3000], 1)
+        rim = (np.abs(P[:, 0]) > 299) | (np.abs(P[:, 1] - 700) > 199)
+        P[rim, 2] += 3
+        N = np.tile([0.0, 0, 1], (len(P), 1))
+        N[0], N[-1] = [0.995, 0, 0.1], [0, -0.6, -0.8]
+        back, _ = finish.seat(P, N, rim, 12.0)
+        self.assertLess(np.abs(back).max(), 25)
+        self.assertGreater(back[rim].min(), -1)
+
+
 class Strength(unittest.TestCase):
     def piece(self, **k):
         return dict(dict(at_mm=50, model_deg=10.0, lacks_deg=0.0, unsure_deg=2.0, photos=5), **k)

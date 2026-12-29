@@ -8,7 +8,7 @@ from quality import check
 
 OPS = {
     "connect": {"line", "to", "how", "up_to_mm"}, "move": {"line", "by_mm", "at", "reach_mm"}, "through": {"line", "point_mm", "reach_mm"}, "trim": {"line", "to"},
-    "smooth": {"line", "points"}, "offset": {"line", "name", "by_mm"}, "set": {"line", "points_mm"}, "remove": {"line"}, "form": {"lines", "trust", "most_mm", "seen_along", "points_mm", "bends", "one_way"},
+    "smooth": {"line", "points"}, "offset": {"line", "name", "by_mm"}, "set": {"line", "points_mm"}, "remove": {"line"}, "form": {"lines", "trust", "most_mm", "seen_along", "points_mm", "bends", "one_way"}, "open": {"line", "from", "to_mm"},
 }  # fmt: skip
 
 
@@ -68,6 +68,27 @@ def extend(X, end, p, into=None):
     H = (2 * t**3 - 3 * t**2 + 1) * a + (t**3 - 2 * t**2 + t) * u * L + (3 * t**2 - 2 * t**3) * p + (t**3 - t**2) * v * L
     Y = np.vstack([Y, H])
     return Y if end == -1 else Y[::-1]
+
+
+def opened(A, B, end, to):
+    """Two lines that run into a needle, held at least so far apart at that end: each gives way by half, and further along, where they are that wide apart by themselves, nothing moves"""
+
+    def way(X, Y):
+        foot = np.array([near(Y, p)[0] for p in X])
+        gap = X - foot
+        w = np.linalg.norm(gap, axis=1)
+        s = measure(X)
+        s = s if np.linalg.norm(X[0] - A[end]) < np.linalg.norm(X[-1] - A[end]) else s[-1] - s
+        order = np.argsort(s)
+        wide = np.flatnonzero(w[order] > 2.2 * to)
+        reach = s[order][wide[0]] if len(wide) else s.max()
+        lack, ease = to - w, np.clip((reach - s) / (0.6 * reach + 1e-9), 0, 1)
+        give = 0.5 * (lack + np.sqrt(lack**2 + (0.4 * to) ** 2)) * ease**2 * (3 - 2 * ease)
+        k = max(3, len(X) // 20)  # one calm way out, not one for every point
+        soft = np.stack([np.convolve(np.pad(c, k, "edge"), np.ones(2 * k + 1) / (2 * k + 1), "valid") for c in (gap / np.maximum(w, 1e-6)[:, None]).T], 1)
+        return X + (give / 2 / np.maximum(np.linalg.norm(soft, axis=1), 1e-6))[:, None] * soft
+
+    return way(A, B), way(B, A)
 
 
 def resample(X):
@@ -185,6 +206,15 @@ def apply(C, ops, nodes=None):
         check(op in OPS, f"edit {k + 1}: op is one of " + ", ".join(sorted(OPS)))
         extra = set(o) - OPS[op] - {"op", "why"}
         check(not extra, f"edit {k + 1}: {op} does not know " + ", ".join(sorted(extra)))
+        if op == "open":
+            a, e = end_of(o["line"], C)
+            b, to = str(o["from"]), float(o["to_mm"])
+            check(b in C and b != a, f"edit {k + 1}: open needs the other line of the strip in from")
+            check(3 <= to <= 90, f"edit {k + 1}: to_mm from 3 to 90. More than one row of squares is another strip")
+            new = opened(C[a], C[b], e, to)
+            for n, X in zip((a, b), new):
+                rows += [dict(r, edit=k + 1, op=op) for r in apply(C, [dict(op="set", line=n, points_mm=X.tolist())], nodes)]
+            continue
         if op == "form":
             rows += [dict(edit=k + 1, op=op, line=n, moved_mm=mm) for n, mm in one_form(C, o, nodes).items()]
             continue
@@ -302,6 +332,25 @@ def apply(C, ops, nodes=None):
             far = float(np.linalg.norm(new - old, axis=1).max()) if old is not None and len(old) == len(new) else None
             rows.append(dict(edit=k + 1, op=op, line=name, moved_mm=None if far is None else round(far, 1), took_along=taken))
     return rows
+
+
+def joined(C, names, touch=0.5, reach=12.0):
+    """Shut lines go on into each other: a panel that comes off is cut out all the way round. One that stops just short of the next line is drawn on to it. Changes C, returns what was done"""
+    told = []
+    for n in names:
+        X = np.asarray(C[n], float)
+        if np.linalg.norm(X[0] - X[-1]) < 1:
+            continue
+        for e, side in ((0, "start"), (-1, "end")):
+            p = X[e]
+            if abs(p[1]) < 2:
+                continue
+            q, gap, m = min(((*near(Y, p)[:2], k) for k, Y in C.items() if k != n and not k.startswith(("F_", "C_"))), key=lambda h: h[1], default=(None, 1e9, ""))
+            if touch < gap <= reach:
+                X = pull(X, e, q, max(80.0, 8 * gap))
+                told.append(dict(end=f"{n}@{side}", to=m, gap_mm=round(gap, 1)))
+        C[n] = X
+    return told
 
 
 def loose(C, fades, tol=3.0, skip=("F_", "C_"), extra=None):

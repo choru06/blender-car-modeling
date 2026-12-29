@@ -11,6 +11,7 @@ from scipy.spatial import cKDTree
 import edit
 import fairing
 import shell_net as net
+import thrift
 from quality import check, flag, read, result, write
 
 KINDS = {}
@@ -88,7 +89,7 @@ class Car:
             V, q, owner = z["control"], z["quads"], np.array([str(o).split("~")[0].split(".")[0] for o in z["owner"]])
             at = {tuple(sorted(map(int, e))): float(w) ** 2 * 10 for e, w in zip(z["sharp"], z["strength"])} | {(int(v),): float(s) for v, s in zip(z["pin"], z["pin_steps"])}
         n = len(V)
-        for _ in range(2):
+        for _ in range(2 if len(q) > 5000 else 3):
             M, q, at, *_e = fairing.subdivide(q, n, at)
             V, n, owner = M @ V, M.shape[0], np.repeat(owner, 4)
         self.V, self.Q, self.owner = V, q, owner
@@ -174,6 +175,19 @@ class Car:
         check(len(obs) > 1 or y is not None, "parts: one photo does not say how far away a point is. Click it in a second one")
         X = np.linalg.lstsq(np.vstack(rows), np.concatenate(rhs), rcond=None)[0]
         return X, max(float(np.linalg.norm(Q @ (X - o))) for o, Q in eyes)
+
+    def on(self, P, k=10, rounds=3):
+        """These points set down on the skin, each straight below where it stands. Not the mean of the points around: with wide squares they lie now on this side, now on that, and what follows them goes in waves"""
+        P = np.asarray(P, float).copy()
+        for _ in range(rounds):
+            d, i = self.tree.query(P, k=k)
+            w = 1 / (d**2 + (0.5 * d.mean(1, keepdims=True)) ** 2 + 1e-9)
+            w /= w.sum(1, keepdims=True)
+            n = self.N[i] * np.sign((self.N[i] * self.N[i[:, :1]]).sum(2, keepdims=True) + 1e-12)
+            deep = (w * ((P[:, None] - self.X[i]) * n).sum(2)).sum(1)
+            way = (w[..., None] * n).sum(1)
+            P -= deep[:, None] * way / (np.linalg.norm(way, axis=1)[:, None] + 1e-12)
+        return P
 
     def out(self, P, k=12):
         """Which way is out of the skin at these points"""
@@ -406,8 +420,7 @@ def wiper(car, p):
     """pivot, tip: points on the glass (or lines whose ends are used). A cap, an arm that narrows and a blade with its rubber"""
     a, b = (np.asarray(car.line(p[k]) if isinstance(p[k], dict) else p[k], float).reshape(-1, 3)[0] for k in ("pivot", "tip"))
     L = even(np.array([a, b]), 24)
-    _, i = car.tree.query(L, k=6)
-    L = car.X[i].mean(1)
+    L = car.on(L)
     T, S, N = framed(car, L)
     if S[:, 2].mean() < 0:
         S = -S
@@ -879,6 +892,22 @@ def inherited_issue(issue, source):
     return row
 
 
+def small_where_cut(folder, made, dst):
+    """The body has wide squares where it is plain, and a dish or a bowl is let in amid a door. -> the body again with all its small squares round every opening, as a file, or nothing"""
+    cuts = [(np.asarray(m["points"], float), m["faces"]) for m in made if m["material"] == "cutter"]
+    cuts += [(X * [1, -1, 1], f) for (X, f), m in zip(cuts, [m for m in made if m["material"] == "cutter"]) if m["mirror"]]
+    if not cuts or not (folder / "light.npz").is_file():
+        return []
+    with np.load(folder / ("plain.npz" if (folder / "plain.npz").is_file() else "finished.npz"), allow_pickle=False) as f, np.load(folder / "light.npz", allow_pickle=False) as small:
+        z = {k: f[k] for k in f.files}
+        levels = [tuple(x) for x in small["levels"].tolist()] if "levels" in small.files else thrift.LEVELS
+    out = thrift.light(z, levels, thrift.beside(z, cuts))
+    if out is None:
+        return []
+    np.savez(dst / "body.npz", **out[0])
+    return [dst / "body.npz"]
+
+
 def run(src, dst, background):
     spec = read(src)
     check(set(spec) <= {"body", "parts", "materials", "drop", "cover", "cameras", "draft"}, "parts.json holds body, parts, and if needed materials, drop, cover, cameras, draft")
@@ -915,7 +944,7 @@ def run(src, dst, background):
         made += got
     data = dst / "parts_built.json"
     data.write_text(json.dumps(dict(parts=made, materials=spec.get("materials", {}), drop=spec.get("drop", []), cover=spec.get("cover", {}))), encoding="utf8")
-    background("parts_build.py", [folder / "Live.blend", data, dst / "Car.blend"], None)
+    background("parts_build.py", [folder / "Live.blend", data, dst / "Car.blend", *small_where_cut(folder, made, dst)], None)
     quads = sum(len(f) == 4 for m in made for f in m["faces"])
     faces = sum(len(m["faces"]) for m in made)
     report = dict(status=result(issues), scope="Parts bolted to the body, made from detail lines and numbers. Sizes that no photo shows are estimates.", issues=issues,

@@ -67,5 +67,23 @@ class Wheels(unittest.TestCase):
             parts.wheel(self.car, dict(name="W", centre_mm=[-1290, 760, 330], tyre="215/45R18", hub=self.clicks))
 
 
+class Wiper(unittest.TestCase):
+    def test_a_line_set_down_on_wide_squares_runs_calm(self):
+        """Points 22 mm apart on a bent pane. A wiper on it follows the glass, not the points"""
+        u, v = np.meshgrid(np.arange(-300, 301, 22.0), np.arange(-300, 301, 22.0), indexing="ij")
+        R = 1800.0
+        high = lambda x, y: np.sqrt(R**2 - x**2 - y**2) - R + 900
+        car = parts.Car.__new__(parts.Car)
+        car.X = np.c_[u.ravel(), v.ravel(), high(u, v).ravel()]
+        car.N = (car.X - [0, 0, 900 - R]) / R
+        car.tree = parts.cKDTree(car.X)
+        t = np.linspace(-1, 1, 24)[:, None]
+        L = car.on(t * [150.0, 47.0, 0] + [7.0, 3.0, 890.0])
+        self.assertLess(np.abs(L[:, 2] - high(L[:, 0], L[:, 1])).max(), 0.2)
+        side = L[:, :2] @ [-0.299, 0.954]
+        self.assertLess(np.abs(np.diff(side, 2)).max(), 0.1)
+        self.assertLess(np.abs(np.diff(L[:, 2], 2)).max(), 0.25)
+
+
 if __name__ == "__main__":
     unittest.main()

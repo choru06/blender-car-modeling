@@ -32,12 +32,20 @@ e[0].position, e[0].color = 0.42, (0.16, 0.16, 0.16, 1)
 e[1].position, e[1].color = 1.0, ((0.30, 0.32, 0.35, 1) if D.get("floor") else (1.0, 1.0, 1.0, 1))
 for p, c in ((0.495, (0.10, 0.10, 0.11, 1)), (0.53, (0.42, 0.44, 0.47, 1)), (0.68, (0.85, 0.89, 0.95, 1)), *(((0.78, (1.0, 1.0, 1.0, 1)), (0.86, (0.62, 0.65, 0.70, 1)), (0.93, (0.36, 0.38, 0.42, 1))) if D.get("floor") else ())):
     e.new(p).color = c
+if D.get("scene") == "road":  # as most photos are taken: a grey sky, a low dark row of trees, a field and the road. The trees are one thin line, dead straight: where it wriggles on the metal, the metal does
+    while len(e) > 2:
+        e.remove(e[1])
+    # a share of the way from straight down to straight up: 0.5 is the horizon, 0.51 is a bit more than a degree
+    e[0].position, e[0].color = 0.0, (0.15, 0.15, 0.155, 1)
+    e[1].position, e[1].color = 1.0, (0.62, 0.66, 0.72, 1)
+    for p, c in ((0.470, (0.15, 0.15, 0.155, 1)), (0.474, (0.05, 0.052, 0.035, 1)), (0.499, (0.05, 0.055, 0.035, 1)), (0.5005, (0.012, 0.015, 0.012, 1)), (0.511, (0.012, 0.015, 0.012, 1)), (0.513, (0.50, 0.56, 0.64, 1)), (0.60, (0.72, 0.77, 0.84, 1)), (0.75, (0.85, 0.89, 0.95, 1))):
+        e.new(p).color = c
 sun = bpy.data.lights.new("sun", "SUN")
 sun.energy, sun.angle = 1.6, 0.35
 so = bpy.data.objects.new("sun", sun)
 so.rotation_euler = (0.5, 0.35, 0.4)
 S.collection.objects.link(so)
-so.visible_glossy = not D.get("floor")  # a white spot in the middle of a pane hides what is to be looked at
+so.visible_glossy = not D.get("floor") and D.get("scene") != "road"  # a white spot in the middle of a pane hides what is to be looked at
 S.render.engine, S.render.film_transparent = "CYCLES", True
 S.cycles.samples, S.cycles.use_denoising, S.cycles.max_bounces = int(D.get("samples", 12)), True, 5
 S.view_settings.view_transform = "Standard"
@@ -64,7 +72,7 @@ if D.get("floor"):  # the road is dark below the car and shows in its flanks
     m = bpy.data.materials.new("road")
     m.use_nodes = True
     p = m.node_tree.nodes.get("Principled BSDF")
-    p.inputs["Base Color"].default_value, p.inputs["Roughness"].default_value = (0.045, 0.045, 0.047, 1), 0.9
+    p.inputs["Base Color"].default_value, p.inputs["Roughness"].default_value = ((0.17, 0.17, 0.175, 1) if D.get("scene") == "road" else (0.045, 0.045, 0.047, 1)), 0.9
     road.data.materials.append(m)
 for v, c in D["cameras"].items():
     d = bpy.data.cameras.new(v)

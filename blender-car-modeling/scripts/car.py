@@ -363,7 +363,7 @@ def job(a, folder):
             raise ValueError(tool + " uses a fresh output directory")
         from importlib import import_module
         return import_module(tool).run(src, folder, background)
-    if tool in ("aim", "frames", "gather", "snap", "hunt", "wire", "stroke", "joints", "peek", "flow", "zoom", "gloss", "partline", "seed", "fit", "adjust", "outline", "suspect", "settle", "strength", "structure", "witness", "pull", "loops", "delta"):
+    if tool in ("aim", "frames", "gather", "snap", "hunt", "wire", "stroke", "joints", "peek", "flow", "zoom", "gloss", "partline", "seed", "fit", "adjust", "outline", "suspect", "settle", "strength", "structure", "witness", "pull", "loops", "mirror", "plumb", "delta"):
         if any((a.blend, a.trial, a.registration, a.request, a.controls)):
             raise ValueError(tool + " takes one JSON and a fresh output folder")
         from importlib import import_module
@@ -663,6 +663,8 @@ def main():
             "witness",
             "pull",
             "loops",
+            "mirror",
+            "plumb",
             "shots",
             "converge",
             "bench",

@@ -21,9 +21,27 @@ LEAN = 0.12  # a square may lose so much of its shape before the net is laid ane
 STANDS, FEW = 0.05, 0.004  # unless it is one of a few and still far from lying down
 
 
+HURTS = {"SHEET_NICKED": 50.0, "SHEET_CRUMPLED": None, "SHEET_WAVY": None, "SHEET_BLOTCHED": None, "FLOW_ACROSS": 5.0, "SHEET_CROSS": 10.0}  # what a face may have got from its net. None: as many as it turns by, in degrees
+
+
+STRETCH = (1.0, 0.86, 1.14, 0.74, 1.3)  # how much larger or smaller its squares are each time a part is laid again
+
+
+def tried(kept, what, names):
+    """On how many earlier bodies these panels were laid by the same words of the plan already"""
+    count = 0
+    for z in kept:
+        said = json.loads(str(z["said"]))
+        count += said["key"] == what and bool({_base(o) for o in said["owner"]} & set(names))
+    return count
+
+
+CALM = 25.0  # so much hurt on a whole part of the car, see HURTS, and its net is good enough to stay as it is
+
+
 def key(part, carve, detach, ids=None):
     """What a net was laid for. The same words again, and it can stay"""
-    return json.dumps(dict(panels=part["panels"], strips=part.get("strips"), even=round(float(part.get("even_mm") or 0)), carve=carve, detach=sorted(detach)), sort_keys=True)
+    return json.dumps(dict(panels=part["panels"], strips=part.get("strips"), even=(lambda e: f"{e} dense" if part.get("wide") else e)(round(float(part.get("even_mm") or 0))), carve=carve, detach=sorted(detach), **({"guides": part["guides"]} if part.get("guides") or part.get("guides") is False else {})), sort_keys=True)
 
 
 def pack(n, lines, what, apart=()):
@@ -33,7 +51,7 @@ def pack(n, lines, what, apart=()):
     C = {k: np.asarray(n["woven"]["lids"].get(k, lines.curves[k].p), float) for k in names}
     plain = lambda x: x.item() if isinstance(x, np.generic) else x.tolist() if isinstance(x, np.ndarray) else sorted(x) if isinstance(x, (set, frozenset)) else str(x)
     said = dict(key=what, names=names, on=[sorted(n["on_line"][e]) for e in n["on_line"]], owner=[str(o) for o in n["owner"]], apart=list(apart), counts=rows(n), faults=n["faults"], made=sorted(n["names"]),
-                woven={k: v for k, v in n["woven"].items() if k != "lids"}, lids=sorted(n["woven"]["lids"]))  # fmt: skip
+                woven={k: v for k, v in n["woven"].items() if k != "lids"}, lids=sorted(n["woven"]["lids"]), slim=sorted(n.get("slim", ())))  # fmt: skip
     return dict(said=np.array(json.dumps(said, default=plain)), points=np.asarray(n["points"], float), quads=np.asarray(n["quads"], int), edges=np.array(E, int).reshape(-1, 2), sharp=np.asarray(n["sharp"], int).reshape(-1, 2),
                 line=np.vstack([C[k] for k in names]) if names else np.zeros((0, 3)), of=np.concatenate([np.full(len(C[k]), i) for i, k in enumerate(names)]) if names else np.zeros(0, int))  # fmt: skip
 
@@ -173,60 +191,76 @@ def untouched(names, was, now):
     return not own & lies(now, [i for i in now["panels"] if not same(i)])  # a new panel grows on to it: then it is one net with it
 
 
-def follow(kept, what, lines, folds, usual):
+def follow(kept, what, lines, folds, usual, anew=None):
     """The kept nets for the same panels, on the lines as they are now. Every part of the car for itself: the doors keep theirs where only the wing is planned otherwise,
     and where the squares of one body had folded those of the next one are asked.
+    anew: names of panels. The parts they belong to, up to the shut lines around them, are laid again. All others stay as they are, whatever else the plan says about squares.
+    "hurt" among them or instead of them: every part whose metal has not come out well enough on any of the bodies, see CALM
     -> what cage.build would have returned as far as the sheets need it (None if nothing can stay), the panels that have to be laid anew, and why"""
     now, out, why, lost = json.loads(what), [], {}, None
+    asked = [anew] if isinstance(anew, str) else list(anew or ())
+    sore, asked = "hurt" in asked, [p for p in asked if p != "hurt"]
     lost, broken = set(now["panels"]), defaultdict(int)
     same = lambda quads, fs, names: (frozenset(names), len(fs), tuple(np.bincount(np.unique(quads[fs], return_counts=True)[1])))
     for z in kept:
         for names, fs in pieces(z["quads"], np.array(json.loads(str(z["said"]))["owner"], object)) if len(z.get("folded", ())) else ():
             broken[same(z["quads"], fs, names)] += bool(names & set(z["folded"]))
-    for z in kept:
+    offers, proven = [], set()
+    for turn, z in enumerate(kept):
         said = json.loads(str(z["said"]))
         was = json.loads(said["key"])
-        if not set(was["panels"]) & lost:
+        table = z["points"], z["quads"], np.array(said["owner"], object), [tuple(map(int, e)) for e in z["edges"]]
+        offers += [(sum(z.get("hurt", {}).get(i, 0) for i in names), turn, len(offers) + k, z, said, was, table, names, fs) for k, (names, fs) in enumerate(pieces(table[1], table[2]))]
+    for *_order, z, said, was, (P, quads, owner, edges), names, fs in sorted(offers, key=lambda x: x[:3]):  # of several bodies every part takes the net on which its metal came out calmest
+        if not names & lost:
             continue
-        P, quads, owner, edges = z["points"], z["quads"], np.array(said["owner"], object), [tuple(map(int, e)) for e in z["edges"]]
-        for names, fs in pieces(quads, owner):
-            if not names & lost:
-                continue
-            tell = lambda text, names=names: why.update({i: text for i in names if i not in why})
-            if names & set(z.get("folded", ())):
-                tell("its squares had folded")
-                continue
-            if broken[same(quads, fs, names)] > 1:  # an older body holds the very same squares. They have had their second chance
-                continue
-            if said["key"] != what and not untouched(names, was, now):
-                tell("its panels are new")
-                continue
-            ids = np.unique(quads[fs])
-            to = np.full(len(P), -1)
-            to[ids] = np.arange(len(ids))
-            on = defaultdict(set, {(int(to[a]), int(to[b])): set(x) for (a, b), x in zip(edges, said["on"]) if to[a] >= 0 and to[b] >= 0})
-            used = sorted({n for x in on.values() for n in x})
-            gone = [n for n in used if n not in lines.curves]
-            if gone:
-                tell("no line " + ", ".join(gone[:3]))
-                continue
-            old = {n: z["line"][z["of"] == said["names"].index(n)] for n in used}
-            new = {n: np.asarray(lines.curves[n].p, float) for n in used}
-            for n in old:  # a line may be drawn the other way round now
-                if np.linalg.norm(old[n][0] - new[n][-1]) + np.linalg.norm(old[n][-1] - new[n][0]) < np.linalg.norm(old[n][0] - new[n][0]) + np.linalg.norm(old[n][-1] - new[n][-1]):
-                    old[n] = old[n][::-1]
-            X, no = moved(P[ids], to[quads[fs]], on, old, new)
-            if X is None:
-                tell(no)
-                continue
-            sharp = [(int(to[a]), int(to[b])) for a, b in z["sharp"].tolist() if to[a] >= 0 and to[b] >= 0]
-            made = {n for n in said["made"] if n in used}
-            strength, radius = cage.temper(sharp, on, {k: cage.from_the_front({x: y for x, y in r.items() if x in ("radius_mm", "fade_mm")}, lines.curves[k].p) for k, r in folds.items() if k in made}, lines, X, usual)
-            w = said["woven"]
-            out.append(dict(points=X, quads=to[quads[fs]], owner=owner[fs], on_line=on, sharp=sharp, strength=strength, radius=radius, names=made, faults=[tuple(f) for f in said["faults"] if _base(f[0]) in names],
-                            counted={i: c for i, c in said["counts"].items() if _base(i) in names}, woven=dict(w, parts=[t for t in w["parts"] if set(t["part"]) & names], lids={n: new[n] for n in said["lids"] if n in new}, stayed=True), apart=[c for c in said["apart"] if was["carve"].get(c) in names]))  # fmt: skip
-            lost -= names
-    return (together(out) if out else None), lost, next((why[i] for i in sorted(lost) if i in why), "no net was kept" if lost else None)
+        tell = lambda text, names=names: why.update({i: text for i in names if i not in why})
+        if sore and _order[0] >= CALM:
+            tell(f"its best net so far left {_order[0]:.0f} degrees of folds and waves")
+            continue
+        if any(fnmatchcase(i, p) for i in names for p in asked):
+            tell("it was asked for")
+            continue
+        if names & set(z.get("folded", ())):
+            tell("its squares had folded")
+            continue
+        if broken[same(quads, fs, names)] > 1:  # an older body holds the very same squares. They have had their second chance
+            continue
+        if said["key"] != what and not (names <= set(now["panels"]) if asked else untouched(names, was, now)):
+            tell("its panels are new")
+            continue
+        ids = np.unique(quads[fs])
+        to = np.full(len(P), -1)
+        to[ids] = np.arange(len(ids))
+        on = defaultdict(set, {(int(to[a]), int(to[b])): set(x) for (a, b), x in zip(edges, said["on"]) if to[a] >= 0 and to[b] >= 0})
+        used = sorted({n for x in on.values() for n in x})
+        gone = [n for n in used if n not in lines.curves]
+        if gone:
+            tell("no line " + ", ".join(gone[:3]))
+            continue
+        old = {n: z["line"][z["of"] == said["names"].index(n)] for n in used}
+        new = {n: np.asarray(lines.curves[n].p, float) for n in used}
+        for n in old:  # a line may be drawn the other way round now
+            if np.linalg.norm(old[n][0] - new[n][-1]) + np.linalg.norm(old[n][-1] - new[n][0]) < np.linalg.norm(old[n][0] - new[n][0]) + np.linalg.norm(old[n][-1] - new[n][-1]):
+                old[n] = old[n][::-1]
+        X, no = moved(P[ids], to[quads[fs]], on, old, new)
+        if X is None:
+            tell(no)
+            continue
+        sharp = [(int(to[a]), int(to[b])) for a, b in z["sharp"].tolist() if to[a] >= 0 and to[b] >= 0]
+        made = {n for n in said["made"] if n in used}
+        strength, radius = cage.temper(sharp, on, {k: cage.from_the_front({x: y for x, y in r.items() if x in ("radius_mm", "fade_mm")}, lines.curves[k].p) for k, r in folds.items() if k in made}, lines, X, usual)
+        w = said["woven"]
+        out.append(dict(points=X, quads=to[quads[fs]], owner=owner[fs], on_line=on, sharp=sharp, strength=strength, radius=radius, names=made, faults=[tuple(f) for f in said["faults"] if _base(f[0]) in names],
+                        counted={i: c for i, c in said["counts"].items() if _base(i) in names}, woven=dict(w, parts=[t for t in w["parts"] if set(t["part"]) & names], lids={n: new[n] for n in said["lids"] if n in new}, stayed=True), apart=[c for c in said["apart"] if was["carve"].get(c) in names], slim=set(said.get("slim", ())) & names))  # fmt: skip
+        if "hurt" in z and sum(z["hurt"].get(i, 0) for i in names) < CALM:
+            proven |= names
+        lost -= names
+    if out:
+        out = together(out)
+        out["proven"] = proven
+        out["passed"] = {t: sorted(i for i in why if why[i] == t and i not in lost) for t in sorted(set(why.values()))}  # a net that came out calmer was there, and why it was not taken
+    return out or None, lost, next((why[i] for i in sorted(lost) if i in why), "no net was kept" if lost else None)
 
 
 def crushed(P, quads, least=0.12):
@@ -241,6 +275,52 @@ def crushed(P, quads, least=0.12):
 
 
 WAYS = [dict(free=f, stretch=x) for f, x in ((False, 0.9), (False, 1.12), (True, 1.0), (True, 0.9), (True, 1.12), (False, 0.8), (True, 0.8), (True, 1.25), (True, 0.72))]
+
+
+def unpinched(n, curves, least=0.25, share=0.4):
+    """A row that starts a few mm beside a corner or beside the next row and is as wide as all others one square further in: a wedge, and at its thin end the metal folds. Its point on the edge slides along the line
+    until the row begins about as wide as it goes on. Corners stay, the other half of the car does the same. -> the points, how many slid"""
+    P, Q = np.asarray(n["points"], float).copy(), np.asarray(n["quads"], int)
+    names, faces, corner = defaultdict(set), defaultdict(int), defaultdict(int)
+    for e, found in n["on_line"].items():
+        for v in e:
+            names[int(v)] |= {x for x in found if x in curves}
+    for q in Q.tolist():
+        for k in range(4):
+            faces[tuple(sorted((q[k], q[(k + 1) % 4])))] += 1
+            corner[q[k]] += 1
+    rim = defaultdict(list)
+    for (a, b), c in faces.items():
+        if c == 1:
+            rim[a].append(b), rim[b].append(a)
+    twin, count = {}, 0
+    if (P[:, 1] < -1).any():
+        d, i = cKDTree(P * [1, -1, 1]).query(P)
+        twin = {v: int(i[v]) for v in np.flatnonzero((d < 0.05) & (np.abs(P[:, 1]) > 0.5))}
+    for q in Q.tolist():
+        for k in range(4):
+            a, b, c, d = (q[(k + i) % 4] for i in range(4))
+            short, across = np.linalg.norm(P[a] - P[b]), np.linalg.norm(P[c] - P[d])
+            if faces[tuple(sorted((a, b)))] != 1 or P[[a, b], 1].mean() < 0.5 or short > least * across:
+                continue
+            for v, w in ((a, b), (b, a)):
+                if len(names[v]) != 1 or len(rim[v]) != 2 or corner[v] < 2 or abs(P[v, 1]) < 0.5:
+                    continue
+                on, name = rim[v][0] if rim[v][1] == w else rim[v][1], next(iter(names[v]))
+                far = np.linalg.norm(P[on] - P[v])
+                if name not in names[w] or name not in names[on] or far < 1.5 * short:
+                    continue
+                X = np.asarray(curves[name], float)
+                tw, tv, to = (_spot(X, P[x])[0] for x in (w, v, on))
+                if not (tw < tv < to or tw > tv > to):
+                    continue
+                p = _at(X, tw + min(share, share * across / (short + far)) * (to - tw))
+                if np.linalg.norm(p - P[w]) > short:
+                    P[v], count = p, count + 1
+                    if v in twin:
+                        P[twin[v]] = p * [1, -1, 1]
+                    break
+    return P, count
 
 
 def uncrushed(n, curves, bad=0.04, well=0.45):
@@ -336,18 +416,29 @@ def poles(quads):
     return int(((ways != 4) & (ways > 0)).sum())
 
 
-def untangle(n, lines, what, folds, usual, lay, apart=(), divided=(), seconds=90.0, enough=0.1, former=(), ease=lambda n: n):
+def untangle(n, lines, what, folds, usual, lay, apart=(), divided=(), seconds=90.0, enough=0.1, former=(), ease=lambda n: n, proven=(), flow=None):
     """A part of the car with a square that has folded over itself is laid again, in other counts and, if that does not help, without taking its steps from the parts across the gaps.
     Squares that meet over a gap are a fine thing, a clean net of its own comes first. The net with the least crushed squares and the fewest poles stays. lay(names, rest, free, stretch)
     lays these panels beside the rest, ease frees what it can, see uncrushed. former: the nets of earlier bodies. One that made a nick there once is still better than a new one that is worse
+    flow: says how badly the rows of a net cross its edges. No net with fewer poles is taken for one whose rows run better
     -> the net, and what was laid again"""
     told, t0 = [], time.time()
+
+    def runs(m, f):
+        """The same of one part of a net"""
+        q = np.asarray(m["quads"])[f]
+        mine = {tuple(sorted((int(a[k - 1]), int(a[k])))) for a in q for k in range(4)}
+        return flow(dict(points=np.asarray(m["points"], float), quads=q, owner=np.asarray(m["owner"], object)[f], on_line={e: x for e, x in m["on_line"].items() if tuple(sorted(map(int, e))) in mine})) if flow else 0.0
+
     dear = lambda P, q: crushed(P, q) / enough + poles(q) / 12.0
     for names in [p for p, _ in pieces(n["quads"], n["owner"])]:
-        own = np.asarray(n["quads"])[next(f for p, f in pieces(n["quads"], n["owner"]) if p == names)]  # the table changes with every part that is laid again
+        if names <= set(proven):  # the metal came out calm on it, whatever a corner of the net looks like
+            continue
+        at = next(f for p, f in pieces(n["quads"], n["owner"]) if p == names)
+        own = np.asarray(n["quads"])[at]  # the table changes with every part that is laid again
         was = crushed(n["points"], own)
         best, how = (dear(n["points"], own), None, was), None
-        nicked, found = defaultdict(int), []
+        nicked, found, most = defaultdict(int), [], runs(n, at) + 0.05 if was < enough else np.inf
         for z in former:
             m, _, _ = follow([dict(z, folded=[])], what, lines, folds, usual)
             m = m and ease(m)
@@ -356,6 +447,8 @@ def untangle(n, lines, what, folds, usual, lay, apart=(), divided=(), seconds=90
                     q = np.asarray(m["quads"])[f]
                     kind = len(f), poles(q)
                     nicked[kind] += bool(names & set(z.get("folded", ())))
+                    if runs(m, f) > most:
+                        continue
                     found.append((dear(m["points"], q), kind, crushed(m["points"], q), z, sorted({i for p, _ in pieces(m["quads"], m["owner"]) if p != part for i in p})))
         for cost, kind, lack, z, others in found:
             if nicked[kind] < 2 and cost < 0.7 * best[0]:  # what made a nick twice will make it again
@@ -413,7 +506,7 @@ def slit(a, b, gaps, near=1.0):
 
 def together(nets):
     """Several finished nets of one material in one table"""
-    n, out = 0, dict(points=[], quads=[], owner=[], on_line=defaultdict(set), sharp=[], strength=[], radius=[], names=set(), faults=[], counted={}, apart=[])
+    n, out = 0, dict(slim=set(), points=[], quads=[], owner=[], on_line=defaultdict(set), sharp=[], strength=[], radius=[], names=set(), faults=[], counted={}, apart=[])
     woven = dict(lids={}, parts=[], left_out=[], divided={}, matched=dict(points=0, face_to_face=0, not_matched=[]))
     stayed = []
     for m in nets:
@@ -425,6 +518,7 @@ def together(nets):
         for k in ("strength", "radius"):
             out[k].append(np.asarray(m[k], float).reshape(-1))
         out["names"] |= set(m["names"])
+        out["slim"] |= set(m.get("slim", ()))
         out["faults"] += [f for f in m["faults"] if f not in out["faults"]]
         out["counted"] |= rows(m)
         out["apart"] += list(m.get("apart") or ())

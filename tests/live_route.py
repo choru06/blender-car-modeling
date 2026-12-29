@@ -139,12 +139,16 @@ wide = {x["line"]: x for x in json.loads((work / "finished/report.json").read_te
 need(wide["even_percent"] == 100 and abs(wide["mm"] - 4) < 0.1, wide)
 with np.load(work / "finished/finished.npz") as z:
     need(set(z["kind"].tolist()) == {0, 1, 2, 3} and {"field", "cell"} <= set(z.files), "lips, flanges and seals")
+    full = len(z["quads"])
+with np.load(work / "finished/light.npz") as z:  # what goes into the file has squares only where the metal bends
+    few = len(z["quads"])
+need(5000 < full and few < 0.6 * full, few, full)
 (work / "shut.py").write_text(f"""
 import bpy
 bpy.ops.wm.open_mainfile(filepath={str(work / 'finished/Live.blend')!r})
 ob, cage = bpy.data.objects["Body"], bpy.data.objects["Cage"]
-assert not ob.modifiers and len(cage.modifiers) and cage.hide_render, "The body is done, the cage waits beside it"
-assert "custom_normal" in ob.data.attributes and len(ob.data.polygons) > 5000
+assert [m.name for m in ob.modifiers] in ([], ["Fillets", "Fillet roll", "Fillet light"]) and len(cage.modifiers) and cage.hide_render, "The body is done but for the radii of its lines, the cage waits beside it"
+assert "custom_normal" in ob.data.attributes and len(ob.data.polygons) == {few} and "Net" in bpy.data.objects
 print("SHUT")
 """, encoding="utf8")
 p = subprocess.run([exe, "-b", "--factory-startup", "--python-exit-code", "1", "-P", str(work / "shut.py")], capture_output=True, text=True)

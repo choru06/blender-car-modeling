@@ -70,8 +70,9 @@ def worst(folder, cams, most=8):
 
 def run(src, dst, background):
     spec, base = read(src), src.parent
-    ok = {"body", "car", "cameras", "images", "views", "width_px", "samples", "paint", "before", "close", "worst", "whole", "pictures"}
-    check(not set(spec) - ok and {"body", "cameras", "images"} <= set(spec), "shots.json holds body, cameras, images, and if needed car, views, width_px, samples, paint, before, close, worst, whole, pictures")
+    ok = {"body", "car", "cameras", "images", "views", "width_px", "samples", "paint", "before", "close", "worst", "whole", "pictures", "scene"}
+    check(not set(spec) - ok and {"body", "cameras", "images"} <= set(spec), "shots.json holds body, cameras, images, and if needed car, views, width_px, samples, paint, before, close, worst, whole, pictures, scene")
+    check(spec.get("scene") in (None, "studio", "road"), "scene is studio or road")
     folder = (base / spec["body"]).resolve(strict=True)
     cams = read((base / spec["cameras"]).resolve(strict=True))
     cams = cams.get("cameras", cams)
@@ -102,7 +103,7 @@ def run(src, dst, background):
         whole = not next(iter(ask.values())).get("cut")
         cams = {**cams, **{v: ask[v] for v in names}}
     else:
-        write(dst / "shots.json", dict(cameras=ask, samples=int(spec.get("samples", 16)), paint=spec.get("paint"), floor=True))
+        write(dst / "shots.json", dict(cameras=ask, samples=int(spec.get("samples", 16)), paint=spec.get("paint"), floor=True, scene=spec.get("scene")))
         look = (base / spec["car"]).resolve(strict=True) if spec.get("car") else folder  # car: what parts made of this body, with wheels, lamps and glass
         scene = next((look / f for f in (("Car.blend",) if spec.get("car") else ("Live.blend", "Car.blend")) if (look / f).exists()), None)
         check(scene, f"shots: no {'Car' if spec.get('car') else 'Live'}.blend in {look}")

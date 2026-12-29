@@ -227,6 +227,89 @@ def arcs(X, runs):
     return X + top / np.maximum(weight, 1e-12)[:, None]
 
 
+def with_room(X, g, quads, runs, much=1.3, most=0.46):
+    """The same metal for a net without rolls: its character lines are plain edges, and the roll is a feature that is laid on last, see fillets. The rows beside a line make room for that. The first one stands
+    clear of where the roll will end and the others share what is left, all along the sheet"""
+    X = X.copy()
+    for R in runs:
+        for M in (R["A"], R["B"]):
+            P = X[M]
+            s = np.concatenate([np.zeros((1, M.shape[1])), np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=2), axis=0)])
+            first, far = s[1], s[-1]
+            clear = np.minimum(much * R["d"], most * far)
+            go = clear + (far - clear) * (s - first) / np.maximum(far - first, 1e-6)
+            go = np.where((clear > first)[None] & (np.arange(len(s)) > 0)[:, None], go, s)
+            for j in np.flatnonzero(clear > first):
+                X[M[1:-1, j]] = np.stack([np.interp(go[1:-1, j], s[:, j], P[:, j, c]) for c in range(3)], 1)
+    return X
+
+
+def fillets(quads, first, root, ring, runs, lines):
+    """Which edges of the finished net are character lines, and how far the roll of each reaches for every mm of its radius. Beyond the rim of a panel the edge runs on down its lip.
+    lines: for every run the line each of its edges lies on and the radius that line has -> edges, line of each, reach at both ends, names, radii"""
+    names = sorted({n for run in lines for n, _ in run})
+    radius = {n: float(np.median([r for run in lines for m, r in run if m == n])) for n in names}
+    reach, pairs = {}, {}
+    for R, run in zip(runs, lines):
+        n = (len(R["line"]) - 1) // len(run)
+        for j, (name, _) in enumerate(run):
+            for p in range(n * j, n * j + n):
+                a, b = int(R["line"][p]), int(R["line"][p + 1])
+                pairs[min(a, b), max(a, b)] = names.index(name)
+                for q in (p, p + 1):
+                    reach[int(R["line"][q]), names.index(name)] = float(R["d"][q]) / radius[name]
+    E = np.unique(np.sort(np.concatenate([quads[:, [k, (k + 1) % 4]] for k in range(4)]), axis=1), axis=0)
+    on = np.zeros(int(first.max()) + 1, bool)
+    on[[v for e in pairs for v in e]] = True
+    E = E[on[first[E]].all(1)]
+    a, b = E.T
+    flat = (ring[a] == 0) & (ring[b] == 0)
+    who = np.array([pairs.get((min(u, v), max(u, v)), -1) for u, v in first[E].tolist()], int) if len(E) else np.zeros(0, int)
+    line = np.where(flat, who, -1)
+    of = {}
+    for (u, v), k in zip(root[E[line >= 0]].tolist(), line[line >= 0].tolist()):
+        of[u] = of[v] = k
+    down = (root[a] == root[b]) & (ring[a] != ring[b])
+    line[down] = [of.get(u, -1) for u in root[a[down]].tolist()]
+    E, line = E[line >= 0], line[line >= 0]
+    return dict(edge=E, line=line, reach=np.array([[reach.get((v, k), 0.0) for v in e] for e, k in zip(first[E].tolist(), line.tolist())]).reshape(-1, 2), names=names, radius=[radius[n] for n in names])
+
+
+def ways(P, quads, kind, N, edge):
+    """The way out at every corner of every square. At a plain edge the metal has two, one for each side of it"""
+    out = N[quads].astype(float)
+    if not len(edge):
+        return out
+    n = len(P)
+    code = lambda e: np.minimum(e[..., 0], e[..., 1]).astype(np.int64) * n + np.maximum(e[..., 0], e[..., 1])
+    at = np.zeros(n, bool)
+    at[np.unique(edge)] = True
+    fs = np.flatnonzero(at[quads].any(1))
+    q, m = quads[fs], len(fs)
+    side = np.stack([q, np.roll(q, -1, 1)], 2)
+    key = code(side)
+    o = np.argsort(key.ravel(), kind="stable")
+    k = key.ravel()[o]
+    same = np.flatnonzero((k[1:] == k[:-1]) & ~np.isin(k[1:], code(np.asarray(edge))))
+    A, B = o[same], o[same + 1]  # a side is corner i to corner i + 1 of its square
+    nxt = lambda c: c - c % 4 + (c + 1) % 4
+    v = q.ravel()
+    A2, B2 = nxt(A), nxt(B)
+    swap = v[A] != v[B]
+    links = np.concatenate([np.c_[A, np.where(swap, B2, B)], np.c_[A2, np.where(swap, B, B2)]])
+    group = connected_components(coo_matrix((np.ones(len(links)), (links[:, 0], links[:, 1])), (4 * m, 4 * m)), False)[1]
+    f = np.cross(P[q[:, 2]] - P[q[:, 0]], P[q[:, 3]] - P[q[:, 1]])
+    total = np.zeros((2, group.max() + 1, 3))
+    skin_ = np.repeat(np.asarray(kind)[fs] == 0, 4)
+    for t, k_ in ((0, skin_), (1, ~skin_)):
+        np.add.at(total[t], group[k_], np.repeat(f, 4, 0)[k_])
+    has = np.linalg.norm(total[0], axis=1) > 0
+    best = unit(np.where(has[:, None], total[0], total[1]))[group]
+    use = at[v]
+    out[fs] = np.where(use[:, None], best, out[fs].reshape(-1, 3)).reshape(m, 4, 3)
+    return out
+
+
 class Line:
     """A drawn line, asked for its nearest place and the way it runs there"""
 
@@ -687,6 +770,9 @@ def settled(X, g, quads, mine, on, drawn, lines):
             continue
         s, _ = drawn[n].near(X[ids])
         go = X[ids] - drawn[n].curve(s)
+        t = drawn[n].way(s)
+        far = (go * t).sum(1)
+        go -= (far - np.clip(far, -2.0, 2.0))[:, None] * t  # the squares of the next line may carry this name as well. What lies past its end does not make it longer
         o = np.argsort(s)
         P = np.asarray(lines[n], float)
         at = np.r_[0, np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))]
@@ -769,9 +855,13 @@ def seat(P, N, rim, most, edge=150.0, slack=0.0):
         if calm_:
             break
     back = np.zeros(len(P))
+    steep = N @ n < 0.5  # a point in a folded corner of the net faces anywhere. Sent that way it found no bowl, and the pane grew a horn of ten metres
+    N[steep] = n
+    far = 2 * most + 60
     for _ in range(6):  # each point goes back the way it faces, so the pane keeps its outline as one looks at it
         Q = P - back[:, None] * N
-        back += ((Q - c) @ n - row_(*at(Q)) @ x) / np.maximum(N @ n, 0.4)
+        a, b = (np.clip(t, -1.05, 1.05) for t in at(Q))  # beyond the pane nobody asked the bowl how it goes on
+        back = np.clip(back + ((Q - c) @ n - row_(a, b) @ x) / (N @ n), -far, far)
     return back, dict(in_front_mm=round(float(np.maximum(-back[rim], 0).max()), 2), too_deep_mm=round(float(np.maximum(back[rim] - most, 0).max()), 2))
 
 
@@ -1133,6 +1223,7 @@ def skin(plan, lines, look, level=3, calm=True, flush=(), pockets=None, rounds=(
     sheet, flat_ = iron.sheets_of(fine, crease), X
     stay_ = mid.copy()
     stay_[rail(g, small_q, rails)] = True
+    level_ = X
     X, runs = roll(X, g, small_q, list(rolled), [r[0] for r in rolled.values()], [r[1] for r in rolled.values()], {v for e in part for v in e}, on_lines(X, g, small_q, set(part) | set(sharp)))
     X = iron.glide(X, flat_, fine, sheet, stay_)  # the rows went along the sheet to lie beside their crease, and the sheet is not flat
     X[mid, 1] = 0
@@ -1203,7 +1294,7 @@ def skin(plan, lines, look, level=3, calm=True, flush=(), pockets=None, rounds=(
             two = np.abs(P_[:, 1]).min() < 2
             whole_ = (np.vstack([P_, P_ * MIRROR]), np.vstack([N_, N_ * MIRROR]), np.r_[edge_, edge_]) if two else (P_, N_, edge_)
             back, left_ = seat(*whole_, float(most_))
-            behind[ids_] = back[: len(ids_)]
+            behind[ids_], N[ids_] = back[: len(ids_)], whole_[1][: len(ids_)]
             told.setdefault("seats", {})[pane_] = dict(behind_mm=[round(float(x), 1) for x in np.percentile(back[whole_[2]], [0, 50, 100])], **left_)
         if behind.any():
             beyond = twins(G, H)
@@ -1335,29 +1426,62 @@ def skin(plan, lines, look, level=3, calm=True, flush=(), pockets=None, rounds=(
         whose[F.ravel()] = np.repeat(own[of], 4)
         ring = np.r_[np.zeros(len(X), int), np.repeat(np.arange(1, len(rings)), len(v))][used_]
         first = np.r_[come, np.tile(come[v], len(rings) - 1)][used_]
+        root = np.r_[np.arange(len(X)), np.tile(v, len(rings) - 1)][used_]
+        trace.append((first, root, ring))
         return pts, nor, F, of, kind, field, cell, centre, {(int(first[i]), int(ring[i]), str(whose[i]).split(".")[0]): i for i in np.flatnonzero(centre)}
 
-    halves_ = [cut_open(p, X, bent, N) for p in sides]
-    pts, nor, F, of, kind, field, cell, centre, here1 = halves_[0]
-    n = len(pts)
-    if alike:
-        twin = np.where(centre, np.arange(n), n + np.cumsum(~centre) - 1)
-        rest = ~centre
-        P2, N2, F2, of2, kind2, field2, cell2 = pts, nor, twin[F], of, kind, field, cell
-    else:  # the other side opens elsewhere, so it is a half of its own. Both meet along the middle
-        P2, N2, F2, of2, kind2, field2, cell2, _, here2 = halves_[1]
-        twin, rest = np.full(len(P2), -1), np.ones(len(P2), bool)
-        for key, i in here2.items():
-            if key in here1:
-                twin[i], rest[i] = here1[key], False
-        twin[rest] = n + np.arange(rest.sum())
-        F2 = twin[F2]
-    pts, nor = np.vstack([pts, P2[rest] * MIRROR]), np.vstack([nor, N2[rest] * MIRROR])
     panels = np.array([o.rstrip("~") for o in own])
-    F, of, kind = np.vstack([F, F2[:, ::-1]]), np.r_[of, of2], np.r_[kind, kind2]
-    field = np.r_[field, field2 + field.max() + 1]
-    cell = np.vstack([cell, [31, 0] + cell2 * [-1, 1]])
-    return dict(points=pts, quads=F, normal=nor, panel=panels[of], kind=kind.astype(np.int8), square=of, field=field, cell=cell[:, 0] + 64 * cell[:, 1], told=told)
+
+    def whole_car(X, bent, N):
+        trace.clear()
+        return both_halves([cut_open(p, X, bent, N) for p in sides])
+
+    def both_halves(halves_):
+        """The half that was worked on and its mirror image, or the other half where that opens elsewhere"""
+        pts, nor, F, of, kind, field, cell, centre, here1 = halves_[0]
+        n = len(pts)
+        first, root, ring = trace[0]
+        if alike:
+            twin = np.where(centre, np.arange(n), n + np.cumsum(~centre) - 1)
+            rest = ~centre
+            P2, N2, F2, of2, kind2, field2, cell2 = pts, nor, twin[F], of, kind, field, cell
+            told_of = [np.r_[x, x[rest]] for x in (first, root + 0, ring)]
+            told_of[1] = np.r_[root, root[rest] + root.max() + 1]
+        else:  # the other side opens elsewhere, so it is a half of its own. Both meet along the middle
+            P2, N2, F2, of2, kind2, field2, cell2, _, here2 = halves_[1]
+            twin, rest = np.full(len(P2), -1), np.ones(len(P2), bool)
+            for key, i in here2.items():
+                if key in here1:
+                    twin[i], rest[i] = here1[key], False
+            twin[rest] = n + np.arange(rest.sum())
+            F2 = twin[F2]
+            told_of = [np.r_[x, y[rest]] for x, y in zip(trace[0], trace[1])]
+            told_of[1] = np.r_[root, trace[1][1][rest] + root.max() + 1]
+        pts, nor = np.vstack([pts, P2[rest] * MIRROR]), np.vstack([nor, N2[rest] * MIRROR])
+        F, of, kind = np.vstack([F, F2[:, ::-1]]), np.r_[of, of2], np.r_[kind, kind2]
+        field = np.r_[field, field2 + field.max() + 1]
+        cell = np.vstack([cell, [39, 0] + cell2 * [-1, 1]])  # 39: whole eights, and no row of the seal below 0
+        return dict(points=pts, quads=F, normal=nor, panel=panels[of], kind=kind.astype(np.int8), square=of, field=field, cell=cell[:, 0] + 64 * cell[:, 1]), told_of
+
+    trace = []
+    out, _ = whole_car(X, bent, N)
+    out["told"] = told
+    if len(rolled):  # the same body once more with every character line a plain edge. Its roll is no part of the net: it is a radius, and whoever opens the car can change it
+        kept = dict(told)
+        plain = iron.glide(with_room(level_, g, small_q, runs), flat_, fine, sheet, stay_)
+        plain[same[:, 0]] = plain[same[:, 1]] * MIRROR
+        plain[mid, 1] = 0
+        plain = laid(plain, g, small_q, own, [str(n) for n in plan.get("carve", ())])
+        told["whole"] = dict(told["whole"], points=plain)
+        bare, (first, root, ring) = whole_car(plain, plain, lean(plain, fine))
+        told.clear()
+        told.update(kept)
+        edges = list(rolled)
+        called = lambda e: next((n for n in on.get(e, ()) if n in drawn and not n.startswith(("F_", "C_"))), "edge")
+        F_ = fillets(bare["quads"], first, root, ring, runs, [[(called(tuple(sorted(edges[i]))), rolled[edges[i]][0]) for i, _ in R["edges"]] for R in runs])
+        bare["corner_normal"] = ways(bare["points"], bare["quads"], bare["kind"], bare["normal"], F_["edge"])
+        out["plain"] = dict(bare, fillets=F_)
+    return out
 
 
 def stuff(panel, look):
@@ -1410,8 +1534,8 @@ def laid(X, g, quads, own, names, proud=1.6):
     return X
 
 
-def save(file, skin_, look, whole=None):
-    """As triangles with one way per corner for closeup.py, and as quads for Blender"""
+def save(file, skin_, look, whole=None, plain=None):
+    """As triangles with one way per corner for closeup.py, and as quads for Blender. plain: another file, for the same body with its character lines as edges and the radius of each beside it"""
     mats = [stuff(p, look) for p in np.unique(skin_["panel"])]
     names = [*sorted(set(mats)), "seal"]
     by = dict(zip(np.unique(skin_["panel"]).tolist(), [names.index(m) for m in mats]))
@@ -1428,6 +1552,13 @@ def save(file, skin_, look, whole=None):
     q = skin_["quads"]
     tri = np.vstack([q[:, [0, 1, 2]], q[:, [0, 2, 3]]])
     np.savez(file, points=skin_["points"], quads=q, tri=tri, mat=np.r_[mat, mat], normal=skin_["normal"][tri].astype(np.float32), point_normal=skin_["normal"].astype(np.float32), names=np.array(names), kind=skin_["kind"], panel=skin_["panel"], square=skin_["square"], field=skin_["field"].astype(np.int32), cell=skin_["cell"].astype(np.int32))
+    bare = skin_.get("plain")
+    if plain and bare:
+        q, c, f = bare["quads"], bare["corner_normal"].astype(np.float32), bare["fillets"]
+        mat = np.array([by[p] for p in bare["panel"].tolist()])
+        mat[bare["kind"] == 3] = len(names) - 1
+        np.savez(plain, points=bare["points"], quads=q, tri=np.vstack([q[:, [0, 1, 2]], q[:, [0, 2, 3]]]), mat=np.r_[mat, mat], normal=np.vstack([c[:, [0, 1, 2]], c[:, [0, 2, 3]]]), point_normal=bare["normal"].astype(np.float32), corner_normal=c, names=np.array(names), kind=bare["kind"], panel=bare["panel"],
+                 square=bare["square"], field=bare["field"].astype(np.int32), cell=bare["cell"].astype(np.int32), fold_edge=f["edge"], fold_line=f["line"], fold_reach=f["reach"].astype(np.float32), fold_names=np.array(f["names"]), fold_radius=np.array(f["radius"], np.float32))  # fmt: skip
 
 
 if __name__ == "__main__":

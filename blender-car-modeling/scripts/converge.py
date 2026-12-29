@@ -4,7 +4,7 @@ converge.json: {"plan": "live.json", "cameras": "request.json", "images": "reque
 build is saved), from (the folder of an earlier run: goes on from its best body, also where that run was cut off), moves, pull, strength, witness (more keys for these tools), pictures (false leaves them out), views (which photos to show at the end), paint (colour of the paint in the pictures).
 
 Every round goes on from the best body so far. A move is tried: pull brings lines, corners, cameras and outlines to where the photos saw them, strength gives every character line
-the turn its light asks for. The new body is measured with the same tools, and it stays only if it is better as a whole: a line that came nearer is not bought with a wobbly sheet or
+the turn its light asks for, squares lays every part anew whose metal folded or waved, lay (2) times in other sizes, and gives each part the net on which it came out calmest. The new body is measured with the same tools, and it stays only if it is better as a whole: a line that came nearer is not bought with a wobbly sheet or
 a door that no longer opens. Where photos that had no say do not fit better after a pull,
 the lines stay and only the outlines go on to the sheets. A plan that does not build is tried again half the way. Leaves best/ (plan, cameras, folder of the body), report.json with every number of every round, and
 pictures of first and best beside the photos"""
@@ -21,7 +21,7 @@ import edit
 import numpy as np
 from quality import check, file_id, flag, read, result, write
 
-MOVES = [["pull", "strength"], ["pull"], ["strength"]]
+MOVES = [["pull", "strength"], ["pull"], ["strength"], ["squares"]]
 FACES = ("SHEET_HOLLOW", "SHEET_WAVY", "SHEET_BLOTCHED", "SHEET_NICKED", "SHEET_CRUMPLED", "NET_FOLDED", "LIP_NIBBLED")
 LOCAL = FACES + ("SHEET_CROSS", "TURN_REVERSED", "TURN_HELD", "TURN_UNSEEN", "GAP_NOT_CUT", "LINE_LOST", "CREASE_ELSEWHERE",
                  "CANNOT_OPEN", "HINGE_UNTESTED", "OPENS_TIGHT")
@@ -531,10 +531,11 @@ def _plan_files(path):
 def run(src, dst, tool):
     """tool(action, spec, folder): one command of this skill, its report comes back. Raises where it breaks"""
     spec, base, t0 = read(src), src.parent, time.monotonic()
-    ok = {"plan", "cameras", "images", "rounds", "minutes", "body", "from", "moves", "pull", "strength", "witness", "pictures", "views", "paint", "ridges"}
+    ok = {"plan", "cameras", "images", "rounds", "minutes", "body", "from", "moves", "pull", "strength", "witness", "pictures", "views", "paint", "ridges", "lay"}
     check(not set(spec) - ok and ({"plan", "cameras", "images"} <= set(spec) or {"from", "images"} <= set(spec)), "converge.json holds plan, cameras, images, and if needed rounds, minutes, body, from, moves, pull, strength, witness, pictures, views, paint, ridges")
     moves = spec.get("moves", MOVES)
-    check(moves and all(isinstance(m, list) and m and set(m) <= {"pull", "strength"} for m in moves), 'converge: moves is a list of steps, each a list of "pull" and "strength"')
+    check(moves and all(isinstance(m, list) and m and set(m) <= {"pull", "strength", "squares"} for m in moves), 'converge: moves is a list of steps, each a list of "pull", "strength" and "squares"')
+    check(isinstance(spec.get("lay", 2), int) and 1 <= spec.get("lay", 2) <= 6, "converge: lay from 1 to 6, how many nets the step squares tries")
     for key, reserved in (("witness", {"body", "images", "cameras", "model"}),
                           ("strength", {"body", "images", "cameras", "plan"}), ("pull", {"plan", "witness"})):
         options = spec.get(key, {})
@@ -708,7 +709,34 @@ def run(src, dst, tool):
             check("strength" in best, "no crease could be judged")
             tool("strength", {"body": str(best["body"]), "cameras": str(best["cams"]), "images": images, "plan": str(now), **spec.get("strength", {})}, folder / "turned")
             now = folder / "turned" / "live.json"
+        if "squares" in steps:
+            return relaid(now, folder), eyes
         return settled(crowned(now, folder) if "pull" in steps else now, folder), eyes
+
+    def relaid(plan, folder):
+        """The same lines and other squares. Every part whose metal folded or waved on all bodies so far gets a net of another size, a few times and without photos. In the end each part has the net on which it came out calmest"""
+        check((best["body"] / "net.npz").exists(), "the best body kept no net")
+        from adjust import rebased
+
+        p = read(plan)
+        before = [p["net"]] if isinstance(p.get("net"), str) else list(p.get("net") or ())
+        nets = list(dict.fromkeys(str(x) for x in (best["body"].resolve(), *((plan.parent / x).resolve() for x in before))))
+
+        def asked(name, **more):
+            where = folder / name
+            where.mkdir()
+            out = {k: x for k, x in rebased(read(plan), plan.parent, where).items() if k != "anew"}
+            write(where / "live.json", {**out, "net": [os.path.relpath(x, where).replace(os.sep, "/") for x in nets], **more})
+            return where / "live.json"
+
+        for k in range(spec.get("lay", 2)):
+            if time.monotonic() - t0 >= limit:
+                break
+            said = tool("live", asked(f"lay{k + 1}", anew="hurt"), folder / f"lay{k + 1}" / "body")
+            nets.insert(0, str((folder / f"lay{k + 1}" / "body").resolve()))
+            if not any(i["code"] in FACES and i["severity"] == "FAIL" for i in said.get("issues", [])):
+                break
+        return asked("plan")
 
     def crowned(plan, folder):
         """A narrow panel that lies flat where the outlines of three photos show a crown gets a line along it"""

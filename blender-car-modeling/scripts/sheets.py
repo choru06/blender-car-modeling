@@ -7,6 +7,7 @@ where two calm sheets cross. All sheets and all lines are solved together in one
 from collections import Counter, defaultdict
 from fnmatch import fnmatchcase
 from glob import escape
+import mirror
 import numpy as np
 from scipy.linalg import LinAlgError, cho_factor, cho_solve
 from scipy.sparse import csc_matrix
@@ -399,6 +400,7 @@ class Sheets:
         self.belongs = np.array([root[w] for w in who], object)
         self.of, self.made, self.log, self.lit, self.plan, self.more, self.give = {}, {}, {}, {}, {}, {}, {}
         self.tried, self.settled, self.soft, self.rest = {}, set(), {}, {}
+        self.mirrors = mirror.places(spec.get("mirror") or (), P, quads, owner, root)
         self.rim = {}
         for r in spec.get("rim") or ():  # where a photo shows the metal against the background, see outline.py
             g = root.get(r["panel"])
@@ -447,9 +449,10 @@ class Sheets:
                 dense = chart(np.concatenate([(1 - a) * (1 - b) * R4[:, 0] + a * (1 - b) * R4[:, 1] + a * b * R4[:, 2] + (1 - a) * b * R4[:, 3] for a in nine for b in nine]))[0]
                 self.crown[g] = bowl(self.made[g], dense, dense[np.tile(told_one_way, 9)], 1.0 if m @ chart.R[2] > 0 else -1.0, 25.0)
             self.soft[g] = float(say.get("calm", calm))
-            if say.get("plain", spec.get("plain", True)):
+            loud = say.get("plain", spec.get("plain", True))
+            if loud:
                 R4 = P[quads[face]]
-                small = plain(self.made[g], R4.mean(1), 0.5 * np.linalg.norm(np.cross(R4[:, 2] - R4[:, 0], R4[:, 3] - R4[:, 1]), axis=1), P[[v for v in ids if any(int(v) in x for x in shaped)]])
+                small = plain(self.made[g], R4.mean(1), 0.5 * np.linalg.norm(np.cross(R4[:, 2] - R4[:, 0], R4[:, 3] - R4[:, 1]), axis=1), P[[v for v in ids if any(int(v) in x for x in shaped)]], firm=FIRM if loud is True else float(loud))
                 if small is not None:
                     self.one_way[g], self.small[g] = small
                     if "light" not in say:  # it mirrors the parts around it, and what a photo shows on it says little about its form
@@ -491,7 +494,7 @@ class Sheets:
                 for v in seq:
                     self.crossed[int(v)].add(n)
         # how much of a crease each line point carries: 1 a full edge, 0 the sheets run through
-        self.edge = {}
+        self.edge, dies = {}, set()
         for n, seq in on.items():
             if n.endswith("~"):
                 continue
@@ -503,6 +506,8 @@ class Sheets:
                 t = fold_fade(fold_distances(P, seq), fade)
             for v, x in zip(seq, t):
                 self.edge[v] = max(self.edge.get(v, 0.0), float(x))
+            if fold is not None:
+                dies |= {v for v, x in zip(seq, t) if x < 0.02}
         for v, d in self.grown.get("at", {}).items():
             k = np.clip((d - 5) / 7, 0, 1)
             self.edge[v] = max(self.edge.get(v, 0.0), float(k * k * (3 - 2 * k)))
@@ -517,7 +522,7 @@ class Sheets:
                 M = [np.mean(x, 0) for x in gs.values()]
                 M = [x / (np.linalg.norm(x) + 1e-9) for x in M]
                 worst = min(float(a @ b) for i, a in enumerate(M) for b in M[i + 1 :])
-                if worst < np.cos(np.radians(30)):
+                if worst < np.cos(np.radians(30)) and not (v in dies and self.edge[v] < 0.02):  # where a crease has died out the metal beside it is one sheet, however much its drawn end leans
                     self.edge[v] = 1.0
         self.bend = self.asked(on, folds, N)
 
@@ -681,6 +686,52 @@ class Sheets:
                     out += [(a, b, t, p, g) for g in gs]
         self.more = {g: [x[:4] for x in out if x[4] == g] for g in self.made}
         return self
+
+    def mirrored(self, at, A, b):
+        """Rows of what paint mirrors, see mirror.py: the way out of each sheet at such a place sends the ray from the camera to a known height"""
+        high = self.levels()
+        for g, rows in self.mirrors.items():
+            if g not in at:
+                continue
+            p, d = np.array([r["at"] for r in rows]), np.array([r["way"] for r in rows])
+            up, du, dv, Ru, Rv = self.made[g].lean(p)
+            c = self.c[at[g]]
+            N = up - (Ru @ c)[:, None] * du - (Rv @ c)[:, None] * dv
+            L = np.linalg.norm(N, axis=1)
+            n = N / L[:, None]
+            z, J = mirror.lifted(d, n)
+            J = J - (J * n).sum(1)[:, None] * n
+            R = -((J * du).sum(1)[:, None] * Ru + (J * dv).sum(1)[:, None] * Rv) / L[:, None]
+            r = np.array([high.get(x["name"], x["up"]) for x in rows]) - z
+            open_ = np.array([(x["side"] == "over" and y <= 0) or (x["side"] == "under" and y >= 0) for x, y in zip(rows, r)])
+            w = np.where(open_, 0.0, 0.5 / np.array([x["sure"] for x in rows]) ** 2)
+            A[at[g], at[g]] += R.T @ (R * w[:, None])
+            b[at[g]] += R.T @ (w * (r + R @ c))
+
+    def levels(self):
+        """How high a thing stands of which only is known that it is level: as the metal says on the whole, all sheets it is seen in together. Within 20 degrees of the horizon"""
+        got = defaultdict(list)
+        for g, rows in self.mirrors.items():
+            if g in self.made and any(r["level"] for r in rows):
+                N = self.made[g].slope(np.array([r["at"] for r in rows]))
+                z = mirror.lifted(np.array([r["way"] for r in rows]), N / np.linalg.norm(N, axis=1)[:, None])[0]
+                for r, y in zip(rows, z):
+                    if r["level"]:
+                        got[r["name"]].append(float(y))
+        return {n: float(np.clip(np.median(v), -0.35, 0.35)) for n, v in got.items()}
+
+    def mirrors_say(self):
+        """{name: [asked, given] degrees over the horizon}"""
+        out, high = defaultdict(list), self.levels()
+        for g, rows in self.mirrors.items():
+            if g not in self.made:
+                continue
+            f = self.made[g]
+            N = f.slope(np.array([r["at"] for r in rows]))
+            z = mirror.lifted(np.array([r["way"] for r in rows]), N / np.linalg.norm(N, axis=1)[:, None])[0]
+            for r, y in zip(rows, z):
+                out[r["name"]].append((np.degrees(np.arcsin(high.get(r["name"], r["up"]))), np.degrees(np.arcsin(np.clip(y, -1, 1)))))
+        return {n: [round(float(np.median([x[0] for x in v])), 1), [round(float(q), 1) for q in np.percentile([x[1] for x in v], [10, 50, 90])]] for n, v in out.items()}
 
     def fit(self, seen=(), X=None, face_of=None, others=None, trust=0.02, rounds=5):
         names = list(self.made)
@@ -864,6 +915,8 @@ class Sheets:
                     A[at[b_], at[a_]] += x.T
                     b[at[a_]] -= w * J[0].T @ r
                     b[at[b_]] += w * J[1].T @ r
+            if self.mirrors and not (first and turn == 0):
+                self.mirrored(at, A, b)
             if light and turn >= (1 if first else 0):
                 self.shine(light, X, others, at, n, A, b, trust)
             try:
@@ -1082,6 +1135,13 @@ class Sheets:
                 f = self.made[g]
                 r_ = f.off(p) / np.linalg.norm(f.slope(p), axis=1) / np.array([r["sure"] for r in rows])
                 bad[g] += [(q, float(min(x * x / 4, 9.0))) for q, x in zip(p, r_)]
+        for g, rows in self.mirrors.items():
+            if g in self.made:
+                N = self.made[g].slope(np.array([r["at"] for r in rows]))
+                z = mirror.lifted(np.array([r["way"] for r in rows]), N / np.linalg.norm(N, axis=1)[:, None])[0]
+                high = self.levels()
+                off = [(high.get(r["name"], r["up"]) - y) / r["sure"] for r, y in zip(rows, z)]
+                bad[g] += [(r["at"], float(min(x * x / 4, 9.0))) for r, x in zip(rows, off) if not (r["side"] == "over" and x <= 0 or r["side"] == "under" and x >= 0)]
         changed = False
         for g, rows in bad.items():
             r = np.array([x[1] for x in rows])

@@ -675,8 +675,8 @@ def show(group, details, mm, body):
     return out
 
 
-def finished(file, cage, mm=1000.0):
-    """The body as finish.py made it, quads with their own shading. The cage with its live modifiers stays in the file, hidden, for whoever wants to go on from there"""
+def metal_of(file, mm=1000.0):
+    """The body as finish.py made it, quads with their own shading, as a mesh"""
     z = np.load(file, allow_pickle=False)
     P, Q, names = z["points"] / mm, z["quads"], [str(n) for n in z["names"]]
     me = bpy.data.meshes.new("Body")
@@ -694,14 +694,239 @@ def finished(file, cage, mm=1000.0):
     me.attributes.new("panel", "INT", "FACE").data.foreach_set("value", [index[o] for o in own])
     me["panels"] = json.dumps(panels)
     me.polygons.foreach_set("use_smooth", np.ones(len(Q), bool))
-    for n in ("field", "cell", "kind"):
-        me.attributes.new(n, "INT", "FACE").data.foreach_set("value", z[n].astype("i"))
-    me.attributes.new("custom_normal", "FLOAT_VECTOR", "POINT").data.foreach_set("vector", z["point_normal"].astype("f").ravel())  # ways of their own that stay true when faces beside them go
+    for n in ("field", "cell", "kind", "span", "rows1", "rows0"):
+        if n in z:
+            me.attributes.new(n, "INT", "FACE").data.foreach_set("value", z[n].astype("i"))
+    if "fold_edge" not in z:
+        me.attributes.new("custom_normal", "FLOAT_VECTOR", "POINT").data.foreach_set("vector", z["point_normal"].astype("f").ravel())  # ways of their own that stay true when faces beside them go
+        return me
+    me.attributes.new("custom_normal", "FLOAT_VECTOR", "CORNER").data.foreach_set("vector", z["corner_normal"].astype("f").ravel())  # at a plain edge the metal has two
+    me.attributes.new("own_material", "INT", "FACE").data.foreach_set("value", z["mat"][: len(Q)].astype("i"))
+    E = np.empty(2 * len(me.edges), "i")
+    me.edges.foreach_get("vertices", E)
+    key = lambda e: e.min(1).astype(np.int64) * len(P) + e.max(1)
+    have = key(E.reshape(-1, 2))
+    o = np.argsort(have)
+    at = o[np.searchsorted(have[o], key(z["fold_edge"]))]
+    line, reach = np.zeros(len(have), "i"), np.zeros(len(have), "f")
+    line[at], reach[at] = z["fold_line"] + 1, z["fold_reach"].mean(1)
+    me.attributes.new("fillet_line", "INT", "EDGE").data.foreach_set("value", line)
+    me.attributes.new("fillet_reach", "FLOAT", "EDGE").data.foreach_set("value", reach)
+    me["fillets"] = json.dumps([[str(n), round(float(r), 2)] for n, r in zip(z["fold_names"], z["fold_radius"])])
+    me.materials.append(bpy.data.materials.get("fillet") or bpy.data.materials.new("fillet"))  # the last slot. The bevel marks its faces with it, and Fillet light gives them the material beside them again
+    return me
+
+
+WIDEST_MM = 40.0  # as far from its edge as a roll may reach
+
+
+def radii(lines):
+    """The feature that is changed: one radius in mm for every character line. It says how far the roll of each edge reaches, and Blender's own bevel does the rest"""
+    g = bpy.data.node_groups.new("Fillet radii", "GeometryNodeTree")
+    g.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    g.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    every = g.interface.new_socket("All radii x", in_out="INPUT", socket_type="NodeSocketFloat")
+    every.default_value, every.min_value, every.max_value = 1.0, 0.0, 4.0
+    for n, r in lines:
+        s = g.interface.new_socket(n, in_out="INPUT", socket_type="NodeSocketFloat", description="Radius in mm. 0 leaves a sharp edge")
+        s.default_value, s.min_value, s.max_value = r, 0.0, 200.0
+    new, link = g.nodes.new, g.links.new
+    a, z = new("NodeGroupInput"), new("NodeGroupOutput")
+    line, reach = new("GeometryNodeInputNamedAttribute"), new("GeometryNodeInputNamedAttribute")
+    line.data_type, line.inputs["Name"].default_value = "INT", "fillet_line"
+    reach.data_type, reach.inputs["Name"].default_value = "FLOAT", "fillet_reach"
+    pick = new("GeometryNodeIndexSwitch")
+    pick.data_type = "FLOAT"
+    while len(pick.index_switch_items) < len(lines) + 1:
+        pick.index_switch_items.new()
+    link(line.outputs["Attribute"], pick.inputs["Index"])
+    pick.inputs[1].default_value = 0.0
+    for i in range(len(lines)):
+        link(a.outputs[2 + i], pick.inputs[2 + i])
+    much = pick.outputs[0]
+    for other in (reach.outputs["Attribute"], a.outputs[1], 1 / WIDEST_MM):
+        m = new("ShaderNodeMath")
+        m.operation, m.use_clamp = "MULTIPLY", other == 1 / WIDEST_MM
+        link(much, m.inputs[0])
+        if isinstance(other, float):
+            m.inputs[1].default_value = other
+        else:
+            link(other, m.inputs[1])
+        much = m.outputs[0]
+    keep = new("GeometryNodeStoreNamedAttribute")
+    keep.data_type, keep.domain, keep.inputs["Name"].default_value = "FLOAT", "EDGE", "bevel_weight_edge"
+    link(a.outputs[0], keep.inputs["Geometry"]), link(much, keep.inputs["Value"]), link(keep.outputs[0], z.inputs[0])
+    return g
+
+
+def light_on(slot):
+    """After the bevel: light runs over a roll from the way of the one sheet to the way of the other. slot: the material the bevel gave its faces, only to know them by"""
+    g = bpy.data.node_groups.new("Fillet light", "GeometryNodeTree")
+    g.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    g.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    new, link = g.nodes.new, g.links.new
+    a, z = new("NodeGroupInput"), new("NodeGroupOutput")
+    ix, own, was, true = new("GeometryNodeInputMaterialIndex"), new("GeometryNodeInputNamedAttribute"), new("GeometryNodeInputNamedAttribute"), new("GeometryNodeInputNormal")
+    own.data_type, own.inputs["Name"].default_value = "FLOAT_VECTOR", "custom_normal"
+    was.data_type, was.inputs["Name"].default_value = "INT", "own_material"
+
+    def node(kind, how, *ins, out=0, **more):
+        n = new(kind)
+        if how:
+            n.operation = how
+        for k, v in more.items():
+            setattr(n, k, v)
+        open_ = [i for i in n.inputs if i.enabled]  # which sockets a node shows for this kind of number differs from version to version
+        for i, x in zip(open_, ins):
+            if hasattr(x, "is_output"):
+                link(x, i)
+            else:
+                i.default_value = x
+        return n.outputs[out]
+
+    def held(geo, domain, kind, value):
+        """A field worked out on one kind of element and kept there"""
+        n = new("GeometryNodeCaptureAttribute")
+        n.domain = domain
+        n.capture_items.new(kind, "x")
+        link(geo, n.inputs["Geometry"]), link(value, n.inputs["x"])
+        return n.outputs["Geometry"], n.outputs["x"]
+
+    arc = node("FunctionNodeCompare", "", ix.outputs[0], slot, data_type="INT", operation="EQUAL")
+    flat = node("ShaderNodeMath", "SUBTRACT", 1.0, arc)
+    geo, face = held(a.outputs[0], "FACE", "VECTOR", true.outputs["True Normal"] if "True Normal" in true.outputs else true.outputs[0])
+    scaled = lambda v, by: node("ShaderNodeVectorMath", "SCALE", v, by)
+    geo, sheet = held(geo, "CORNER", "VECTOR", scaled(own.outputs["Attribute"], flat))
+    geo, sheet = held(geo, "POINT", "VECTOR", sheet)  # the mean of what the sheet says at this point
+    geo, bend = held(geo, "FACE", "VECTOR", scaled(face, arc))
+    geo, bend = held(geo, "POINT", "VECTOR", bend)
+    geo, touched = held(geo, "POINT", "FLOAT", arc)
+    beside = node("FunctionNodeCompare", "GREATER_THAN", node("ShaderNodeVectorMath", "LENGTH", sheet, out=1), 1e-4)
+    way = node("GeometryNodeSwitch", "", beside, bend, sheet, input_type="VECTOR")
+    way = node("ShaderNodeVectorMath", "NORMALIZE", way)
+    on = node("FunctionNodeCompare", "GREATER_THAN", touched, 1e-4)
+    keep = new("GeometryNodeStoreNamedAttribute")
+    keep.data_type, keep.domain, keep.inputs["Name"].default_value = "FLOAT_VECTOR", "CORNER", "custom_normal"
+    link(geo, keep.inputs["Geometry"]), link(on, keep.inputs["Selection"]), link(way, keep.inputs["Value"])
+    back = new("GeometryNodeSetMaterialIndex")
+    link(keep.outputs[0], back.inputs["Geometry"]), link(was.outputs["Attribute"], back.inputs["Material Index"]), link(back.outputs[0], z.inputs[0])
+    return g
+
+
+def filleted(ob):
+    """Character lines rolled as a CAD program does it: the net has one plain edge for each, the radius is a number in the modifier Fillets, and the roll is made last. Nothing of it is in the mesh"""
+    lines = json.loads(ob.data.get("fillets", "[]"))
+    if not lines:
+        return
+    slot = [m.name for m in ob.data.materials].index("fillet")
+    m = ob.modifiers.new("Fillets", "NODES")
+    m.node_group = radii(lines)
+    b = ob.modifiers.new("Fillet roll", "BEVEL")
+    b.limit_method, b.offset_type, b.width, b.segments, b.profile = "WEIGHT", "OFFSET", WIDEST_MM / 1000, 4, 0.5
+    b.material, b.use_clamp_overlap, b.harden_normals, b.miter_outer, b.loop_slide = slot, False, False, "MITER_PATCH", True
+    m = ob.modifiers.new("Fillet light", "NODES")
+    m.node_group = light_on(slot)
+
+
+def radius(ob, line, mm=None):
+    """Read or set the radius of one character line on a body that is open in Blender. line: its name, or "All radii x" for a factor on all of them"""
+    m = ob.modifiers["Fillets"]
+    key = next(i.identifier for i in m.node_group.interface.items_tree if i.name == line)
+    new = getattr(getattr(m, "properties", None), "inputs", None)
+    if mm is not None:
+        if new is not None:
+            getattr(new, key).value = float(mm)
+        else:
+            m[key] = float(mm)
+        ob.update_tag()
+        bpy.context.view_layer.update()
+    return float(getattr(new, key).value if new is not None else m[key])
+
+
+def rolls(ob):
+    """What the modifiers made of the character lines: how many squares, and where a roll has torn or lies over itself, because its radius is wider than the metal beside it"""
+    dg = bpy.context.evaluated_depsgraph_get()
+    light = ob.modifiers["Fillet light"]
+    light.show_viewport = False  # it takes the mark off the rolled faces
+    dg.update()
+    ev = ob.evaluated_get(dg)
+    me = ev.to_mesh()
+    slot = [m.name for m in ob.data.materials].index("fillet")
+    n = len(me.polygons)
+    mat, way, mid, area, total, start = np.empty(n, "i"), np.empty(3 * n, "f"), np.empty(3 * n, "f"), np.empty(n, "f"), np.empty(n, "i"), np.empty(n, "i")
+    for name, x in (("material_index", mat), ("normal", way), ("center", mid), ("area", area), ("loop_total", total), ("loop_start", start)):
+        me.polygons.foreach_get(name, x)
+    sheet = np.empty(3 * len(me.loops), "f")
+    me.attributes["custom_normal"].data.foreach_get("vector", sheet)
+    way, mid, sheet = way.reshape(-1, 3), mid.reshape(-1, 3) * 1000, np.add.reduceat(sheet.reshape(-1, 3), start)
+    sheet /= np.linalg.norm(sheet, axis=1)[:, None] + 1e-9
+    ev.to_mesh_clear()
+    light.show_viewport = True
+    dg.update()
+    bad = np.flatnonzero((mat == slot) & ((way * sheet).sum(1) < 0.2) & (area * 1e6 > 0.5))
+    places = []
+    for i in bad[np.argsort(-area[bad])]:
+        if all(np.linalg.norm(mid[i] - p["at_mm"]) > 40 for p in places):
+            near = bad[np.linalg.norm(mid[bad] - mid[i], axis=1) < 40]
+            places.append(dict(at_mm=mid[i].round().astype(int).tolist(), mm2=round(float(area[near].sum() * 1e6), 1)))
+    return dict(squares=int(n), rolled=int((mat == slot).sum()), quads_percent=round(100 * float((total == 4).mean()), 2), torn=places[:12])
+
+
+def eased(ob, rounds=5, near=70.0, least=1.0):
+    """Where the metal beside a line is narrower than its roll, in a corner mostly, the radius gives way there and is back a hand's breadth further on, as with a fillet of varying radius in a CAD program.
+    -> where, and what is left of the radius there"""
+    me, told = ob.data, []
+    if "fillet_reach" not in me.attributes or "Fillet roll" not in ob.modifiers:
+        return told
+    n = len(me.edges)
+    reach, ends, P = np.empty(n, "f"), np.empty(2 * n, "i"), np.empty(3 * len(me.vertices), "f")
+    me.attributes["fillet_reach"].data.foreach_get("value", reach)
+    me.edges.foreach_get("vertices", ends), me.vertices.foreach_get("co", P)
+    on = np.flatnonzero(reach > 0)
+    if not len(on):
+        return told
+    mid = P.reshape(-1, 3)[ends.reshape(-1, 2)[on]].mean(1) * 1000
+    share = np.ones(len(on))
+    for _ in range(rounds):
+        spots = [t["at_mm"] for t in rolls(ob)["torn"] if t["mm2"] > least]
+        if not spots:
+            break
+        for p in spots:
+            x = np.clip(1 - np.linalg.norm(mid - p, axis=1) / near, 0, 1)
+            share *= 1 - 0.45 * np.clip(2.2 * x * x * (3 - 2 * x), 0, 1)
+        new = reach.copy()
+        new[on] *= share
+        me.attributes["fillet_reach"].data.foreach_set("value", new)
+        me.update()
+        ob.update_tag()
+        bpy.context.view_layer.update()
+        told += [p for p in spots if all(np.linalg.norm(np.subtract(p, q)) > near for q in told)]
+    return [dict(at_mm=p, radius_left=round(float(share[np.linalg.norm(mid - p, axis=1).argmin()]), 2)) for p in told]
+
+
+def finished(file, cage, mm=1000.0):
+    """The body as finish.py made it. The cage with its live modifiers stays in the file, hidden, for whoever wants to go on from there"""
     cage.name = cage.data.name = "Cage"
     cage.hide_render = True
-    ob = bpy.data.objects.new("Body", me)
+    ob = bpy.data.objects.new("Body", metal_of(file, mm))
     bpy.context.scene.collection.objects.link(ob)
+    filleted(ob)
+    with np.load(file, allow_pickle=False) as z:
+        if "main" in z:
+            net_over(ob, z["points"] / mm, z["main"])
     return ob
+
+
+def net_over(ob, P, edges):
+    """The lines of the cage as they lie on the finished metal, as an object of their own. With all squares of the skin drawn nobody sees how the net runs"""
+    used, e = np.unique(edges, return_inverse=True)
+    me = bpy.data.meshes.new("Net")
+    me.from_pydata(P[used].tolist(), e.reshape(-1, 2).tolist(), [])
+    net = bpy.data.objects.new("Net", me)
+    net.display_type, net.show_in_front, net.hide_render, net.hide_select = "WIRE", False, True, True
+    ob.show_wire = False
+    bpy.context.scene.collection.objects.link(net)
+    return net
 
 
 def measure(ob, lines, mm=1000.0):
@@ -798,7 +1023,7 @@ def widths(ob, lines, names, mm=1000.0, metal=None, skin=None, probe=None):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("plan"), p.add_argument("lines"), p.add_argument("out"), p.add_argument("--look"), p.add_argument("--details"), p.add_argument("--sweeps"), p.add_argument("--report"), p.add_argument("--skin"), p.add_argument("--finished"), p.add_argument("--laid"), p.add_argument("--level", type=int, default=3)
+    p.add_argument("plan"), p.add_argument("lines"), p.add_argument("out"), p.add_argument("--look"), p.add_argument("--details"), p.add_argument("--sweeps"), p.add_argument("--report"), p.add_argument("--skin"), p.add_argument("--finished"), p.add_argument("--light"), p.add_argument("--laid"), p.add_argument("--level", type=int, default=3)
     a = p.parse_args(sys.argv[sys.argv.index("--") + 1 :])
     z = np.load(a.plan, allow_pickle=False)
     plan = {k: z[k] for k in ("points", "control", "quads", "sharp", "strength", "side", "owner", "part", "part_mm", "part_deep", "pin", "pin_steps", "bevel")}
@@ -819,13 +1044,21 @@ def main():
     for n, r in (json.loads(Path(a.sweeps).read_text(encoding="utf-8")) if a.sweeps else {}).items():
         sweep(n, r, 1000.0)
     opened = ob.modifiers.get("Parting lines")
-    metal = finished(a.finished, ob) if a.finished else None
+    shown = finished(a.light or a.finished, ob) if a.finished else None  # what goes into the file has squares where the metal bends. Whatever is measured below is measured on all of them
     if opened:
-        opened.show_viewport = not metal
-    if metal:
+        opened.show_viewport = not shown
+    if shown:
         ob.hide_set(True)
+    rolled = dict(eased=eased(shown), **rolls(shown)) if shown and "Fillet light" in shown.modifiers else None
+    for m in ob.modifiers:
+        if m.type == "SUBSURF":
+            m.show_only_control_edges = True
     bpy.ops.wm.save_as_mainfile(filepath=str(Path(a.out).resolve()))
     ob.hide_set(False)
+    metal = shown
+    if a.light:
+        bpy.data.objects.remove(shown)
+        metal = finished(a.finished, ob)
     if opened:
         dg = bpy.context.evaluated_depsgraph_get()
         me = (metal or ob).evaluated_get(dg).to_mesh()
@@ -850,6 +1083,7 @@ def main():
             import contact
 
             report["crossings"] = contact.sheet(metal)
+            report["fillets"] = rolled
         Path(a.report).write_text(json.dumps(report), encoding="utf-8")
     print("LIVE", len(ob.data.polygons), "quads", len(group.objects), "lines", len(now["co"]), "points")
 

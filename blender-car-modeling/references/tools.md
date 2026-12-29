@@ -66,6 +66,8 @@ Use a new output directory each time except for iterate, which manages numbered 
 | strength strength.json round1 | [Strong here, soft there](finish.md). Reads off the photos how hard every character line breaks the light along its way and writes the plan that does the same. |
 | parts parts.json car | [Parts](parts.md): wheels, lamps, grille, mirrors, handles, interior as real geometry on the body. |
 | witness witness.json w1 | [Is it really there](witness.md). Every line of a finished body as a question to all photos: joint or not, how wide, how far beside the line. strips.jpg lays every joint flat, photo above model. outline.jpg shows where the car in the photo ends beside the model. Three minutes, no Blender. |
+| plumb plumb.json p1 | [How deep does each line lie](witness.md#depth-of-lines). Sweeps every line in and out through all photos at once. Finds lines drawn at the wrong depth and creases drawn too short. One minute, no clicks. |
+| mirror mirror.json m1 | [What the paint mirrors](sheets.md#the-paint-is-a-mirror-mirror): the horizon in the photos says which way a face looks. The good curves go to surface.mirror. |
 | pull pull.json p1 | [Lines go where the photos saw them](witness.md): all lines, corners and cameras in one system, checked on photos that had no say. One to three minutes. |
 | loops loops.json L1 | [Lines with few numbers](bench.md): openings, lamps and creases as sides and radii, fitted to all photos at once, meeting in their corners and lying on calm faces. Five minutes, no Blender. |
 | bench bench.json b1 | [A few panels alone](bench.md) beside the photos, with what is wrong there. About a minute. |

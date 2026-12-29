@@ -73,3 +73,34 @@ def sheet(skin, C, details, file, sides, loose=(), free=(), size=(1100, 620)):
         out.append(im)
     big = np.vstack([np.hstack(out[i : i + 2]) for i in (0, 2, 4)])
     cv.imencode(".jpg", big, [cv.IMWRITE_JPEG_QUALITY, 90])[1].tofile(str(file))
+
+
+def net(light, file, size=(1500, 860), names=("front left", "rear left", "side", "rear")):
+    """The smooth metal with nothing but the lines of the cage on it, as Blender shows a subdivided mesh with Optimal Display. All rows between them hide how the net runs. light: light.npz of thrift.py"""
+    P, tri, E = light["points"].astype(float), light["tri"], light["main"]
+    colours = 0.45 * np.array([TONE.get(str(m), TONE["paint"]) for m in light["names"]], float)[light["mat"]] + 0.55 * 215  # pale, or dark lines drown on dark paint
+    out = []
+    A = P[tri[:, 0]]
+    m = np.cross(P[tri[:, 1]] - A, P[tri[:, 2]] - A)
+    for name in names:
+        im, ids, deep, (r, u, z, f, move) = view(P, tri, VIEWS[name], (2 * size[0], 2 * size[1]), colours)
+        p = np.stack([P @ r, -(P @ u)], 1) * f + move
+        ok = np.ones(len(E), bool)
+        flat = m @ z
+        for t in (0.2, 0.5, 0.8):
+            q, at = (x[E[:, 0]] * (1 - t) + x[E[:, 1]] * t for x in (p, P))
+            i = np.clip(q.round().astype(int), 0, np.array(im.shape[1::-1]) - 1)
+            hit = ids[i[:, 1], i[:, 0]]
+            over = ((A[hit] - at) * m[hit]).sum(1) / np.where(np.abs(flat[hit]) < 1e-9, 1e-9, flat[hit])  # how far before the line the metal lies that is seen there
+            ok &= (hit < 0) | (over < 6) | (np.abs(over) > 400)
+        n = np.zeros_like(P)
+        for k in range(3):
+            np.add.at(n, tri[:, k], np.cross(P[tri[:, 1]] - P[tri[:, 0]], P[tri[:, 2]] - P[tri[:, 0]]))
+        ok &= ((n[E[:, 0]] + n[E[:, 1]]) @ z) > 0
+        over = im.copy()
+        cv.polylines(over, list(np.round(np.stack([p[E[ok, 0]], p[E[ok, 1]]], 1) * 16).astype(np.int32)), False, (20, 16, 12), 2, cv.LINE_AA, 4)
+        im = cv.resize(cv.addWeighted(over, 0.8, im, 0.2, 0), size, interpolation=cv.INTER_AREA)
+        cv.putText(im, name, (12, 30), 0, 0.8, (255, 255, 255), 1, cv.LINE_AA)
+        out.append(im)
+    big = np.vstack([np.hstack(out[i : i + 2]) for i in range(0, len(out), 2)])
+    cv.imencode(".jpg", big, [cv.IMWRITE_JPEG_QUALITY, 90])[1].tofile(str(file))

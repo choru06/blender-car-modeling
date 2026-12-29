@@ -112,3 +112,21 @@ Every joint is followed in every photo as a dark thread (dark), every border of 
 ## What the photos cannot say
 
 Ask for photos with doors, hood and tailgate open, and for pictures of single used parts: a door on a scrapyard floor shows in one look what forty photos of the closed car do not. What to read there: which strip comes off with which part, where a black corner piece ends, how wide the flange is under the arch moulding, where the hinges sit, whether the number plate sits in the tailgate or in the bumper. Look at such pictures, name the source to the user, and do not put them into anything you deliver.
+
+## Depth of lines
+
+A line drawn 12 mm too far out still covers its edge in a photo taken straight on. Photos from in front and from behind disagree about it by twice that. `plumb` pushes every line in and out in steps of a mm and asks all photos at once:
+
+~~~json
+{"body": "body7", "cameras": "cameras.json", "images": "request.json", "drawn": "live.json", "lines": ["Shoulder", "Gate*"]}
+~~~
+
+| It says | Do |
+| --- | --- |
+| brief.joints_off_mm above 4 | Cameras and metal do not agree at all. Solve the cameras first |
+| LINE_DEPTH | Move the line in depth there, or draw it again with `stroke` |
+| LINE_GOES_ON | The photos show the crease beyond the end that was drawn. Carry it on to to_mm, and let fade_mm take it to nothing there. A crease that stops while the metal still bends leaves a dent |
+| CREASE_GOES_ON, from `strength` | The same, told by the light on both sides of the crease |
+
+Light on a rounded edge lies up to half its radius deeper than the metal. That much is taken off before anything is called wrong, and creases rounder than 24 mm are not judged. It needs three photos whose views of the line differ by about 45 degrees.
+

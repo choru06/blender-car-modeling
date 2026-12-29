@@ -18,8 +18,10 @@ import law
 import shell_net as net
 from critique import Eye, fine_skin, in_its_light
 from quality import check, file_id, flag, read, result, write
+from sheets import fold_fade
 
 LEAST, MOST = 1.0, 60.0  # degrees
+GOES_ON = 10.0  # degrees at the drawn end of a line that is said to die out there
 CLOSE = 18.0  # mm. Two lines nearer than that have no metal between them whose light one could read
 REACH_SHARE = .8  # leave a margin before the next line
 
@@ -105,6 +107,14 @@ def propose(rows, plan, issues):
         r.pop("held", None)
         r["turn_deg"], sign = along(r)
         r["kind"] = "ridge" if sign > 0 else "hollow"
+        fade = np.atleast_1d(old.get("fade_mm") or 0).astype(float)
+        fade = np.where(fade < 0.5 * r["mm"] / max(len(r["turn_deg"]) - 1, 1), 0, fade)  # shorter than half the step between two entries of the list: that is the rounding of its end
+        if (fade > 0).any():  # a list is taken as it stands, so where the plan lets the line die out the list has to say so
+            for end, f in ((0, fade[0]), (-1, fade[-1])):
+                if f > 0 and abs(r["turn_deg"][end]) > GOES_ON:
+                    flag(issues, "CREASE_GOES_ON", n, f"The plan lets this line die out at its {'end' if end else 'start'}, but the photos still show {abs(r['turn_deg'][end]):.0f} degrees there. It is drawn too short: carry it on to where the light no longer breaks", "REVIEW")
+            x = np.linspace(0, r["mm"], len(r["turn_deg"]))
+            r["turn_deg"] = [round(float(t), 1) + 0.0 for t in np.array(r["turn_deg"]) * fold_fade(x, fade if len(fade) == 2 else np.repeat(fade, 2))]
         reason = opinion(r, sign)
         if old.get("step_mm"):
             reason = "preserve step"

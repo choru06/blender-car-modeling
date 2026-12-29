@@ -4,6 +4,40 @@ Start with [routing decisions by feature](routing.md) or the [visual reference i
 
 A good net is not a dense net. It says with few squares how the metal runs, so subdivision stays calm and a colleague can go on working with it. `live` lays it by itself when even_mm is set, and says in report.json under net what it did. You give the panels, it does the rest. Know the rules anyway, because a poor panel plan cannot be repaired by any net.
 
+## The house rules
+
+Filling faces is the tool's work, never the agent's: draw lines, name panels, and let `live` lay the squares. These rules hold for every car. Each has a part that does it and a check that catches it, in report.json under polygons.flow.
+
+| Rule | Done by | Caught by |
+| --- | --- | --- |
+| Few squares. A whole body is 3,000 to 4,000 before subdivision | even_mm 80 to 110. fewer.py takes out whole rows, over all gaps at once, that only pass through | polygons.cage |
+| One size for the whole car, front wing and rear wing alike. Smaller only at the few places that need it, the smaller the detail the more so, and a few squares on the common size is back | dense.py: bends, narrow faces, round lids | polygons.sizes, one mean per part |
+| Judge the main lines on the subdivided skin (Optimal Display), never the wire of the subdivision | net.jpg, the object Net in Live.blend | |
+| No stretched squares and no leaning ones | weave.upright: every square as a rectangle, all in one solve | STRETCHED_QUAD, DENSITY_STEP |
+| Every row runs along the edges of its panel. A row across them is the worst fault of all | along.field: the direction of the edges carried into the panel | FLOW_ACROSS |
+| The first row beside an edge or a crease has one width from end to end, or the edge puckers under subdivision. What has to give does so further in | along.one_width | FRONT_ROW_UNEVEN |
+| A bevel is a fillet, not topology: one plain edge in the net, a radius in the modifier | finish: plain.npz, live_build.filleted | FILLET_TORN |
+| That width says how strong a crease is: close for a sharp one, wide for a soft one, opening slowly where it dies away | along.by_crease, from radius_mm and fade_mm | |
+| Rows end (three into one) where a neighbour's density would only crowd a plain face. Never beside an edge or a crease, never on the middle of the car | weave: AT_EDGE, POLE | ROWS_CROWD |
+| Say of every corner whether it holds or goes round. Subdivision rounds whatever it is given. Window frames and pillars are nearly always square: the rail runs through, the pillar begins straight below it, no slanted cut as in a picture frame. Lamps, arches and bumper corners are round: there the rows go round the corner | guide.squared, from the angle and the radius of the drawn corner | square_corners in the report names each one |
+| No row begins as a wedge, a few mm beside a corner of the rim and as wide as all others one square further in. The metal folds at the thin end | stay.unpinched: the point slides along the line | SHEET_NICKED |
+| Two character lines that fade out side by side end one row apart, not in a needle. Nobody sees a faded line, but every square beside it has to follow | edits: open | STRIP_ENDS_IN_NEEDLE, names the edit |
+| No triangles, and no square that is one to the eye. Least of all at an edge or a crease | weave.price | TRIANGLE_AT_EDGE |
+| A parting line parts. What lies on its other side is another net | gaps, anew | |
+| Parting lines run into each other, or into a glass, a lamp, a wheel arch | edit.joined up to 12 mm | SHUT_LINE_OPEN |
+
+Lay one part again and keep the others to the last square: `"net": "body7/net.npz", "anew": ["Fender*"]`. The part is whatever lies between the parting lines around those panels. The new squares take their steps from the neighbours that stay.
+
+### Guide lines
+
+A guide helps the flow and is not on the car. It cuts a panel in two for the net, so rows can follow the edges on both sides, and it has no say in the shape: sheets are worked out without it. The net looks for guides itself where a panel would run askew, lays the best few for real and keeps one only if it pays. Add your own where that is not enough:
+
+~~~json
+{"guides": {"Fender": [["arch_top", [-830, 875, 735]]], "Hood": []}}
+~~~
+
+Each is a pair of places on the outline of the panel, a node or a point in mm. An empty list keeps a panel as it is, `"guides": false` turns them all off. report.json says under guides who drew each one and whether it was used. Never make a guide a fold, a gap or a material border.
+
 ## What a modeller does, and what the tool does for it
 
 | Rule | Why | In the tool |
