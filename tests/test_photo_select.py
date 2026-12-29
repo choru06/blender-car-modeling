@@ -115,6 +115,16 @@ def test_elevated_view_and_clean_representative_despite_similar_thumbnails(tmp_p
     assert set(r["shortlist"]) == {"b", "c"}
 
 
+def test_studio_preference_and_nonmatching_trim(tmp_path):
+    picture().save(tmp_path / "different.png")
+    picture().point(lambda v: v+6).save(tmp_path / "hard.png")
+    picture().save(tmp_path / "soft.png")
+    hints = dict(different=dict(lighting="studio",fits=False), hard=dict(lighting="direct"),
+                 soft=dict(lighting="studio",reflection="low"))
+    report=scan(tmp_path,dict(scan=".",shortlist=1,view_hints=hints))
+    assert report["shortlist"] == ["soft"]
+
+
 def test_reflection_only_and_withheld_hints(tmp_path):
     picture().save(tmp_path / "a.png")
     picture().point(lambda v: v + 12).save(tmp_path / "b.png")

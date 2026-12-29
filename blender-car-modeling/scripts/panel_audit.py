@@ -80,6 +80,8 @@ class Panel:
 
 
 def topology(obj, spec, panel, issues):
+    from cage_inspect import inspect as inspect_cage
+
     name = obj.name
     check(obj.type == "MESH", "Topology requires a mesh")
     me = obj.data
@@ -107,6 +109,7 @@ def topology(obj, spec, panel, issues):
             collapsed_edges=zero,
             interior_poles=len(valence),
             poles=[v.index for v in valence[:60]],
+            density=inspect_cage(obj, spec, issues, bpy.context.scene.unit_settings.scale_length * 1000),
         )
 
         def location(v):

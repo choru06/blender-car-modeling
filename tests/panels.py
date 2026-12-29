@@ -87,6 +87,27 @@ r = run("clear", [])
 assert abs(r["seams"][0]["width_range_mm"][1] - 4) < 0.001
 assert r["envelope"]["width"]["all_parts"]["span_mm"] > 690
 assert r["status"] == "PASS"
+density = r["panels"]["Lower"]["density"]
+assert 1.95 < density["edge_ratio_p95"] < 2.05
+assert density["stack"][0]["type"] == "SUBSURF"
+assert density["stack"][0]["render_levels"] == 2
+cfg2 = copy.deepcopy(cfg)
+cfg2["panels"][0]["max_edge_ratio"] = 1.8
+run("spacing", ["CAGE_SPACING"], cfg2)
+for attr in ("bevel_weight_edge", "crease_edge"):
+    a.data.attributes.new(attr, "FLOAT", "EDGE").data[0].value = .45
+mod = a.modifiers.new("Local bevel", "BEVEL")
+mod.limit_method = "WEIGHT"
+mod.width = .0005
+mod.segments = 3
+from cage_inspect import inspect as inspect_cage
+measured = inspect_cage(a, {}, [], 1000)
+assert measured["overlap_edge_ids"] == [0] and measured["stack"][-1]["segments"] == 3
+mod.offset_type = "PERCENT"
+assert "percent" in inspect_cage(a, {}, [], 1000)["stack"][-1]
+a.modifiers.remove(mod)
+for attr in ("bevel_weight_edge", "crease_edge"):
+    a.data.attributes.remove(a.data.attributes[attr])
 
 # An off-centre strip whose cage sits below the lips. Only the modifier rises above them.
 lip_z = r["stations"][0]["values"]["z_max_mm"] / 1000

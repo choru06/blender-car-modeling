@@ -100,7 +100,7 @@ def searches(cell, names, done):
     # Start with the source most likely to answer this particular question.
     if cell in {"front", "side", "rear", "high"}:
         angle = {"high": "top"}.get(cell, cell)
-        first = [f"design patent vehicle {angle} view", f"official press kit {angle} view studio",
+        first = [f"official press kit {angle} view studio", f"design patent vehicle {angle} view",
                  f"diffuse overcast {angle} view", "디자인등록공보 자동차 도면"]
     elif cell in {"structure", "package", "spec"}:
         first = ["manufacturer technical specifications dimensions", "body repair manual body dimensions",
@@ -135,6 +135,7 @@ def run(src, dst):
           "Choose one or more known reference cells")
     check(len(set(focus)) == len(focus), "Do not repeat a reference cell")
     clean = defaultdict(set)
+    studio = defaultdict(set)
     for k, r in enumerate(items):
         check(r.get("file") or r.get("url"), f"items {k + 1}: give a file or url")
         check(r.get("kind") in ("photo", "film", "drawing", "document"), f"items {k + 1}: kind is photo, film, drawing or document")
@@ -146,10 +147,13 @@ def run(src, dst):
         places[origin] += 1
         level = r.get("reflection")
         check(level in (None, "low", "medium", "high"), "Use low, medium or high reflection")
+        check(r.get("lighting") in (None, "studio", "diffuse", "direct", "unknown"), "Label the lighting")
         for c in r["shows"]:
             have[c].add(origin)
             if level == "low":
                 clean[c].add(origin)
+                if r.get("lighting")=="studio" and r["kind"]=="photo":
+                    studio[c].add(origin)
         if not r.get("variant"):
             flag(issues, "VARIANT_UNKNOWN", r.get("file") or r["url"], "Record year, market and trim.", "REVIEW")
     open_ = doubts([(src.parent / p).resolve(strict=True) for p in spec.get("reports", [])])
@@ -162,9 +166,14 @@ def run(src, dst):
         need, text = CELLS[c]
         want = need + (1 if c in open_ else 0)
         n = len(have[c])
-        table[c] = dict(shows=text, have=n, want=want, low_reflection=len(clean[c]),
+        table[c] = dict(shows=text, have=n, want=want, low_reflection=len(clean[c]), studio=len(studio[c]),
                         open=[d["why"] for d in open_.get(c, [])][:6])
-        if n >= want or c in spent:
+        if c in spent:
+            continue
+        if n >= want and c in {"side","front","rear","front34_left","front34_right","rear34_left","rear34_right"} and not clean[c]:
+            flag(issues,"LIGHTING_UNVERIFIED",c,"Check low-reflection studio views before tracing surface turns.",
+                 "REVIEW",search=searches(c,names,done)[:2])
+        if n >= want:
             continue
         words = searches(c, names, done)
         todo.append(dict(cell=c, look_for=text, missing=want - n, urgent=c in open_, hints=sorted({d["hint"] for d in open_.get(c, [])}),

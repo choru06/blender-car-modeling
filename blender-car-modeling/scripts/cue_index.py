@@ -113,7 +113,7 @@ def run(d, base, dst):
         other = signatures.get(sig)
         if other:
             flag(issues, "COPY", name, "Use only one of these views.", "REVIEW", also=other)
-        elif not limit or tag in (0, 1):
+        elif not limit or (tag in (0, 1) and hints.get(name, {}).get("fits") is not False):
             signatures[sig] = name
         if tag not in (0, 1):
             flag(issues, "ROTATED_FRAME", name, "Bake EXIF rotation before calibration.", "REVIEW")
@@ -135,7 +135,7 @@ def run(d, base, dst):
             if len(rows) == 16:
                 _page(rows, labels, pages, dst)
                 rows.clear()
-        elif tag in (0, 1) and not other:
+        elif tag in (0, 1) and not other and hints.get(name, {}).get("fits") is not False:
             # cue_models.decode at the default map width of 504 (36 blocks of 14).
             if 8 <= round(36 * size[1] / size[0]) <= 80:
                 samples[name] = Sample(thumb, labels[name])

@@ -24,6 +24,8 @@ Open `index/index-01.jpg`. OpenCV compares 64 × 48 colour thumbnails and local 
 
 After inspection, optionally pass confirmed `view_hints` by photo ID for a new shortlist.
 
+Prefer `lighting:"studio"` with `reflection:"low"`. Other lighting values are `diffuse`, `direct`, and `unknown`. A high-glare studio view loses its lighting bonus. Set `fits:false` to exclude an incompatible trim from this shortlist. This ranking uses the supplied observations. It does not infer a studio shoot from a white background. Test the [primary lines and silhouette](primary-form.md) together before panel work.
+
 ~~~json
 {"scan":"photos","shortlist":2,"view_hints":{"P1":{"azimuth_deg":42,"reflection":"high"},"P2":{"azimuth_deg":45,"elevation_deg":8,"reflection":"low"},"P3":{"azimuth_deg":90,"reflection":"high"}}}
 ~~~

@@ -10,12 +10,13 @@ from quality import check
 
 
 REFLECTION_WEIGHT = {"low": 1.0, "medium": 0.9, "high": 0.73}
+LIGHT_WEIGHT = {"studio": 1.32, "diffuse": 1.16, "direct": .82, "unknown": 1.}
 
 
 def validate_hint(hint):
     check(
-        isinstance(hint, dict) and hint and set(hint) <= {"azimuth_deg", "elevation_deg", "reflection"},
-        "view_hints entries take azimuth_deg, elevation_deg and reflection",
+        isinstance(hint, dict) and hint and set(hint) <= {"azimuth_deg", "elevation_deg", "reflection", "lighting", "fits"},
+        "view_hints entries take azimuth_deg, elevation_deg, lighting, fits and reflection",
     )
     for field, bound in (("azimuth_deg", 360), ("elevation_deg", 90)):
         if field in hint:
@@ -25,6 +26,10 @@ def validate_hint(hint):
     if "reflection" in hint:
         level = hint["reflection"]
         check(isinstance(level, str) and level in REFLECTION_WEIGHT, "Use low, medium or high reflection")
+    if "lighting" in hint:
+        light = hint["lighting"]
+        check(isinstance(light, str) and light in LIGHT_WEIGHT, "Use studio, diffuse, direct or unknown lighting")
+    check(type(hint.get("fits", True)) is bool, "fits is a boolean for this particular subject and part")
 
 
 def _separation(a, b):
@@ -85,8 +90,16 @@ class Sample:
 def choose(samples, views, limit):
     """Form direct matches to a representative, then prefer variety among usable images."""
     hints = {k: views.get(k, {}).get("hint", {}) for k in samples}
-    clarity = {k: REFLECTION_WEIGHT.get(h.get("reflection"), 1.0) for k, h in hints.items()}
-    order = sorted(samples, key=lambda k: (samples[k].resolution * clarity[k], samples[k].quality), reverse=True)
+    clarity = {}
+    for k, hint in hints.items():
+        if hint.get("fits") is False:
+            continue
+        light = LIGHT_WEIGHT.get(hint.get("lighting"), 1.)
+        if hint.get("reflection") == "high":
+            light = min(light, 1.)
+        clarity[k] = REFLECTION_WEIGHT.get(hint.get("reflection"), 1.0) * light
+    check(clarity, "No matching working views. Collect this variant or part")
+    order = sorted(clarity, key=lambda k: (samples[k].resolution * clarity[k], samples[k].quality), reverse=True)
     unique = []
     merit = {}
     for name in order:

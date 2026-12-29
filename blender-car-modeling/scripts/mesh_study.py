@@ -109,6 +109,12 @@ class Study:
 
         return rail(self, first, second, witnesses, count, noise_px, max_sigma_mm)
 
+    def first_form(self, *, lines, outline_limit):
+        """Read the silhouette and the on-skin character lines in the same pass."""
+        from master_form import first_form
+
+        return first_form(self, lines=lines, outline_limit=outline_limit)
+
     def partition(self, name, at, out, *, names, owners, **options):
         """Replace a regular sheet in a copy with two real folded panels."""
         from split_skin import partition
