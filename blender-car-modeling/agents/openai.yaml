@@ -1,4 +1,4 @@
 interface:
   display_name: "Automotive 3D Surfacing"
   short_description: "Shape and check editable vehicles against reference views"
-  default_prompt: "Use $blender-car-modeling to reconstruct this vehicle in Blender. From working photos use OpenCV to locate the major forms and physical seams. Keep other angles for independent checks. Preserve editable panels and report uncertain features."
+  default_prompt: "Use $blender-car-modeling to build this vehicle from shared hardpoints and editable source geometry. Read its own proportions, validate the bare body in distinct views, then cut real openings and test the fitted parts. Deliver the Blender model first."

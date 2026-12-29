@@ -30,6 +30,29 @@ POINT = np.array([-1350.0, -729.0, 985.0])
 DIMS = dict(length=4635, wheelbase=3000, front=845)
 
 
+def test_angular_pairs_are_local_and_preserve_unknown_or_withheld_views():
+    more = dict(VIEWS, C=camera([-4.32, -6.22, 2.1]), D=camera([5.81, -3.72, 1.31]))
+    g = Guides(dict(views=more))
+    point = [150, -100, 850]
+    assert g.pairs(["A","C"], point) == []
+    assert g.pairs(["A","B"], point, out=[0,1,0]) == []
+    assert g.pairs(["A","B"], [90000,100,500]) == []
+    picks = g.pairs(list(more), point, reflection={"A":"low","B":"high","C":"high","D":"low"})
+    assert picks[0]["views"] == ["A","D"]
+    assert 65 < picks[0]["angle_deg"] < 115 and 0 < picks[0]["sigma_mm"] < 10
+    assert g.pairs(["A","D"],point,noise_px=2)[0]["sigma_mm"] == pytest.approx(picks[0]["sigma_mm"]*2)
+    with pytest.raises(ValueError):
+        g.pairs(["A","A"],point)
+    with pytest.raises(ValueError):
+        g.pairs(["A","unseen"],point)
+
+
+def test_grazing_antipodal_and_reserved_views_never_form_a_pair():
+    c = {"A":VIEWS["A"], "B":camera([4.6,6.,-.4]), "C":VIEWS["A"]}
+    g = Guides(dict(views=c))
+    assert g.pairs(list(c), [150,-100,850]) == []
+
+
 def test_named_click_columns_keep_hidden_and_inconsistent_observations():
     g = Guides(dict(views=VIEWS), width=960)
     a, b = (g.pixel(k, POINT) for k in ("A", "B"))

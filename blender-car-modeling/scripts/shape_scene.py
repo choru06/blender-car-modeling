@@ -425,6 +425,11 @@ def create(path, dest, *, study=False):
             expected = _study_cage(ob, cells, points, part["mirror"], uv=meta.get("uv", "grid"))
             if expected:
                 mirrors.append(expected)
+    if "recipe" in meta:
+        from panel_dials import install
+
+        install(meta["recipe"], {label: {name: z[key] for name, key in motions.items()}
+                                 for label, motions in meta["motion"].items()})
     z.close()
     if study and "Studio" in groups:
         studio = bpy.data.collections.new("Studio")

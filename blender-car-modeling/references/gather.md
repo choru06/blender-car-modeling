@@ -9,10 +9,18 @@ python -B $T frames films.json stills
 
 ## How much
 
-- Keep going until the table of `gather` is full, not until a number is reached. Thirty front views are one view.
-- As a guide: 40 or more pictures from at least ten different shoots, and five or more films. Fewer is fine for a rare car once every search in the list has been tried. Write what you tried in exhausted.
-- Search in the language of the home market and in English. Use the internal model code, the previous name of the maker and the export name. The same car is often sold under two names.
-- Every new source must fit the exact generation. Facelifts change lamps, bumpers and tailgates and leave doors, glass and roof alone. A picture of the wrong year is still useful for the parts that did not change. Record variant and use fits false for the rest.
+- Search the exact generation, facelift, body, market and trim in the local language and English. Verify carryover parts individually. Record origin, variant, viewpoint, visible part and access rights. Keep personal information out of working crops. Use public, licensed or user-supplied material. No automatic uploads.
+- Start with a focused question. For example `{"car":"2024 Genesis G80 RG3 PE KR","focus":["side","front","rear","high","package"]}` generates searches. Follow with `["open","jamb","structure"]` for the closure. Other unresolved regions in supplied reports still count. Collection targets are prompts for gaps in evidence. A count cannot establish coverage.
+- Use `reflection:"low"` for diffuse, unobscured body reads. Prefer overcast exteriors or a large soft light. Isolate moving highlights in another set to read curvature. Mark busy tree, floor or strip-light reflections high. Neither white paint nor a bright histogram proves glare. Items marked `fits:false` or `use:"check"` do not contribute to working coverage.
+- Seek genuinely different directions. Get square side, head-on, rear, opposite quarters and a higher view. Preserve the only revealing view even with glare. Route bearings into [shortlisting](cues.md), then use [calibrated pairs](photo-workflow.md#choose-a-pair-for-one-point) at the actual part. A mirrored crop, duplicate press file or adjacent video frame adds no baseline.
+
+| Question | Where to look first | What to guard against |
+| --- | --- | --- |
+| Overall outline, glazing or openings | Registered design views, patent drawings and official dimensional sheets | Confirm the production variant. Check the projection and scale from known dimensions. Patents can depict options and partial designs. |
+| Trim and surface hierarchy | Manufacturer press gallery, configurator, studio side and high front or rear | Marketing composites and trim differences. Match wheel design, lighting and fascia. |
+| How a plane turns | Road-test video, moving walkaround and low tracking shot | Separate changing reflections from stationary breaks. Keep timestamps and use stills with genuine translation. |
+| Inner lips, hinge side and load floor | Used-car listing, inspection photos and dealer walkaround with doors and hood open | Check repairs, replacement panels, lens distortion and left versus right. |
+| Mount, seal path or hidden structure | Body repair diagrams, parts catalogues, DIY removal or refit photos | Record disassembly state. Separate factory design from a repair or modification. |
 
 ## Where things show
 

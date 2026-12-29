@@ -15,6 +15,20 @@ Use host Python with `scripts` on the import path. Keep only working images in t
 | Existing live plan and matching renders | [Fit loops, then bench](bench.md) | Use many views to adjust connected lines. Build just the affected panels before requesting a full body. |
 | Indentation or bead | [Signed relief](relief.md) against an uncut sheet | A dark line or a specular streak is not a depth measurement. Use [optional maps](cues.md) only if helpful. |
 
+## Choose a pair for one point
+
+First use [gather](gather.md) for different views of the whole vehicle. A side view and the opposite side may both be excellent for proportions yet both fail to locate one physical point in depth. For detail, first identify cameras in which the same corner is visible. Use its approximate location only to rank candidates.
+
+~~~python
+g = s.guides()
+pairs = g.pairs(["G5","G8","G9","G11"], [-2245,565,675],
+                out=[-1,.4,0], reflection={"G5":"high","G9":"low"})
+~~~
+
+The optional outward vector rejects cameras on the back side of the local plane. The two sight rays must span at least `min_angle_deg=12` away from both parallel and antiparallel. Set the limit for the available lenses and task. The point needs to be inside both frames. This cannot detect actual occlusion or decide whether the feature is visible. An empty list means seek another angle or use another constraint.
+
+The ranking combines estimated worst-axis uncertainty from the local projection Jacobians with a preference for less reflection. `sigma_mm` assumes fixed cameras and `noise_px=1` in the displayed frame. It excludes calibration and misidentification errors. Check the chosen crops before measuring. Hold back another angle.
+
 ## Trace once per visible span
 
 `p = s.photo("P1", width=1200)` decodes one working image. Reuse `p` for other features on that photo. Omit width for native pixels. With a width, use an uncropped full-frame resize with rounded height. `p.display(native_xy)` and `p.project(axle_mm)` return display pixels. Project only to plan where to inspect. A search seeded from a model is never independent validation.

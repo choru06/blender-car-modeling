@@ -109,6 +109,12 @@ class Guides(Shots):
                 self._reserved.update(identities)
         super().__init__({"cameras": cameras})
 
+    def pairs(self, views, point_mm, **options):
+        """Shortlist working views for one physical point, with local ray angles."""
+        from view_pairs import pairs
+
+        return pairs(self, views, point_mm, **options)
+
     def _working(self, keys):
         used = set()
         for key in keys:

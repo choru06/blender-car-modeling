@@ -109,6 +109,12 @@ class Study:
 
         return rail(self, first, second, witnesses, count, noise_px, max_sigma_mm)
 
+    def partition(self, name, at, out, *, names, owners, **options):
+        """Replace a regular sheet in a copy with two real folded panels."""
+        from split_skin import partition
+
+        return partition(self, name, at, out, names=names, owners=owners, **options)
+
     def guides(self, width=None):
         """Return working pinhole tools, even before the first panel exists."""
         from photo_guides import Guides

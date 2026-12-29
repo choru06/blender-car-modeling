@@ -27,6 +27,9 @@ CELLS = {
     "driver": (2, "driver's view through the windscreen"),
     "cabin": (2, "dashboard and seats from the rear bench or the open door"),
     "spec": (1, "official dimensions of the exact market and year"),
+    "structure": (1, "body-in-white, pillar feet, rails, floor and suspension attachments"),
+    "jamb": (1, "open aperture from the latch and hinge sides, with flange and weather strip visible"),
+    "package": (1, "wheel centres, cowl, occupant position and floor in the same longitudinal reference"),
 }
 # Words that find each cell. {car} is replaced by the model name in the search language.
 WORDS = {
@@ -93,25 +96,60 @@ def doubts(paths):
     return out
 
 
+def searches(cell, names, done):
+    # Start with the source most likely to answer this particular question.
+    if cell in {"front", "side", "rear", "high"}:
+        angle = {"high": "top"}.get(cell, cell)
+        first = [f"design patent vehicle {angle} view", f"official press kit {angle} view studio",
+                 f"diffuse overcast {angle} view", "디자인등록공보 자동차 도면"]
+    elif cell in {"structure", "package", "spec"}:
+        first = ["manufacturer technical specifications dimensions", "body repair manual body dimensions",
+                 "body in white cutaway", "차체 정비지침서 차체 치수도"]
+    elif cell in {"open", "jamb", "gap", "low"}:
+        first = ["used car inspection door jamb trunk open", "DIY door hinge weatherstrip removal",
+                 "중고차 실매물 문 열림 트렁크 힌지", "도어 탈거 웨더스트립 교체"]
+    elif cell in {"driver", "cabin", "hood", "reflection"}:
+        first = ["road test POV interior walkaround", "시승기 운전석 실내", "used car detailed interior photos"]
+    elif "34_" in cell:
+        side, end = cell.split("34_")
+        first = [f"official press {side} three quarter {end} studio",
+                 f"overcast {side} {end} walkaround", f"used car {end} {side} exterior"]
+    else:
+        first = ["DIY "+cell.replace("_", " ")+" removal", "정비 분해 탈거"]
+    terms = [w for pair in zip(first, WORDS.get(cell, GENERAL)) for w in pair]
+    terms += first + WORDS.get(cell, GENERAL)
+    words = (w.replace("{car}", name) if "{car}" in w else name+" "+w for w in terms for name in names)
+    return list(dict.fromkeys(w for w in words if w.casefold() not in done))[:8]
+
+
 def run(src, dst):
     spec = read(src)
-    check(not set(spec) - {"car", "names", "items", "reports", "searched", "exhausted"}, "Unexpected field")
+    check(not set(spec) - {"car", "names", "items", "reports", "searched", "exhausted", "focus"}, "Unexpected field")
     check(spec.get("car"), "Name the exact car")
     items = spec.get("items", [])
     issues = []
     have = defaultdict(set)
     places = Counter()
+    focus = spec.get("focus", list(CELLS))
+    check(isinstance(focus, list) and focus and all(isinstance(c, str) and c in CELLS for c in focus),
+          "Choose one or more known reference cells")
+    check(len(set(focus)) == len(focus), "Do not repeat a reference cell")
+    clean = defaultdict(set)
     for k, r in enumerate(items):
         check(r.get("file") or r.get("url"), f"items {k + 1}: give a file or url")
         check(r.get("kind") in ("photo", "film", "drawing", "document"), f"items {k + 1}: kind is photo, film, drawing or document")
         check(isinstance(r.get("shows"), list) and not set(r["shows"]) - set(CELLS), f"items {k + 1}: shows uses " + ", ".join(CELLS))
         # Ten crops of one press picture are one picture. origin names the shoot, the film or the owner's car.
         origin = r.get("origin") or r.get("url") or r["file"]
-        places[origin] += 1
-        if r.get("fits") is False:
+        if r.get("fits") is False or r.get("use") == "check":
             continue
+        places[origin] += 1
+        level = r.get("reflection")
+        check(level in (None, "low", "medium", "high"), "Use low, medium or high reflection")
         for c in r["shows"]:
             have[c].add(origin)
+            if level == "low":
+                clean[c].add(origin)
         if not r.get("variant"):
             flag(issues, "VARIANT_UNKNOWN", r.get("file") or r["url"], "Record year, market and trim.", "REVIEW")
     open_ = doubts([(src.parent / p).resolve(strict=True) for p in spec.get("reports", [])])
@@ -120,27 +158,26 @@ def run(src, dst):
     spent = spec.get("exhausted", {})
     check(isinstance(spent, dict) and not set(spent) - set(CELLS), "exhausted maps a cell to what you tried")
     table, todo = {}, []
-    for c, (need, text) in CELLS.items():
+    for c in dict.fromkeys([*focus, *open_]):
+        need, text = CELLS[c]
         want = need + (1 if c in open_ else 0)
         n = len(have[c])
-        table[c] = dict(shows=text, have=n, want=want, open=[d["why"] for d in open_.get(c, [])][:6])
+        table[c] = dict(shows=text, have=n, want=want, low_reflection=len(clean[c]),
+                        open=[d["why"] for d in open_.get(c, [])][:6])
         if n >= want or c in spent:
             continue
-        words = [w.replace("{car}", name) for w in WORDS.get(c, GENERAL) for name in names]
-        words = [w for w in words if w.casefold() not in done]
+        words = searches(c, names, done)
         todo.append(dict(cell=c, look_for=text, missing=want - n, urgent=c in open_, hints=sorted({d["hint"] for d in open_.get(c, [])}),
                          search=words[:8]))  # fmt: skip
     todo.sort(key=lambda t: (not t["urgent"], -t["missing"]))
     for t in todo:
         flag(issues, "LOOK_FOR_MORE" if t["urgent"] else "VIEW_MISSING", t["cell"],
              "Search before estimating. " + t["look_for"], "REVIEW", missing=t["missing"], search=t["search"])  # fmt: skip
-    films = {r.get("origin") or r.get("url") or r.get("file") for r in items if r["kind"] == "film"}
-    if len(films) < 5:
-        flag(issues, "FEW_FILMS", spec["car"], "Look through at least five films: walkaround, POV drive, detailing, repair, used-car inspection.",
-             "REVIEW", have=len(films))  # fmt: skip
+    films = {r.get("origin") or r.get("url") or r.get("file") for r in items
+             if r["kind"] == "film" and r.get("fits") is not False and r.get("use") != "check"}
     data = dict(status=result(issues), scope="Reference coverage. Collecting is not verifying.", issues=issues, coverage=table, next=todo,
                 exhausted=spent, ready_for_panel_trial=False,
                 brief=dict(items=len(items), origins=len(places), films=len(films), covered=sum(v["have"] >= v["want"] for v in table.values()),
-                           cells=len(CELLS), next=[t["cell"] for t in todo[:6]], search=[w for t in todo[:3] for w in t["search"][:2]]))  # fmt: skip
+                           cells=len(table), next=[t["cell"] for t in todo[:6]], search=[w for t in todo[:3] for w in t["search"][:2]]))  # fmt: skip
     write(dst / "report.json", data)
     return data

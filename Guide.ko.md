@@ -1,5 +1,12 @@
 # Blender 자동차 모델링 스킬
 
+## 원본과 치수를 남기는 제작 순서
+
+1. 차종·연식·트림을 정한 뒤 [출처별 자료 수집](blender-car-modeling/references/gather.md)으로 먼저 풀 문제를 고른다. 특허 도면과 제원은 윤곽과 패키지, 제조사 사진은 사양, 시승 영상은 시점 변화, 매물 사진과 DIY 정비 자료는 개구부 안쪽에 쓴다. 차체를 가리는 반사가 적은 사진을 먼저 본다.
+2. [차량 제작 순서](blender-car-modeling/references/vehicle-build.md)에 따라 휠 중심과 하중 상태, 오버행, 카울, 루프 정점, 실내 유효 공간, 문이 열릴 범위를 정한다. 다른 차의 단면 수치는 옮기지 않는다. 사진에서 보이는 선이 반사인지, 면의 굴곡인지, 부품 경계인지 구분한다.
+3. 처음에는 도어와 쿼터를 잇는 큰 면을 만든다. [PanelPlan](blender-car-modeling/references/panel-plan.md)으로 원본 그리드를 보관하고 연동되는 양쪽 외판을 만든다. 파팅라인은 빈 공간과 안쪽 접힘으로 생긴다. 튜브나 검은 띠로 덮지 않는다.
+4. Blender에서 `Panel dimensions`의 사용자 정의 속성을 바꿔 양쪽 패널이 함께 움직이는지 확인한다. `panel`의 `SEAM_OBSTRUCTED`는 틈 위에 형상이 걸렸다는 뜻이다. `SEAM_UNMEASURED`는 틈이 입증되지 않은 상태다. 고정 구조, 힌지와 실내는 같은 장착점에서 이어 간다. 사용자에게는 편집 가능한 모델을 먼저 전달한다.
+
 ## OpenCV로 설계 시작하기
 
 사진이 많으면 [사진 선별](blender-car-modeling/references/cues.md)로 시작한다. 기준점과 초점 거리가 있으면 [카메라 등록](blender-car-modeling/references/photo-pose.md)을 하고, [대응점 찾기](blender-car-modeling/references/photo-match.md)로 같은 모서리를 확인한다. 검증용 사진은 따로 보관한다.

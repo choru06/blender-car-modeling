@@ -63,13 +63,16 @@ def _page(rows, labels, pages, dst, ranked=False):
 
 
 def run(d, base, dst):
-    check(set(d) <= {"scan", "hold", "shortlist"}, "Use scan, optional hold and shortlist")
+    check(set(d) <= {"scan", "hold", "shortlist", "view_hints"}, "Use scan, optional hold, shortlist and view_hints")
     limit = d.get("shortlist")
     if "shortlist" in d:
         check(type(limit) is int and 1 <= limit <= 16, "shortlist takes an integer from 1 to 16")
-        from photo_select import Sample, choose
+        from photo_select import Sample, choose, validate_hint
 
+    check(limit or "view_hints" not in d, "view_hints requires shortlist")
     photos, expected, reserved = _sources((base / d["scan"]).resolve(strict=True), limit)
+    hints = d.get("view_hints", {})
+    check(isinstance(hints, dict) and hints.keys() <= photos.keys(), "view_hints takes known photo IDs")
     hold = d.get("hold", [])
     check(
         isinstance(hold, list)
@@ -92,6 +95,8 @@ def run(d, base, dst):
         if digest in held_id:
             flag(issues, "HELD_COPY", name, "Exclude this duplicate of a held image.", "REVIEW")
             continue
+        if name in hints:
+            validate_hint(hints[name])
         with Image.open(file) as im:
             exif = im.getexif()
             tag = exif.get(274, 1)
@@ -122,6 +127,8 @@ def run(d, base, dst):
             page=None,
             duplicate=other,
         )
+        if name in hints:
+            labels[name]["hint"] = hints[name]
         batch[str(lens or "unknown")].append(name)
         if not limit:
             rows.append((name, thumb))

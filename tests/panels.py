@@ -86,6 +86,83 @@ def run(name, needed, cfg=cfg):
 r = run("clear", [])
 assert abs(r["seams"][0]["width_range_mm"][1] - 4) < 0.001
 assert r["envelope"]["width"]["all_parts"]["span_mm"] > 690
+assert r["status"] == "PASS"
+
+# An off-centre strip whose cage sits below the lips. Only the modifier rises above them.
+lip_z = r["stations"][0]["values"]["z_max_mm"] / 1000
+mesh = bpy.data.meshes.new("Strip")
+mesh.from_pydata(
+    [(-0.01, -0.0002, 0), (0.01, -0.0002, 0), (0.01, 0.0002, 0), (-0.01, 0.0002, 0)],
+    [],
+    [(0, 1, 2, 3)],
+)
+strip = bpy.data.objects.new("Strip", mesh)
+bpy.context.collection.objects.link(strip)
+strip.display_type = "WIRE"
+strip.location = (0, 0.001, lip_z - 0.001)
+mod = strip.modifiers.new("Raised", "SOLIDIFY")
+mod.offset = 1
+mod.thickness = 0.002
+try:
+    r = run("raised_wire", ["SEAM_OBSTRUCTED"])
+    assert r["status"] == "FAIL" and len(r["issues"]) == 1
+    hit = r["issues"][0]
+    assert hit["object"] == strip.name and hit["station"] == 17 and hit["affected"] == 1
+    assert abs(hit["depth_mm"] + 1) < 0.001, hit
+    assert r["seams"][0]["samples"][17]["obstruction"]["object"] == strip.name
+    strip.hide_render = True
+    run("hidden_wire", [])
+    strip.hide_render = False
+    strip.modifiers.remove(mod)
+    strip.scale = (46, 15, 1)
+    strip.location.y = 0
+    run("backing", [])
+    strip.location.z = lip_z
+    r = run("level_cover", ["SEAM_OBSTRUCTED"])
+    assert r["status"] == "FAIL" and abs(r["issues"][0]["depth_mm"]) < 0.001
+    # One bank now covers the entire search bracket. The third object cannot replace its edge.
+    b.location.y = -0.016
+    r = run("missing_with_cover", ["SEAM_UNMEASURED"], dict(seams=cfg["seams"]))
+    assert r["status"] == "REVIEW" and r["seams"][0]["coverage"] == 0
+    assert cases["missing_with_cover"] == ["SEAM_UNMEASURED"]
+finally:
+    b.location.y = 0
+    bpy.data.objects.remove(strip, do_unlink=True)
+    bpy.data.meshes.remove(mesh)
+
+# A bevelled curve and non-default scene scale must use the same physical depth convention.
+scene = bpy.context.scene
+scale = scene.unit_settings.scale_length
+col = bpy.data.collections.new("Tube helpers")
+scene.collection.children.link(col)
+curve = bpy.data.curves.new("Tube", "CURVE")
+curve.dimensions = "3D"
+curve.bevel_depth = 0.001
+line = curve.splines.new("POLY")
+line.points.add(1)
+for p, x in zip(line.points, (-0.01, 0.01)):
+    p.co = (x, 0, lip_z, 1)
+tube = bpy.data.objects.new("Tube", curve)
+col.objects.link(tube)
+try:
+    scene.unit_settings.scale_length = 0.5
+    scaled = dict(
+        cfg["seams"][0],
+        gap_range_mm=[1.8, 2.2],
+        points_mm=[[-215, 0, 402.5], [215, 0, 402.5]],
+    )
+    test = dict(seams=[scaled])
+    r = run("scaled_tube", ["SEAM_OBSTRUCTED"], test)
+    hit = r["issues"][0]
+    assert hit["object"] == tube.name and abs(hit["depth_mm"] + 0.5) < 0.001, hit
+    col.hide_render = True
+    run("hidden_collection", [], test)
+finally:
+    scene.unit_settings.scale_length = scale
+    bpy.data.objects.remove(tube, do_unlink=True)
+    bpy.data.curves.remove(curve)
+    bpy.data.collections.remove(col)
+run("restored", [])
 b.location.y = 0.003
 b.location.z = 0.001
 r = run(

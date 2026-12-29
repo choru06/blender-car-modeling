@@ -21,17 +21,24 @@ def unit(x):
     return np.asarray(x, float) / n
 
 
+def triangles_mm(me, matrix, mm):
+    me.calc_loop_triangles()
+    verts = np.empty(len(me.vertices) * 3, "f")
+    me.vertices.foreach_get("co", verts)
+    points = (verts.reshape(-1, 3) @ matrix[:3, :3].T + matrix[:3, 3]) * mm
+    faces = np.empty(len(me.loop_triangles) * 3, "i")
+    me.loop_triangles.foreach_get("vertices", faces)
+    return points, faces.reshape(-1, 3)
+
+
 class Panel:
     def __init__(self, obj, dg, mm):
         ev = obj.evaluated_get(dg)
         me = ev.to_mesh()
         try:
             check(me is not None and len(me.polygons), "Empty evaluated mesh " + obj.name)
-            me.calc_loop_triangles()
-            verts = np.empty(len(me.vertices) * 3, "f")
-            me.vertices.foreach_get("co", verts)
             m = np.array(ev.matrix_world)
-            self.p = (verts.reshape(-1, 3) @ m[:3, :3].T + m[:3, 3]) * mm
+            self.p, self.faces = triangles_mm(me, m, mm)
             self.e = np.empty(2 * len(me.edges), "i")
             me.edges.foreach_get("vertices", self.e)
             self.e = self.e.reshape(-1, 2)
@@ -43,9 +50,6 @@ class Panel:
                 boundary=int(np.count_nonzero(self.face_use == 1)),
                 nonmanifold=int(np.count_nonzero(self.face_use > 2)),
             )
-            self.faces = np.empty(len(me.loop_triangles) * 3, "i")
-            me.loop_triangles.foreach_get("vertices", self.faces)
-            self.faces = self.faces.reshape(-1, 3)
             loops = np.empty(self.faces.size, dtype="i")
             me.loop_triangles.foreach_get("loops", loops)
             normal = np.empty(3 * len(me.corner_normals), dtype="f")
@@ -322,7 +326,72 @@ def edge(panel, q, u, out, sign, reach, search, min_cos):
     return b, p
 
 
-def seam(g, panels, mm, issues):
+def seam_probe(dg, mm, cache):
+    """Build extra BVHs only for renderable objects near a measured opening."""
+
+    def objects(layer):
+        if layer.exclude or layer.collection.hide_render:
+            return
+        for obj in layer.collection.objects:
+            if obj.hide_render or not obj.visible_camera:
+                continue
+            if obj.type in {"MESH", "CURVE", "SURFACE", "FONT"}:
+                yield obj
+        for child in layer.children:
+            yield from objects(child)
+
+    targets = []
+    boxes = []
+    for obj in dict.fromkeys(objects(bpy.context.view_layer.layer_collection)):
+        ev = obj.evaluated_get(dg)
+        targets.append(ev)
+        boxes.append([ev.matrix_world @ Vector(corner) for corner in ev.bound_box])
+    boxes = np.asarray(boxes, float).reshape(-1, 8, 3) * mm
+    low, high = boxes.min(axis=1), boxes.max(axis=1)
+    trees = {}
+
+    def tree(ev):
+        if ev.name in cache:
+            return cache[ev.name].tree
+        if ev.name not in trees:
+            me = ev.to_mesh()
+            try:
+                trees[ev.name] = None
+                if me and me.polygons:
+                    p, f = triangles_mm(me, np.array(ev.matrix_world), mm)
+                    trees[ev.name] = BVHTree.FromPolygons(p.tolist(), f.tolist(), all_triangles=True)
+            finally:
+                ev.to_mesh_clear()
+        return trees[ev.name]
+
+    def probe(left, right, out, reach):
+        # Stay inside the lips. Measure from their local chord, even with a flush step.
+        eps = 0.001
+        start = np.minimum(left, right) + np.minimum(0, reach * out) - eps
+        end = np.maximum(left, right) + np.maximum(0, reach * out) + eps
+        candidates = np.flatnonzero(((low <= end) & (high >= start)).all(axis=1))
+        origins = [Vector(p) for p in np.linspace(left + reach * out, right + reach * out, 17)[1:-1]]
+        direction = Vector(-out)
+        worst = None
+        for j in candidates:
+            ev = targets[j]
+            bvh = tree(ev)
+            if bvh is None:
+                continue
+            for origin in origins:
+                hit, _, _, distance = bvh.ray_cast(origin, direction, reach + 2 * eps)
+                if hit is None or distance - reach > eps:
+                    continue
+                if worst is None or distance - reach < worst["depth_mm"]:
+                    worst = dict(object=ev.name, depth_mm=distance - reach, xyz_m=np.array(hit) / 1000)
+        return worst
+
+    return probe
+
+
+def seam(g, panels, mm, issues, probe=None):
+    if probe is None:
+        probe = seam_probe(bpy.context.evaluated_depsgraph_get(), mm, {})
     name = g["id"]
     pts = spatial_rail(g, mm)
     axes = np.asarray(g["out"], float)
@@ -370,6 +439,10 @@ def seam(g, panels, mm, issues):
                 offset_mm=(a[0] + c[0]) / 2,
             )
         )
+        if c[0] > a[0]:
+            hit = probe(a[1], c[1], out, reach)
+            if hit:
+                rows[-1]["obstruction"] = hit
     if missing:
         flag(
             issues,
@@ -382,6 +455,18 @@ def seam(g, panels, mm, issues):
         )
     if not rows:
         return dict(id=name, coverage=0.0, missing=missing)
+    blocked = [r for r in rows if "obstruction" in r]
+    if blocked:
+        worst = min(blocked, key=lambda r: r["obstruction"]["depth_mm"])
+        flag(
+            issues,
+            "SEAM_OBSTRUCTED",
+            name,
+            "Inspect geometry at or above the line between the two lips.",
+            station=worst["index"],
+            affected=len(blocked),
+            **worst["obstruction"],
+        )
     gap = np.array([r["gap_mm"] for r in rows])
     flush = np.array([abs(r["flush_mm"]) for r in rows])
     center = np.array([abs(r["offset_mm"]) for r in rows])
@@ -503,7 +588,9 @@ def inspect(cfg):
         key = spec["object"]
         out["panels"][key] = topology(scene.objects[key], spec, panel(key), issues)
     out["stations"] = [station(s, panel, issues) for s in cfg.get("stations", [])]
-    out["seams"] = [seam(s, panel, mm, issues) for s in cfg.get("seams", [])]
+    seams = cfg.get("seams", [])
+    probe = seam_probe(dg, mm, cache) if seams else None
+    out["seams"] = [seam(s, panel, mm, issues, probe) for s in seams]
     if not any(out.values()):
         raise ValueError("Define at least one named audit")
     out["status"] = result(issues)

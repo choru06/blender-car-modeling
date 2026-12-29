@@ -185,6 +185,21 @@ def test_gather_turns_doubts_into_searches(tmp_path):
     assert "low" not in {t["cell"] for t in r["next"]}
 
 
+def test_focused_reference_search_by_question(tmp_path):
+    items = [dict(url="ad", variant="current", kind="photo", shows=["side"], reflection="low"),
+             dict(url="held", kind="film", shows=["side"], use="check"),
+             dict(url="old", kind="film", shows=["jamb"], fits=False)]
+    src = put(tmp_path/"ref.json",dict(car="Example",items=items,focus=["side","jamb","driver","structure"]))
+    (tmp_path/"out").mkdir()
+    result = gather.run(src,tmp_path/"out")
+    assert result["brief"]["cells"] == 4 and result["brief"]["films"] == 0
+    assert result["coverage"]["side"]["have"] == result["coverage"]["side"]["low_reflection"] == 1
+    terms = {t["cell"]:" ".join(t["search"]) for t in result["next"]}
+    assert "patent" in terms["side"] and "press" in terms["side"]
+    assert "DIY" in terms["jamb"] and "used car" in terms["jamb"]
+    assert "road test" in terms["driver"] and "body repair" in terms["structure"]
+
+
 def test_layout_names_missing_lines_at_once(tmp_path):
     whole = cage.merge(dict(layout="hatch", drop=["Nose*", "Tail*"]), tmp_path)
     assert whole["panels"] and not any(k.startswith(("Nose", "Tail")) for k in whole["panels"])

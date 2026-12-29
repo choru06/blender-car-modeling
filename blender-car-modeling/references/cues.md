@@ -22,6 +22,14 @@ Or use `{"scan":"board/catalog.json","shortlist":4}` after [references](shape.md
 
 Open `index/index-01.jpg`. OpenCV compares 64 × 48 colour thumbnails and local differences to group likely resized or recompressed copies. Inspect `near_copy_of` in `report.json` for missed angles. Ranking favours detail, exposure, resolution and different brightness patterns. Backgrounds can dominate. Dark, bright and soft labels are thumbnail warnings. Verify focus, identity and camera angle yourself.
 
+After inspection, optionally pass confirmed `view_hints` by photo ID for a new shortlist.
+
+~~~json
+{"scan":"photos","shortlist":2,"view_hints":{"P1":{"azimuth_deg":42,"reflection":"high"},"P2":{"azimuth_deg":45,"elevation_deg":8,"reflection":"low"},"P3":{"azimuth_deg":90,"reflection":"high"}}}
+~~~
+
+Use camera position around the car in degrees (0 front, +90 on +Y, −90 on −Y, 180 rear, range −360 to 360). Add elevation above horizontal (−90 to 90) when known for both views. Ranking favours straight ends, near profiles and well-separated quarters over small moves. Pairs missing a bearing use thumbnail differences. Rate distracting reflections on the target panels as `low`, `medium` or `high`, even without angles. Prefer P2 over comparable P1 but keep a unique side like P3. Omit unknowns. Brightness, white paint and glass alone establish neither glare nor angle. Check supplied values in `report.json` under `views.<id>.hint`.
+
 Edit `select` in `index/shortlist.json` to prioritise overlapping views from one `lens_groups` entry. Check crop and wheel visibility. Use this file directly with `python -B <skill>/scripts/car.py cues index/shortlist.json fast --compact` for V2, or transfer the reviewed IDs to `references` under `maps.select` when using its catalog. Bake rotation and check extreme aspect ratios before rescanning.
 
 Choose a coherent group with the same car, trim and lens family, useful overlap, both sides where asymmetric, and some change of elevation. Keep detail crops, other focal lengths, and open or moved parts separate. Use [gather](gather.md) to find a missing angle. More copies of one angle cost compute and may give the wrong surface more weight.

@@ -66,7 +66,7 @@ def _guides(study, bounds):
     return guides
 
 
-def _archive(study, path, palette, *, uv="grid"):
+def _archive(study, path, palette, *, uv="grid", rig=None):
     check(isinstance(uv, str) and uv in ("grid", "charts"), "uv must be 'grid' or 'charts'")
     packed = study._packed()
     points, faces = packed["points"], packed["quads"]
@@ -88,10 +88,20 @@ def _archive(study, path, palette, *, uv="grid"):
     check((v, f) == (len(points), len(faces)), "Study changed during export")
     bounds = np.stack([points.min(0), points.max(0)])
     meta = dict(parts=parts, uv=uv, palette=_palette(palette), guides=_guides(study, bounds), bounds=bounds.tolist())
+    if rig is not None:
+        recipe, variants = rig
+        meta["recipe"] = recipe
+        meta["motion"] = {}
+        for label, motions in variants.items():
+            group = meta["motion"][label] = {}
+            for name, delta in motions.items():
+                key = f"d{len(arrays)}"
+                arrays[key] = delta
+                group[name] = key
     np.savez(path, study=json.dumps(meta, allow_nan=False), **arrays)
 
 
-def save(study, path, palette, blender, *, uv="grid"):
+def save(study, path, palette, blender, *, uv="grid", rig=None):
     dest = Path(path)
     check(dest.suffix.lower() == ".blend" and ":" not in dest.name, "Choose a fresh .blend path")
     if hasattr(os.path, "isreserved"):
@@ -100,7 +110,7 @@ def save(study, path, palette, blender, *, uv="grid"):
     check(not dest.is_symlink() and not dest.exists(), "Expected a fresh .blend path")
     with TemporaryDirectory(dir=dest.parent) as tmp:
         mesh, scene = Path(tmp) / "study.npz", Path(tmp) / "scene.blend"
-        _archive(study, mesh, palette, uv=uv)
+        _archive(study, mesh, palette, uv=uv, rig=rig)
         result = subprocess.run(
             [blender, "--background", "--factory-startup", "--disable-autoexec", "--offline-mode",
              "--python-exit-code", "1", "--python", Path(__file__).with_name("shape_scene.py"),

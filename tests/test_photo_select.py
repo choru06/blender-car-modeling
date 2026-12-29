@@ -79,6 +79,63 @@ def test_prefer_variety_and_warn_on_exposure_and_detail(tmp_path):
     assert set(r["shortlist"]) == {"first", "different"}
     for name, warning in [("dark", "dark"), ("bright", "bright"), ("blur", "soft")]:
         assert warning in r["views"][name]["thumb"]["advice"]
+        assert "hint" not in r["views"][name]
+
+
+def test_confirmed_angles_over_background_and_unique_reflective_side(tmp_path):
+    im = picture()
+    angles = dict(front=1, small=359, side=88, rear=180, quarter=45, nearby=47, back=135)
+    hints = {k: dict(azimuth_deg=a) for k, a in angles.items()}
+    hints["side"]["reflection"] = "high"
+    hints["quarter"]["reflection"] = "low"
+    hints["nearby"]["reflection"] = "high"
+    for i, name in enumerate(angles):
+        frame = im.transpose(Image.Transpose.FLIP_LEFT_RIGHT) if name in ("small", "nearby") else im
+        frame.point(lambda v: v + 8 * i - 10).save(tmp_path / f"{name}.png")
+    r = scan(tmp_path, dict(scan=".", shortlist=5, view_hints=hints))
+    core = set(r["shortlist"][:3])
+    assert {"rear", "side"} <= core and len(core & {"front", "small"}) == 1
+    assert set(r["shortlist"][3:]) == {"quarter", "back"}
+    assert r["views"]["side"]["hint"] == hints["side"]
+    assert read(tmp_path / "index/shortlist.json") == dict(catalog="catalog.json", select=r["shortlist"], backend="v2")
+
+
+def test_elevated_view_and_clean_representative_despite_similar_thumbnails(tmp_path):
+    hints = {
+        "a": dict(azimuth_deg=-90, elevation_deg=3, reflection="high"),
+        "b": dict(azimuth_deg=270, elevation_deg=4, reflection="low"),
+        "c": dict(azimuth_deg=270, elevation_deg=40),
+        "d": dict(azimuth_deg=-89, elevation_deg=5),
+    }
+    for i, name in enumerate(("a", "b", "c")):
+        picture().point(lambda v: v + i).save(tmp_path / f"{name}.png")
+    picture().transpose(Image.Transpose.FLIP_LEFT_RIGHT).save(tmp_path / "d.png")
+    r = scan(tmp_path, dict(scan=".", shortlist=2, view_hints=hints))
+    assert r["views"]["a"]["near_copy_of"] == "b"
+    assert set(r["shortlist"]) == {"b", "c"}
+
+
+def test_reflection_only_and_withheld_hints(tmp_path):
+    picture().save(tmp_path / "a.png")
+    picture().point(lambda v: v + 12).save(tmp_path / "b.png")
+    for name in ("held", "copy"):
+        (tmp_path / f"{name}.jpg").write_bytes(b"never decode")
+    hints = dict(a=dict(reflection="high"), b=dict(reflection="low"), held=None, copy=None)
+    r = scan(tmp_path, dict(scan=".", shortlist=1, hold=["held"], view_hints=hints))
+    assert r["shortlist"] == ["b"]
+    assert set(r["views"]) == {"a", "b"}
+    assert r["views"]["b"]["hint"] == {"reflection": "low"}
+
+
+@pytest.mark.parametrize("hints", [
+    {"unknown": {"azimuth_deg": 0}}, {"p": {"azimuth_deg": True}}, {"p": {"azimuth_deg": 361}},
+    {"p": {"azimuth_deg": 0, "elevation_deg": -91}}, {"p": {"elevation_deg": 12}},
+    {"p": {"reflection": "bright"}}, {"p": {"angle": 0}}, {"p": None},
+])
+def test_reject_invalid_view_hints(tmp_path, hints):
+    picture().save(tmp_path / "p.png")
+    with pytest.raises(ValueError, match="view_hints|azimuth_deg|elevation_deg|reflection"):
+        scan(tmp_path, dict(scan=".", shortlist=1, view_hints=hints))
 
 
 def test_reference_roles_hash_and_missing_check_pixels(tmp_path):

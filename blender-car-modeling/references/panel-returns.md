@@ -1,5 +1,7 @@
 # Roll two sides of an existing shut line
 
+Starting from one intact regular sheet? Use [PanelPlan](panel-plan.md) to replace the master with two jointly controlled skins. Here the two physical borders already exist.
+
 Use `panel_returns.returns` on two open exterior borders in mm. Author the
 opening first. Match the N stations in order, with **along × (B − A)**
 pointing outside. On a +Y door side, walk up from the sill with the front

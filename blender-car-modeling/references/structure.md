@@ -1,6 +1,6 @@
 # How a car is put together
 
-A body is not one skin with lines on it. It is a frame, panels hung on it, plastic laid on top and glass glued in. Where two of these meet, what they are decides how wide the joint is, who stands proud, how round each edge is and what lies in the gap. Name the parts and the tools do the rest.
+Determine the load path, mount and movement for the specific vehicle. A steel unibody, a body on a separate frame, a composite tub and an integrated casting need different interfaces. Check repair sections, part diagrams and open views. Use the list below as a conventional example. The agent decides which joints actually exist.
 
 ~~~json
 "anatomy": {"Band?": "rear_bumper", "Ledge*": "gate"},
@@ -15,9 +15,9 @@ A body is not one skin with lines on it. It is a frame, panels hung on it, plast
 
 ## Order of the parts, from the frame outwards
 
-1. **Fixed frame**: body side with pillars, roof rail, sill and quarter panel is one welded pressing. The roof lies in it. No shut line crosses it. SPLIT_IN_ONE_PRESSING says so.
+1. **Fixed structure.** Trace where the side ring, pillars, roof rail, sill and quarter meet. A welded assembly may contain many pressings. Check the actual part boundaries before interpreting SPLIT_IN_ONE_PRESSING.
 2. **Hung on it**: doors, hood, tailgate, fuel door. An outer skin folded around an inner panel, so the edge is thin and round and steps back behind. They have to move.
-3. **Bolted on**: front fender, bumpers. The bumper skin has slots along its edge and slides under or beside the fender: a tight line, not a gap.
+3. **Removable panels.** Identify bolts, clips and overlap at the fender and bumper. Use the target joint to choose a reveal, a tight butt joint or a covered edge.
 4. **Set in**: lamps, grille, meshes, skid plates. Mesh lies some mm deeper.
 5. **Laid on**: wheel arch and sill cladding, belt mouldings. No gap: the panel runs on under them, they end on it with their own thickness.
 6. **Glued or sliding**: glass, always lower than what holds it, side glass most of all.
