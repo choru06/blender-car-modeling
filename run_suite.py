@@ -708,7 +708,7 @@ def phases(suite):
     suite.phase(workflow)
     suite.phase(route, "estimate", "estimated")
     suite.phase(Suite.run, "same_cut", "same_cut")
-    for name in ("body", "live", "critique", "structure", "converge"):
+    for name in ("body", "live", "critique", "structure", "converge", "road"):
         suite.phase(route, name, name)
     suite.phase(artist)
 

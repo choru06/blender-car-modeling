@@ -56,6 +56,51 @@ class Faces(unittest.TestCase):
         found = [r for r in crumple.faces(*sheet(streaks, step=3.0), [(line, 5.0)]) if r.get("beside")]
         self.assertTrue(found)
 
+    def test_a_shallow_dent_fails_and_what_nobody_sees_passes(self):
+        bad = lambda h, r: [k for k in crumple.faces(*sheet(lambda x, y: -bump(x, y, h, r))) if crumple.fails(k)]
+        self.assertTrue(bad(1.2, 35))  # 1.2 mm deep and as wide as a palm
+        self.assertFalse(bad(0.3, 35))
+        self.assertFalse(bad(1.0, 60))
+
+
+def light_net(z, wide=1600, high=240, dx=80.0, dy=12.0):
+    """A net with few points, as it is handed over, and the way light sees each corner of its squares"""
+    x, y = np.arange(0, wide + 1, dx), np.arange(0, high + 1, dy)
+    gx, gy = np.meshgrid(x, y)
+    out = lambda a, b: 740 - (a - wide / 2) ** 2 / 40000 - (b - high / 2) ** 2 / 4000 + z(a, b)
+    e = 1e-3
+    N = np.stack([(out(gx - e, gy) - out(gx + e, gy)) / 2 / e, np.ones(gx.shape), (out(gx, gy - e) - out(gx, gy + e)) / 2 / e], 2).reshape(-1, 3)
+    N /= np.linalg.norm(N, axis=1)[:, None]
+    n = len(x)
+    q = np.array([[j * n + i, (j + 1) * n + i, (j + 1) * n + i + 1, j * n + i + 1] for j in range(len(y) - 1) for i in range(n - 1)])
+    return np.stack([gx.ravel(), out(gx, gy).ravel(), gy.ravel()], 1), q, np.array(["Roof"] * len(q)), N[q]
+
+
+class HandedOver(unittest.TestCase):
+    def bad(self, z, **k):
+        P, q, name, looks = light_net(z, **k)
+        return [r for r in crumple.faces(P, q, name, looks=looks) if crumple.fails(r)]
+
+    def test_long_thin_squares_raise_no_alarm(self):
+        self.assertEqual(self.bad(lambda x, y: 0 * x), [])
+        self.assertEqual(self.bad(lambda x, y: 0 * x, dx=160.0, dy=8.0), [])
+
+    def test_a_gutter_runs_on_to_the_ends_and_a_long_dent_does_not(self):
+        across = lambda y: -3 * np.exp(-(((y - 120) / 25) ** 2))
+        self.assertEqual(self.bad(lambda x, y: across(y)), [])
+        for half in (150, 400):  # a foot long, a yard long: it stops in the middle of the metal
+            found = self.bad(lambda x, y: across(y) * np.exp(-(((x - 800) / half) ** 2)))
+            self.assertTrue(found, half)
+            self.assertLess(abs(found[0]["at_mm"][0] - 800), half)
+
+    def test_it_reads_what_light_sees_and_not_the_flat_squares(self):
+        P, q, name, looks = light_net(lambda x, y: 0 * x)
+        mid = P[q]
+        lean = np.zeros_like(looks)
+        lean[..., 2] = 0.09 * np.sin((mid[..., 2] - 120) / 12) * np.exp(-(((mid[..., 0] - 800) / 200) ** 2))
+        self.assertFalse(crumple.faces(P, q, name))
+        self.assertTrue([r for r in crumple.faces(P, q, name, looks=looks + lean) if crumple.fails(r)])
+
 
 class Taut(unittest.TestCase):
     def test_a_shaky_line_goes_straight_and_nothing_real_is_lost(self):

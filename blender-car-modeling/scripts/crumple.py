@@ -6,13 +6,13 @@ Three turns in a row, up, down and up, are a wave or a crumple. No pressed face 
 
 import cv2 as cv
 import numpy as np
-from scipy.interpolate import LinearNDInterpolator
 from scipy.ndimage import distance_transform_edt
 from scipy.spatial import cKDTree
 
 STEP = 4.0  # mm between two readings
-WAVE, DENT = 3.0, 6.0  # degrees of the smallest of three turns, of the smaller of two
-BROAD = 2.0, 40.0  # degrees and cm2: over a whole hand less will do for the eye
+WAVE, DENT = 2.0, 3.0  # degrees of the smallest of three turns, of the smaller of two. Set beside pictures of real places: from here on paint shows it
+BROAD = 1.5, 20.0  # degrees and cm2: over half a hand less will do for the eye
+LONG = 500.0, 1000.0  # mm. A gutter or a waist somebody drew looks the same a hand farther on, and goes on so for this long to both ends of its panel, or this far in any case. A dent stops in the middle of the metal, and on a small panel a crumple may well run from end to end
 SMALL = 1.0  # degrees nobody sees
 HAND = 120.0  # mm in which three turns are a wave. Two are a dent within half of that, for a waist that a designer drew also turns up and down again, only wider
 ROOM = 3.0  # cm2. What is smaller is a nick and told by iron.nicks
@@ -21,6 +21,65 @@ ROOM = 3.0  # cm2. What is smaller is a nick and told by iron.nicks
 def fails(r):
     """Is this place of faces() one that no car has?"""
     return r["deg"] > (WAVE if r["kind"] == "wave" else DENT) or r["kind"] == "wave" and r["deg"] > BROAD[0] and r["cm2"] >= BROAD[1]
+
+
+def runs_on(F, there, y, x, half=15, step=5):
+    """Is this the section of a part and no accident? Then it looks the same farther along. It is followed both ways, also where it bends, until it has lost more than half of its height or the panel ends"""
+    G, o = F[max(y - half, 0) : y + half + 1, max(x - half, 0) : x + half + 1], there[max(y - half, 0) : y + half + 1, max(x - half, 0) : x + half + 1]
+    down, right = (G[1:] - G[:-1])[:, :-1], (G[:, 1:] - G[:, :-1])[:-1]
+    k = o[1:, :-1] & o[:-1, :-1] & o[:-1, 1:]
+    if k.sum() < 12:
+        return False
+    a, b = right[k], down[k]
+    along = np.linalg.eigh([[(a * a).sum(), (a * b).sum()], [(a * b).sum(), (b * b).sum()]])[1][:, 0]  # where it changes least
+    at, s = F.astype(np.float32), np.arange(-half, half + 1.0)
+    mask = there.astype(np.float32)
+
+    def section(c, u, aside=(0.0,)):
+        p = (c + np.add.outer(np.asarray(aside, float), s)[..., None] * u).astype(np.float32)
+        return cv.remap(at, p, None, cv.INTER_LINEAR), cv.remap(mask, p, None, cv.INTER_LINEAR, borderValue=0) > 0.99
+
+    first, seen = section(np.array([x, y], float), np.array([-along[1], along[0]]))
+    first, seen = first[0], seen[0]
+
+    def like(p, ok):
+        """How much of the first section is still in this one, and how well the two agree"""
+        ok = ok & seen
+        if ok.sum() < 0.6 * seen.sum() or ok.sum() < 8:
+            return None
+        A = np.c_[np.ones(ok.sum()), s[ok]]  # a sheet bends as a whole, that is not what is looked for
+        P, Q = (q[ok] - A @ np.linalg.lstsq(A, q[ok], rcond=None)[0] for q in (first, p))
+        return float((P * Q).sum() / max((P * P).sum(), 1e-12)), float((P * Q).sum() / max(((P * P).sum() * (Q * Q).sum()) ** 0.5, 1e-12))
+
+    length, ends = 0.0, 0
+    for sense in (1.0, -1.0):
+        c, way = np.array([x, y], float), along * sense
+        while length * STEP < 2 * LONG[1]:
+            aside, u = (0.0, -1.0, 1.0, -2.0, 2.0), np.array([-way[1], way[0]]) * sense
+            got = [(like(p, ok), e) for p, ok, e in zip(*section(c + way * step, u, aside), aside)]
+            got = [(g, e) for g, e in got if g is not None]
+            if not got:
+                ends += 1
+                break
+            (much, alike), e = max(got, key=lambda g: g[0][1])
+            if much < 0.4 or alike < 0.8:
+                break
+            go = way * step + u * e
+            c, way, length = c + go, way * 3 + go / step, length + step
+            way /= np.linalg.norm(way)
+    return length * STEP >= LONG[ends < 2]
+
+
+def rolls_of(light):
+    """The creases of a finished body with the width of their rolls, a point every few mm"""
+    if "fold_edge" not in light:
+        return []
+    P, E, R, L = np.asarray(light["points"], float), light["fold_edge"], np.asarray(light["fold_reach"], float), light["fold_line"]
+    t, out = np.linspace(0, 1, 24)[:, None], []
+    for n in np.unique(L):
+        a, b, w = P[E[L == n][:, 0]], P[E[L == n][:, 1]], R[L == n]
+        out.append(((a[None] * (1 - t[..., None]) + b[None] * t[..., None]).reshape(-1, 3), (w[:, 0] * (1 - t) + w[:, 1] * t).ravel()))
+    return out
 
 
 def turns(a, ok, least=SMALL, hand=HAND, reach=1.0):
@@ -66,8 +125,8 @@ def turns(a, ok, least=SMALL, hand=HAND, reach=1.0):
     return three, two
 
 
-def laid_out(P, q, n, metal=None):
-    """One face as a picture: the way it looks at each place, where there is metal, how far that is from its rim, and the way back to the points"""
+def laid_out(P, q, n, looks=None):
+    """One face as a picture: the way it looks at each place, where there is metal, how far that is from its rim, the way back to the points, and where in the car each place lies"""
     v, small = np.unique(q, return_inverse=True)
     small, X, N = small.reshape(-1, 4), P[v], np.zeros((len(v), 3))
     for i in range(4):
@@ -86,10 +145,34 @@ def laid_out(P, q, n, metal=None):
     there = np.zeros((size[1], size[0]), np.uint8)
     for t in ((U[small] - low) / STEP * 16).round().astype(np.int32):
         cv.fillConvexPoly(there, t, 1, shift=4)
-    gx, gy = np.meshgrid(np.arange(size[0]), np.arange(size[1]))
-    F = LinearNDInterpolator(U, N)(np.stack([gx.ravel(), gy.ravel()], 1) * STEP + low).reshape(size[1], size[0], 3)
-    there = (there > 0) & np.isfinite(F).all(2)
-    return np.nan_to_num(F), there, distance_transform_edt(np.pad(there, 1))[1:-1, 1:-1] * STEP, X, U, low
+    F, there = spread(U[small], np.concatenate([N[small] if looks is None else looks, X[small]], 2), np.linalg.norm(n, axis=1), low, size, there > 0)
+    return F[..., :3], there, distance_transform_edt(np.pad(there, 1))[1:-1, 1:-1] * STEP, X, U, low, F[..., 3:]
+
+
+def spread(U, V, area, low, size, there):
+    """Values at the corners of squares, laid into a picture as they run over each square and not as the nearest points have them. Squares may be 90 mm long and 3 wide"""
+    many = [np.clip(np.ceil(np.maximum(np.linalg.norm(U[:, a] - U[:, b], axis=1), np.linalg.norm(U[:, c] - U[:, d], axis=1)) / (0.6 * STEP)), 1, 500).astype(int) for a, b, c, d in ((0, 1, 3, 2), (0, 3, 1, 2))]
+    of, back = np.unique(many[0] * 1000 + many[1], return_inverse=True)
+    pixels, m = size[0] * size[1], V.shape[2]
+    total, weight = np.zeros((pixels, m)), np.zeros(pixels)
+    order = np.argsort(back, kind="stable")
+    for key, k in zip(of, np.split(order, np.cumsum(np.bincount(back))[:-1])):
+        s, t = [(np.arange(c) + 0.5) / c for c in (key // 1000, key % 1000)]
+        s, t = [x.ravel() for x in np.meshgrid(s, t)]
+        w = np.stack([(1 - s) * (1 - t), s * (1 - t), s * t, (1 - s) * t], 1)
+        at = np.round((np.einsum("ij,kjc->kic", w, U[k]) - low) / STEP).astype(int)
+        at = (np.clip(at[..., 1], 0, size[1] - 1) * size[0] + np.clip(at[..., 0], 0, size[0] - 1)).ravel()
+        much = np.repeat(area[k] / len(w), len(w))
+        v = np.einsum("ij,kjc->kic", w, V[k]).reshape(-1, m) * much[:, None]
+        weight += np.bincount(at, much, pixels)
+        for c in range(m):
+            total[:, c] += np.bincount(at, v[:, c], pixels)
+    total, weight = total.reshape(size[1], size[0], m), weight.reshape(size[1], size[0])
+    seen = weight > 0
+    F = total / np.where(seen, weight, 1)[..., None]
+    near = cv.blur(seen.astype(float), (3, 3))
+    F = np.where(seen[..., None], F, np.stack([cv.blur(F[..., c] * seen, (3, 3)) for c in range(m)], 2) / np.maximum(near, 1e-9)[..., None])
+    return F, there & (near > 0)
 
 
 def slanted(a, way):
@@ -106,27 +189,24 @@ def upright(a, way, w):
     return np.stack([a[i, i if way > 0 else h - i : (i if way > 0 else h - i) + w] for i in range(h)])
 
 
-def faces(P, quads, panel, creases=(), rim=4.0, only_right=True):
-    """-> [{panel, kind: wave or dent, deg, cm2, at_mm}], the worst first. creases: (points of a drawn crease, how wide its roll is), there the metal is meant to turn"""
+def faces(P, quads, panel, creases=(), rim=4.0, only_right=True, looks=None, lanes=True, only_lanes=False):
+    """-> [{panel, kind: wave or dent, deg, cm2, at_mm}], the worst first. creases: (points of a drawn crease, how wide its roll is), there the metal is meant to turn. looks: how light sees the corners of each square, where that is not the way of the square itself. lanes: look at the narrow lanes beside creases too, only_lanes: at nothing else"""
     P, quads, panel = np.asarray(P, float), np.asarray(quads, int), np.asarray(panel).astype(str)
     p = P[quads]
     n, mid = np.cross(p[:, 2] - p[:, 0], p[:, 3] - p[:, 1]), p.mean(1)
     lines = np.vstack([np.asarray(L, float) for L, _ in creases]) if len(creases) else np.zeros((0, 3))
     wide = np.concatenate([np.broadcast_to(np.asarray(w, float), len(L)) for L, w in creases]) if len(creases) else np.zeros(0)
     tree, found = cKDTree(lines) if len(lines) else None, []
-    for name in np.unique(panel):
+    for name in () if only_lanes else np.unique(panel):
         k = (panel == name) & ((mid[:, 1] > -1) if only_right else True)
-        got = laid_out(P, quads[k], n[k]) if k.sum() >= 16 else None
+        got = laid_out(P, quads[k], n[k], None if looks is None else looks[k]) if k.sum() >= 16 else None
         if got is None:
             continue
-        F, there, far, X, U, low = got
+        F, there, far, X, U, low, place = got
         ok = there & (far > rim)
         if tree is not None:
-            d, i = tree.query(X)
-            near = d < wide[i] + 3.0
-            if near.any():
-                gx, gy = np.meshgrid(np.arange(there.shape[1]), np.arange(there.shape[0]))
-                ok &= cKDTree(U[near]).query(np.stack([gx.ravel(), gy.ravel()], 1) * STEP + low)[0].reshape(there.shape) > STEP
+            d, i = tree.query(place[there])  # place by place, not point by point: along a straight crease the points stand a hand apart
+            ok[there] &= d > wide[i] + 3.0 + STEP / 2
         if ok.sum() < 30:
             continue
         m = F[ok].mean(0)
@@ -146,10 +226,10 @@ def faces(P, quads, panel, creases=(), rim=4.0, only_right=True):
                 here = np.where(of == c, value, 0)
                 cm2 = float((here > limit / 2).sum() * STEP**2 / 100)
                 y, x = np.unravel_index(here.argmax(), here.shape)
-                if cm2 >= ROOM:
+                if cm2 >= ROOM and not runs_on(F, there, y, x):
                     at = X[np.linalg.norm(U - (np.array([x, y]) * STEP + low), axis=1).argmin()]
                     found.append(dict(panel=str(name), kind=kind, deg=round(float(here.max()), 1), cm2=round(cm2), at_mm=np.round(at).astype(int).tolist()))
-    if tree is not None:
+    if tree is not None and lanes:
         found += beside(P, quads, panel, n, creases, only_right)
     return sorted(found, key=lambda r: -r["deg"] / (WAVE if r["kind"] == "wave" else DENT))
 

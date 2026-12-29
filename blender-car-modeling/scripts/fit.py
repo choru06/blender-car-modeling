@@ -22,6 +22,9 @@ from rules import HELP
 from quality import check, flag, read, result, write
 
 NC = 9  # numbers of a camera
+LEAST = 24.0  # mm between two lines of a panel that do not meet
+TAUT = 5.0  # mm a line of the first draft may leave its reading to run straight or in one bow. Its places are known to a centimetre or two
+TOPS = {"awf": "ArchF", "awr": "ArchR"}  # the highest point of a wheel opening is no corner of a panel, but anybody can click it
 LEFT = -1  # the nose looks to -X and up is +Z, so the driver's left hand is at -Y
 
 
@@ -137,7 +140,7 @@ class Bend:
         for n, X in L.items():
             s = edit.measure(X)
             rows = []
-            for q in _lines_at(panels, turned=True).get(n, ()):
+            for q in (*_lines_at(panels, turned=True).get(n, ()), *(t for t, x in TOPS.items() if x == n)):
                 if q in N:
                     _, gap, i = edit.near(X, N[q])
                     if gap < 12:
@@ -164,6 +167,7 @@ class Bend:
         self.own = np.zeros((k, 3, 3))
         self.own[:, :, 2] = skin_ways(body, self.P)
         self.ring = {i: self.round[n] for n, rows in at.items() if n in self.round and n not in self.beside for _, i in rows}
+        round_ = {i for n, rows in at.items() if n in self.round for _, i in rows}
         for i in range(k):
             out = self.own[i, :, 2]
             first = np.array([1.0, 0, 0]) if abs(out[0]) < 0.8 else np.array([0, 1.0, 0])
@@ -182,7 +186,7 @@ class Bend:
             sure = (0.004 if n in self.round else self.BELLY) * long
             prior[2 * k + i] = [1 / sure**2, 1.0, 1 / (0.12 * sure) ** 2 if n not in self.round else 1 / sure**2]
         for i in self.hubs.values():
-            for j, sure in enumerate((45.0, 45.0, 25.0)):
+            for j, sure in enumerate((70.0, 70.0, 25.0)):
                 prior[i + j] = 1 / sure**2
         for i in self.wide.values():
             prior[i] = [1 / 12.0**2, 1.0, 1.0]
@@ -206,12 +210,23 @@ class Bend:
                 x = w[:, e].ravel()
                 self.prior += np.outer(x, x) / sure**2
 
+        def alike(a, b, sure):
+            for e in range(3):
+                x = np.zeros((self.size, 3))
+                x[a, e], x[b, e] = 1.0, -1.0
+                self.prior += np.outer(x.ravel(), x.ravel()) / sure**2
+
+        for i in self.hubs.values():  # as much wider as higher
+            alike(i, i + 1, 14.0)
+        for a, b in zip(list(self.hubs.values()), list(self.hubs.values())[1:]):  # and in front much as behind
+            alike(a, b, 30.0), alike(a + 1, b + 1, 30.0)
+
         # what lies a hand's breadth apart with nothing between goes along with its neighbour, as long as no photo says where it is
         for sides in panels.values():
             for t in sides:
                 for x in t if isinstance(t, list) else [t]:
                     a, b = (q.strip() for q in x.rpartition(":")[2].split(">"))
-                    if a in N and b in N and not (a in seen and b in seen):
+                    if a in N and b in N and not (a in seen and b in seen) and not {self.names.index(a), self.names.index(b)} & round_:  # a wheel opening is round about its wheel, wherever the lamp above it ends
                         far = float(np.linalg.norm(N[a] - N[b]))
                         if far < 190:
                             hold(W[self.names.index(a)] - W[self.names.index(b)], 4.0 + 0.10 * far)
@@ -661,6 +676,9 @@ def run(src, dst):
         live = seed.live_of(d, L, N, panels, look_)
     axle, hub = d["wheelbase"] / 2, d["width"] / 2 - 35
     N = {**N, "wf": np.array([-axle, hub, d["tyre"] / 2]), "wr": np.array([axle, hub, d["tyre"] / 2])}
+    for t, h in TOPS.items():
+        if h in L:
+            N[t] = L[h][L[h][:, 2].argmax()].copy()
     names = list(N)
     held, middle = [N[n] for n in names], {i for i, n in enumerate(names) if abs(N[n][1]) < 1e-6}
     grey, sizes, marks, on, issues = {}, {}, {}, {}, []
@@ -758,6 +776,16 @@ def run(src, dst):
             C[n][:, 1] = 0
     nodes = {n: P[i] for i, n in enumerate(names)}
     C, nodes = knit(C, nodes, all_panels, bend.round)
+    # a few mm less wriggle cost nothing here, for the clicks do not know better, and every line of a car is a straight one with a little bow in it
+    from live import follow
+
+    drawn = {n: X.copy() for n, X in C.items()}
+    nodes = follow(nodes, drawn, C, set(law.strung(C, [n for n in sorted(C) if not n.startswith(HELP) and n not in bend.round], TAUT)))
+    drawn = {n: X.copy() for n, X in C.items()}
+    lost = apart(C, L, nodes, panels, bend.round, set(often))
+    nodes = follow(nodes, drawn, C, {r["moved"] for r in lost})
+    for r in lost:
+        flag(issues, "PANEL_VANISHES", r["panel"], f"On this car {r['line']} and {r['other']} come within {r['mm']} mm of each other, on the neutral one {r['neutral_mm']} mm of metal lie between them. They were kept {LEAST:.0f} mm apart. If the photos show one line there, take the panel out of the plan and give both neighbours that line.", "REVIEW", at_mm=r["at_mm"], mm=r["mm"])
     # Report the saved solution after the edge pass and node reconciliation.
     # The solver residuals below still drive its uncertainty estimate.
     said = {}
@@ -782,15 +810,17 @@ def run(src, dst):
         write(dst / "metal.json", {p: bend.metal(X, D).round(2).tolist() for p, X in sheets_.items()})
     rough = max(1.0, float(np.median([np.median(m) / (0.0013 * sizes[v][0]) for v, m in miss.items() if m])) / 1.18)
     write(dst / "certain.json", certain(told, W, L, bend.size, rough))
-    live = dict(live, lines="lines.json", cameras="request.json", nodes={n: np.round(p, 3).tolist() for n, p in nodes.items() if n not in ("wf", "wr")})
+    live = dict(live, lines="lines.json", cameras="request.json", nodes={n: np.round(p, 3).tolist() for n, p in nodes.items() if n not in ("wf", "wr", *TOPS)})
     write(dst / "lines.json", {n: X.round(3).tolist() for n, X in C.items()})
     write(dst / "live.json", live)
     write(dst / "shape.json", d)
+    write(dst / "parts.json", dict(body="../body1", draft=True, parts=wheels(d, nodes)))
     world = {v: as_world(c, sizes[v]) for v, c in cams.items()}
     images = {v: os.path.relpath((base / spec["photos"][v]["image"]).resolve(), dst.resolve()).replace(os.sep, "/") for v in world}
     write(dst / "request.json", dict(cameras=world, images=images, paths=[]))
     T, sides, at = blockers(panels, nodes, C), facing(C, panels, nodes), _lines_at(all_panels)
     there = {n: np.vstack([sides[x] for x in at.get(n, ()) if x in sides]) for n in names if any(x in sides for x in at.get(n, ()))}
+    there.update({t: sides[x] for t, x in TOPS.items() if x in sides and t in names})
     # what stands beside the first edge of a trim is known with it, and where a helper line touches a wheel opening nothing is to be seen
     skip = {names[i] for i in bend.seat} | {n for n in names if any(x in bend.round for x in at.get(n, ())) and all(x in bend.round or x.startswith(HELP) for x in at[n])}
     ask = click_next(names, np.array([nodes[n] for n in names]), unsure(told, W0, bend.size), there, T, cams, sizes, marks, skip)
@@ -799,6 +829,69 @@ def run(src, dst):
     brief = dict(photos=said, lines=len(C), seen_by_edges=len(found), contradicts=[i["where"] for i in issues][:12], click_next=[f"{a['place']} (±{a['unsure_mm']} mm): " + (", ".join(f"{c['photo']} {c['mark']} near {c['about_px']}" for c in a["click"][:2]) or "no photo shows it, find one") for a in ask], look_at=[f"{v}.jpg" for v in cams], next="car.py live live.json body")
     out = dict(status=result(issues), scope="The neutral car bent onto the photos. Lines no photo shows are carried along, not measured", brief=brief, found={n: sorted(v) for n, v in found.items()}, click_next=ask, issues=issues)
     write(dst / "report.json", out)
+    return out
+
+
+def apart(C, L, nodes, panels, round_, seen, rounds=6, fade=160.0):
+    """Two lines on opposite sides of a panel never touch or cross. The one that fewer places tell about gives way, as far as the neutral car says which side it lies on, and calmly along its length. C is changed in place"""
+    from casing import between
+
+    out = {}
+    for _ in range(rounds):
+        again = False
+        for p, sides in panels.items():
+            runs = []
+            for x in (x for t in sides for x in (t if isinstance(t, list) else [t])):
+                n, _, ab = x.rpartition(":")
+                a, b = (q.strip() for q in ab.split(">"))
+                if n.strip() in C and a in nodes and b in nodes:
+                    runs.append((n.strip(), a, b))
+            for i, (n, a, b) in enumerate(runs):
+                for m, c, d in runs[i + 1 :]:
+                    if n == m or {a, b} & {c, d} or n in round_ and m in round_:
+                        continue
+                    one, two = sorted(((n, a, b), (m, c, d)), key=lambda r: (r[0] in round_, sum(q in seen for q in r[1:])))  # one gives way
+                    k = [edit.near(C[one[0]], np.asarray(nodes[q], float))[2] for q in one[1:]]
+                    lo, hi = int(np.ceil(min(k))), int(np.floor(max(k)))
+                    if hi - lo < 3:
+                        continue
+                    A = between(C[two[0]], np.asarray(nodes[two[1]], float), np.asarray(nodes[two[2]], float))
+                    need = np.zeros(len(C[one[0]]))
+                    way, was, gaps = np.zeros((len(need), 3)), np.zeros(len(need)), np.full(len(need), np.inf)
+                    for j in range(lo, hi + 1):
+                        q0, w0, _ = edit.near(L[two[0]], L[one[0]][j])
+                        if w0 < 1e-6:
+                            continue
+                        x = C[one[0]][j]
+                        q, _, t = edit.near(A, x)
+                        if not 0.01 < t < len(A) - 1.01 and abs(q[1]) > 1:  # past the end of the other line there is nothing to keep away from
+                            continue
+                        way[j], was[j] = (L[one[0]][j] - q0) / w0, w0
+                        gaps[j] = float(np.linalg.norm(x - q)) * (1 if (x - q) @ way[j] > 0 or np.linalg.norm(x - q) > w0 else -1)
+                        need[j] = max(0.0, min(LEAST, 0.6 * w0) - gaps[j])
+                    if need.max() < 0.5:
+                        continue
+                    s, j = edit.measure(C[one[0]]), int(need.argmax())
+                    push = np.array([(need * np.clip(1 - np.abs(s - u) / fade, 0, 1) ** 2).max() for u in s])
+                    soft = np.exp(-(((s[:, None] - s[None]) / (fade / 3)) ** 2))
+                    push = np.maximum(push, soft @ push / soft.sum(1))
+                    C[one[0]] = C[one[0]] + push[:, None] * way[j]
+                    key = p, one[0], two[0]
+                    out.setdefault(key, dict(panel=p, line=one[0], other=two[0], moved=one[0], mm=round(float(gaps[j]), 1), neutral_mm=round(float(was[j])), at_mm=np.round(C[one[0]][j]).astype(int).tolist()))
+                    again = True
+        if not again:
+            break
+    return list(out.values())
+
+
+def wheels(d, nodes, wide=215):
+    """Four wheels and their wells, for without them nobody can tell whether the proportions are right. The photos have said where the hubs are, spokes and size follow later"""
+    rim = max(14, round((d["tyre"] - 2 * 0.5 * wide) / 25.4))
+    size = f"{wide}/{round((d['tyre'] - 25.4 * rim) / 2 / wide * 100)}R{rim}"
+    out = []
+    for name, hub, arch in (("front", "wf", "ArchFIn"), ("rear", "wr", "ArchRIn")):
+        x, _, z = np.asarray(nodes[hub], float)
+        out += [dict(type="wheel", name=f"Wheel {name}", centre_mm=[round(float(x)), round(d["width"] / 2 - wide / 2 - 20), round(float(z))], tyre=size, spokes=5), dict(type="well", name=f"Wheel well {name}", line=arch, to_mm=470)]
     return out
 
 

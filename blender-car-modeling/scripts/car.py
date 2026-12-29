@@ -384,24 +384,28 @@ def job(a, folder):
             return preview(src, folder, a.previous)
         from live import run
 
+        ready(a.blender)
         return run(src, folder, background)
     if tool == "parts":
         if any((a.blend, a.trial, a.registration, a.request, a.controls)):
             raise ValueError("parts takes one JSON and a fresh output folder")
         from parts import run
 
+        ready(a.blender)
         return run(src, folder, background)
     if tool == "asset":
         if any((a.blend, a.trial, a.registration, a.request, a.controls)):
             raise ValueError("asset takes one JSON and a fresh output folder")
         from asset import run
 
+        ready(a.blender)
         return run(src, folder, background)
     if tool == "shots":
         if any((a.blend, a.trial, a.registration, a.request, a.controls)):
             raise ValueError("shots takes one JSON and a fresh output folder")
         from shots import run
 
+        ready(a.blender)
         return run(src, folder, background)
     if tool == "bench":
         if any((a.blend, a.trial, a.registration, a.request, a.controls)):
@@ -603,9 +607,17 @@ def main():
     if sys.argv[1:2] == ["atlas"]:
         from atlas import main as lookup
         return lookup(sys.argv[2:])
-    parser = argparse.ArgumentParser(description=__doc__)
+    if sys.argv[1:2] == ["next"]:
+        from route import main as ahead
+        return ahead([a for a in sys.argv[2:] if a not in ("--compact", "--full")])
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog="car.py next JOB looks at a job folder and says which of these comes next. "
+        "The road: gather, seed, fit, live, converge, loops, bench, parts, structure, asset. All others are listed in references/tools.md.",
+    )
     parser.add_argument(
         "action",
+        metavar="ACTION",
         choices=[
             "doctor",
             "atlas",

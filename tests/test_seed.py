@@ -132,6 +132,46 @@ def test_wrong_click(tmp_path):
     assert np.linalg.norm(got - N["br"]) < 30
 
 
+def test_a_wheel_opening_stays_round(tmp_path):
+    """The lamp of this car ends a hand higher above the wheel. That is no reason for the opening below it to follow"""
+    d, L, N = other_car()
+    ph = photos(tmp_path, N, L, noise=0.5)
+    shot = lambda v, p: fit.shoot(fit.from_world(camera(EYES[v], [0.1, 0.0, 0.75], f=2100.0, size=(1600, 900))), np.array(p)[None], (1600, 900))[0].tolist()
+    for v in ("side", "corner", "front"):
+        ph[v]["marks"]["l3"] = shot(v, N["l3"] + [0, 0, 130.0])
+    for p in ph.values():
+        p["marks"] = {n: uv for n, uv in p["marks"].items() if n not in ("fba", "aq", "dra", "qga")}
+    for told in (False, True):
+        if told:  # and where somebody clicks its highest point it goes there
+            top = L["ArchF"][L["ArchF"][:, 2].argmax()]
+            ph["side"]["marks"]["awf"] = shot("side", top)
+        (tmp_path / "fit.json").write_text(json.dumps(dict(seed=dict(kind="suv", length=4385, width=1810, height=1555, wheelbase=2620), photos=ph, edges=False)))
+        fit.run(tmp_path / "fit.json", tmp_path / f"out{told}")
+        X = np.array(json.loads((tmp_path / f"out{told}/lines.json").read_text())["ArchF"])
+        nodes = json.loads((tmp_path / f"out{told}/live.json").read_text())["nodes"]
+        assert "awf" not in nodes and "wf" not in nodes
+        r = np.linalg.norm((X - N["wf"])[:, [0, 2]], axis=1)
+        assert np.ptp(r) < 0.08 * r.mean(), (told, r.min(), r.max())
+        assert abs(X[:, 2].max() - L["ArchF"][:, 2].max()) < (12 if told else 30)
+
+
+def test_lines_on_both_sides_of_a_panel_never_cross():
+    """An intake that sits lower than the neutral one runs into the edge below it. That edge gives way, and calmly, and it is said"""
+    x = np.linspace(0, 1000, 101)
+    row = lambda z: np.stack([x, 0 * x + 800, 0 * x + z], 1)
+    L = dict(Up=row(500.0), Low=row(400.0))
+    C = dict(Up=row(500.0) - [0, 0, 1] * (110 * np.exp(-(((x - 500) / 150) ** 2)))[:, None], Low=row(400.0))
+    nodes = {k: X[e] for k, X, e in (("a", C["Up"], 0), ("b", C["Up"], -1), ("c", C["Low"], -1), ("d", C["Low"], 0))}
+    panels = dict(Chin=["Up: a > b", "b > c", "Low: c > d", "d > a"])
+    up = C["Up"].copy()
+    told = fit.apart(C, L, nodes, panels, {}, {"a", "b"})
+    np.testing.assert_allclose(C["Up"], up)  # the one that somebody clicked stays
+    assert min(edit.near(C["Low"], p)[1] for p in up) > 0.8 * fit.LEAST and (up[:, 2] - C["Low"][:, 2]).min() > 0.8 * fit.LEAST
+    assert np.abs(np.diff(C["Low"][:, 2], 2)).max() < 1.2 * np.abs(np.diff(up[:, 2], 2)).max()  # it bends as the other one does, with no step and no corner of its own
+    assert [r["panel"] for r in told] == ["Chin"] and told[0]["mm"] < 0 and told[0]["moved"] == "Low"
+    assert fit.apart(C, L, nodes, panels, {}, {"a", "b"}) == [] or fit.apart(C, L, nodes, panels, {}, {"a", "b"})[0]["mm"] > 15
+
+
 def test_one_owner():
     """Two lines never lie on the same edge of a photo"""
     x = np.linspace(100, 500, 20)

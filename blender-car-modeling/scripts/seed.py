@@ -22,6 +22,20 @@ KINDS = {
     "wagon": dict(length=4700, width=1830, height=1470, wheelbase=2800, front=890, tyre=645, sill=285, floor=195, shoulder=800, belt=940, rise=45, lip=770, cowl=930, cowl_at=330, screen=790, roof_to=420, glass_to=760, glass_low=985, lamp=125, clad=0),
 }
 
+PLACES = {  # what to click for each name, for whoever has only the photo before him. c at the end: in the middle of the car
+    "wf": "front wheel, centre of the hub", "wr": "rear wheel, centre of the hub",
+    "awf": "front wheel arch, its highest point where the paint ends", "awr": "rear wheel arch, its highest point where the paint ends",
+    "hc": "bonnet, middle of its front edge", "hi": "headlamp, its upper corner toward the middle", "ho": "headlamp, its rearmost corner on the wing", "l1": "headlamp, its lower corner toward the middle", "l3": "headlamp, its lower outer corner",
+    "cc": "bonnet, middle of its rear edge", "co": "bonnet, its rear outer corner", "cuc": "windscreen, middle of its lower edge", "cuo": "windscreen, its lower corner", "stc": "windscreen, middle of its upper edge", "sto": "windscreen, its upper corner",
+    "rrc": "roof, middle of its rearmost edge: the end of the spoiler, if it has one", "rro": "roof, the corner of that rearmost edge", "dt": "front door, where its front gap meets the window line", "rsf": "front window, its upper front corner at the roof", "rsb": "where the gap between the doors meets the roof",
+    "rsc": "rear door window, its upper rear corner at the roof", "bb": "where the gap between the doors crosses the window line", "br": "rear end of the window line", "shf": "shoulder crease at the front gap of the front door", "shm": "shoulder crease at the gap between the doors",
+    "dfb": "front door, its lower front corner", "dmb": "lower end of the gap between the doors", "sf": "front wheel arch, where it ends at the sill", "sr": "rear wheel arch, where it begins at the sill", "ar": "front bumper, where paint and cladding end at the wheel arch", "are": "rear bumper, where paint and cladding end at the wheel arch",
+    "ai": "front bumper, its lowest corner at the wheel arch", "af1": "sill, its lower front corner", "af2": "sill, its lower rear corner", "ar2": "rear bumper, its lowest corner at the wheel arch", "cbc": "front bumper, middle of its lower edge", "cbr": "rear bumper, middle of its lower edge",
+    "gtc": "upper grille, middle of its upper edge", "gt": "upper grille, its upper corner", "gb": "upper grille, its lower corner", "gbc": "upper grille, middle of its lower edge", "atc": "lower grille, middle of its upper edge", "at": "lower grille, its upper corner", "ab": "lower grille, its lower corner", "abc": "lower grille, middle of its lower edge",
+    "fti": "fog lamp opening, upper inner corner", "fto": "fog lamp opening, upper outer corner", "fbo": "fog lamp opening, lower outer corner", "fbi": "fog lamp opening, lower inner corner",
+    "glc": "rear window, middle of its lower edge", "glo": "rear window, its lower corner", "tto": "tail lamp, its foremost corner on the side", "tbo": "tail lamp, its lower outer corner", "tti": "tail lamp, its upper corner toward the middle", "tbi": "tail lamp, its lower corner toward the middle",
+    "gfc": "crease of the tailgate, in the middle", "gfo": "crease of the tailgate, its outer end", "gcc": "tailgate, middle of its lower edge", "gc": "tailgate, its lower corner",
+}
 PANELS = {
     "Hood1": ["C_Hood: hc > cc", "CowlLow: cc > cw", "HoodRidge: cw > hi", "HoodLip_0: hi > hc"],
     "Hood2": ["HoodRidge: hi > cw", "CowlLow: cw > co", "HoodSide: co > ho", "HoodLip_1: ho > hi"],
@@ -556,7 +570,7 @@ def plan(spec):
 
 def live_of(d, L, N, panels, look):
     """Everything live needs to build it"""
-    return dict(lines="lines.json", weld_mm=0, nodes={n: np.round(p, 3).tolist() for n, p in N.items()}, panels=panels, folds=dict(FOLDS), frames=FRAMES, look=look, gaps=GAPS, even_mm=60, level=2, joint_mm=3, surface={"light": 0, "fixed": ["*"], "cuts": CUTS, "metal": "metal.json"})
+    return dict(lines="lines.json", weld_mm=0, nodes={n: np.round(p, 3).tolist() for n, p in N.items()}, panels=panels, folds=dict(FOLDS), frames=FRAMES, look=look, gaps=GAPS, even_mm=90, level=2, joint_mm=3, surface={"light": 0, "fixed": ["*"], "cuts": CUTS, "metal": "metal.json"})
 
 
 def run(src, dst):
@@ -572,8 +586,9 @@ def run(src, dst):
     write(dst / "metal.json", {p: X.round(2).tolist() for p, X in metal(d, L, N, panels).items()})
     write(dst / "live.json", live)
     write(dst / "shape.json", d)
+    write(dst / "places.json", {n: PLACES[n] for n in (*N, "wf", "wr", "awf", "awr") if n in PLACES})
     cv2.imwrite(str(dst / "nodes.png"), chart(L, N))
-    brief = dict(kind=d["kind"], lines=len(L), nodes=len(N), panels=len(panels), look_at="nodes.png", next="car.py live live.json body, or fit it to photos first")
+    brief = dict(kind=d["kind"], lines=len(L), nodes=len(N), panels=len(panels), look_at="nodes.png", next="Name the places of places.json in the photos, then fit")
     out = dict(status="INFO", scope="A neutral car with the given dimensions. Its shape is invented, only its size is yours", brief=brief, issues=[])
     write(dst / "report.json", out)
     return out

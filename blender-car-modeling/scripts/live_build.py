@@ -904,6 +904,27 @@ def eased(ob, rounds=5, near=70.0, least=1.0):
     return [dict(at_mm=p, radius_left=round(float(share[np.linalg.norm(mid - p, axis=1).argmin()]), 2)) for p in told]
 
 
+def handed(ob, file):
+    """The body as it leaves this file, after all its modifiers, with the way light sees each corner. This is what the judges look at: a dent that a modifier made is as much a dent as any other"""
+    dg = bpy.context.evaluated_depsgraph_get()
+    ev = ob.evaluated_get(dg)
+    me = ev.to_mesh()
+    n, m = len(me.polygons), len(me.loops)
+    P, at, way, start, total, panel, kind = np.empty(3 * len(me.vertices), "f"), np.empty(m, "i"), np.empty(3 * m, "f"), np.empty(n, "i"), np.empty(n, "i"), np.zeros(n, "i"), np.zeros(n, "i")
+    me.vertices.foreach_get("co", P), me.loops.foreach_get("vertex_index", at), me.corner_normals.foreach_get("vector", way)
+    me.polygons.foreach_get("loop_start", start), me.polygons.foreach_get("loop_total", total)
+    for name, x in (("panel", panel), ("kind", kind)):
+        if name in me.attributes:
+            me.attributes[name].data.foreach_get("value", x)
+    corner, face = [np.stack([start + np.minimum(k, total - 1) for k in range(4)], 1)], [np.arange(n)]
+    for f in np.flatnonzero(total > 4):  # the rest of a face with more corners, as a fan
+        for k in range(3, total[f] - 1):
+            corner.append(start[f] + np.array([[0, k, min(k + 1, total[f] - 1), min(k + 1, total[f] - 1)]])), face.append([f])
+    corner, face = np.vstack(corner), np.concatenate(face).astype(int)
+    np.savez(file, points=P.reshape(-1, 3) * 1000, quads=at[corner], way=way.reshape(-1, 3)[corner], panel=np.array(json.loads(ob.data.get("panels", '[""]')))[panel[face]], kind=kind[face])
+    ev.to_mesh_clear()
+
+
 def finished(file, cage, mm=1000.0):
     """The body as finish.py made it. The cage with its live modifiers stays in the file, hidden, for whoever wants to go on from there"""
     cage.name = cage.data.name = "Cage"
@@ -1056,6 +1077,8 @@ def main():
     bpy.ops.wm.save_as_mainfile(filepath=str(Path(a.out).resolve()))
     ob.hide_set(False)
     metal = shown
+    if shown and a.report:
+        handed(shown, Path(a.report).with_name("handed.npz"))
     if a.light:
         bpy.data.objects.remove(shown)
         metal = finished(a.finished, ob)

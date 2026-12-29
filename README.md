@@ -4,6 +4,8 @@
 
 A Codex skill for building and checking editable vehicles in Blender. [Agent instructions](blender-car-modeling/SKILL.md) · [Photo workflow](blender-car-modeling/references/shape.md) · [CLI](blender-car-modeling/references/tools.md)
 
+**어디서 시작할지 고를 필요가 없다.** 차 한 대에 폴더 하나를 만들고 `car.py next 폴더`를 부르면 다음에 할 일과 입력 파일을 준비해 준다. [단계 표](Guide.ko.md#시작은-한-줄)
+
 사진을 첨부하고 다음처럼 요청한다.
 
 > $blender-car-modeling 이 차의 큰 외형을 먼저 잡아줘. 원본과 같은 각도에서 겹쳐 보고, 불확실한 부위와 다음 수정 지점을 보여줘.

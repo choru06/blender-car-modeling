@@ -840,7 +840,7 @@ def weave_parts(pts, quads, owner, chain, rows, part, curves, longest, carve, ga
     nets = []
     for c in names:
         mine = np.flatnonzero(face == c)
-        q = net.unify(np.asarray(quads)[mine])
+        q = net.unify(np.asarray(quads)[mine], [owner[i] for i in mine])
         lines = defaultdict(set)
         for r, ids in zip(rows, chain):
             if not r["bridge"] and part[r["users"][0]] == c:
@@ -1029,33 +1029,36 @@ def build(spec, lines, sag):
     beside, seen = spec.get("beside") or {}, {}
     creases = {lines.name(k): v for k, v in (spec.get("creases") or {}).items()} if isinstance(spec.get("creases"), dict) else {}
 
+    tight = set()  # panels that had no room for more than their four sides once will not have it the next time
+
     def laid(plain=(), ways=None):
         """The net with each panel divided in one certain way"""
-        plain = set(plain)
+        plain = set(plain) | tight
         while True:
             try:
                 patches, poles = true_corners([dict(p, sides=[[dict(q) for q in side] for side in p["sides"]]) for p in whole], spec.get("strips", ()), tidy, plain, ways, cuts)
                 faults = corner_faults(patches)
                 corners = net.split(patches, snap)
                 rows = net.edges(patches, snap)
+                part, twins = detach(patches, rows, spec.get("detach") or ()) if tidy else (None, ())
+                counts = allocate(patches, rows, sag, longest, spec.get("rows", {}), twins, facing(rows, beside) if tidy else {})
+                own = spacing(rows, counts, sag, longest)
+                rhythm_of = settle(rows, flow(patches, rows, counts, own), own, sag or 0.8)
+                for a, b in twins:
+                    if counts[a] == counts[b]:
+                        rhythm_of[a] = rhythm_of[b] = (np.asarray(rhythm_of[a]) + rhythm_of[b]) / 2
+                pts, quads, chain, owner = net.mesh(patches, rows, counts, corners, rhythm_of)
+                on_line, woven = None, None
+                if tidy:  # the patches say where the lines run, this says how the squares lie between them
+                    pts, quads, owner, on_line, woven = weave_parts(pts, quads, owner, chain, rows, part, dict(given), longest, [(n, p, [given[f"{n}_{i}"] for i in range(4)]) for n, p in (spec.get("carve") or {}).items()],
+                                                                    tuple(spec.get("detach") or ()), snap, beside, spec.get("part_of_car") or [pts[:, 0].mean(), np.median(pts[:, 2])], spec.get("banks") or (), seen, creases)  # fmt: skip
                 break
             except ValueError as error:  # where two panels leave each other no room, the one named keeps its four plain sides
                 named = {base_name(p["id"]) for p in whole if re.search(rf"\b{re.escape(base_name(p['id']))}\b", str(error))} - plain
                 if not named:
                     raise
                 plain |= named
-        part, twins = detach(patches, rows, spec.get("detach") or ()) if tidy else (None, ())
-        counts = allocate(patches, rows, sag, longest, spec.get("rows", {}), twins, facing(rows, beside) if tidy else {})
-        own = spacing(rows, counts, sag, longest)
-        rhythm_of = settle(rows, flow(patches, rows, counts, own), own, sag or 0.8)
-        for a, b in twins:
-            if counts[a] == counts[b]:
-                rhythm_of[a] = rhythm_of[b] = (np.asarray(rhythm_of[a]) + rhythm_of[b]) / 2
-        pts, quads, chain, owner = net.mesh(patches, rows, counts, corners, rhythm_of)
-        on_line, woven = None, None
-        if tidy:  # the patches say where the lines run, this says how the squares lie between them
-            pts, quads, owner, on_line, woven = weave_parts(pts, quads, owner, chain, rows, part, dict(given), longest, [(n, p, [given[f"{n}_{i}"] for i in range(4)]) for n, p in (spec.get("carve") or {}).items()],
-                                                            tuple(spec.get("detach") or ()), snap, beside, spec.get("part_of_car") or [pts[:, 0].mean(), np.median(pts[:, 2])], spec.get("banks") or (), seen, creases)  # fmt: skip
+                tight.update(named)
         return dict(patches=patches, poles=poles, faults=faults, corners=corners, rows=rows, counts=counts, pts=pts, quads=quads, chain=chain, owner=owner, on_line=on_line, woven=woven, plain=plain, ways=dict(ways or {}))
 
     got = laid()

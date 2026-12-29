@@ -2457,7 +2457,18 @@ def run(src, dst, background, spec=None, *, cage_only=False):
             if w["points"] > 6:
                 flag(issues, "SHEET_BLOTCHED", w["panel"], f"The face turns to and back by {w['deg']} degrees here amid the sheet, so every light closes to a ring on it: a blotch, a dent or a lump. A real shape of that kind has a line of its own or shows in a photo. The lines around it stand too deep or too high, or one is too strong for the sheet beside it: see strength and lines_against_sheets.", "FAIL" if w["deg"] > BLOTCH else "REVIEW", at_mm=w["at_mm"], deg=w["deg"])
         metal, whole_ = np.asarray(final["kind"]) == 0, told["whole"]["points"]
-        for w in crumple.faces(final["points"], np.asarray(final["quads"], int)[metal], np.asarray(final["panel"])[metal], [(whole_[R["line"]], R["d"]) for R in told["runs"]])[:16]:
+        creased = [(whole_[R["line"]], R["d"]) for R in told["runs"]]
+        given = (dst / "handed.npz").exists()  # the body as it lies in Live.blend, rolls and all
+        spots = crumple.faces(final["points"], np.asarray(final["quads"], int)[metal], np.asarray(final["panel"])[metal], creased, only_lanes=given)
+        if given:
+            if polygons:
+                with np.load(dst / "light.npz", allow_pickle=False) as z:
+                    creased = creased + crumple.rolls_of(z)
+            with np.load(dst / "handed.npz", allow_pickle=False) as z:
+                face = z["kind"] == 0
+                spots += crumple.faces(z["points"], z["quads"][face], z["panel"][face], creased, looks=z["way"][face], lanes=False)
+        spots.sort(key=lambda w: (not crumple.fails(w), -w["deg"]))
+        for w in spots[: max(24, sum(map(crumple.fails, spots)))]:  # whatever fails is said, however much it is
             much = "Beside its crease the light on this face" if w.get("beside") else "The light on this face"
             flag(issues, "SHEET_CRUMPLED", w["panel"], f"{much} {'goes up, down and up again' if w['kind'] == 'wave' else 'goes up and down again'} by {w['deg']} degrees within a hand's breadth. That is {'a wave or a crumple' if w['kind'] == 'wave' else 'a dent or a lump'}, and no car has one. Look at the place, then at its lines: one that wriggles, two that do not agree in depth, or a corner without its line.", "FAIL" if crumple.fails(w) else "REVIEW", at_mm=w["at_mm"], deg=w["deg"], cm2=w["cm2"])
         for n in sorted(used):

@@ -445,7 +445,8 @@ def unify(quads, owner=None):
                         stack.append(g)
                     elif same and len(by[e]) == 2:
                         who = "" if owner is None else f" near {owner[f]} and {owner[g]}"
-                        check(False, f"The patches form a one-sided strip{who}. Check the side order.")
+                        shut = len(set(quads[f])) < 4 or len(set(quads[g])) < 4
+                        check(False, f"No room{who}: two sides of the panel come together there. Move its lines apart." if shut else f"The patches form a one-sided strip{who}. Check the side order.")
     return quads
 
 
