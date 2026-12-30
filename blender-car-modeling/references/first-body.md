@@ -38,4 +38,4 @@ Tried on a car whose true shape was known from 163 lines drawn by hand: eleven p
 | PANEL_VANISHES | Two lines that have a hand of metal between them on the neutral car nearly touch on this one: an intake that ends on the cladding, a roof rail right above the door. Look at a photo. If there is one line, take that panel out of the plan and give both neighbours the line. Until then the two are kept 24 mm apart, and that strip is no metal the car has |
 | click_next | The places that would help most, with the photo and about where |
 
-Then run `live`, and let [`converge`](loop.md) bring the lines onto their edges. Then add what is special about this car: its creases, the shape of its grille and lamps, its cladding. Draw those with [`stroke` and `joints`](strokes.md) and write them into fit1/live.json and fit1/lines.json themselves: what these files name lies beside them, and `next` sees that the plan is newer than the body and has it built again.
+Do not build it yet. First [`draw`](draw.md) what is special about this car: its creases, the shape of its grille and lamps, its cladding. Then run `live`, and let [`converge`](loop.md) bring the lines onto their edges.

@@ -11,8 +11,9 @@ from scipy.interpolate import LinearNDInterpolator
 from scipy.optimize import minimize
 from scipy.sparse import coo_matrix, csr_matrix, diags, identity
 from scipy.sparse.csgraph import connected_components
-from scipy.sparse.linalg import splu, spsolve
+from scipy.sparse.linalg import splu
 from scipy.spatial import cKDTree
+from together import balanced
 
 REACH = 34.0  # mm. A ripple shorter than about six times this goes, a crown longer than that stays
 SWAY = 5.0  # degrees. A nick of a mm is no reason to lay a hand's breadth of good sheet another way: on a real car the wall of a pocket came out crumpled by that, and no nick was left
@@ -295,7 +296,7 @@ def spread_out(X, q, ids, value, same=None):
     w = np.bincount(to[ids], minlength=n).astype(float) * 1e4
     b = np.bincount(to[ids], np.asarray(value, float) * 1e4, n)
     loose = ~known[lump] | (np.bincount(to, minlength=n) == 0)
-    d = spsolve((M.T @ L @ M + diags(w + np.where(loose, 1.0, 1e-9))).tocsc(), b)
+    d = balanced(M.T @ L @ M + diags(w + np.where(loose, 1.0, 1e-9))).solve(b)
     d[loose] = 0
     return d[to]
 
@@ -970,10 +971,10 @@ def _heal(X, q, hard, line, was, at, apart, free_line, most=2.5):
             M = L[np.flatnonzero(rows)]
             Mf, eps = M[:, free], 1e-9 * identity(len(free))
             Y, Z = V0.copy(), V0.copy()
-            Y[free] = splu((Mf.T @ Mf + eps).tocsc()).solve(-(Mf.T @ (M[:, fixed] @ V0[fixed])))
+            Y[free] = balanced(Mf.T @ Mf + eps).solve(-(Mf.T @ (M[:, fixed] @ V0[fixed])))
             # The same place with its points spread as evenly as can be and laid on to that sheet: it does not overshoot where narrow rows begin
             G = A[free]
-            Z[free] = splu((diags(deg[free]) - G[:, free] + eps).tocsc()).solve(G[:, fixed] @ V0[fixed])
+            Z[free] = balanced(diags(deg[free]) - G[:, free] + eps).solve(G[:, fixed] @ V0[fixed])
             Z[free] = on_to(Z[free], Y, q[rows[q].any(1)])[0]
             moves = np.r_[free, slid]
             for W in (Y, Z, None):
@@ -1015,9 +1016,9 @@ def _melt(X, q, wall, line, was, at, apart, most=4.0, reach=(18.0, 27.0, 36.0)):
             fixed = np.flatnonzero(kept)
             M, eps = L[np.flatnonzero(rows)], 1e-9 * identity(len(free))
             Mf, Y, Z = M[:, free], X.copy(), X.copy()
-            Y[free] = splu((Mf.T @ Mf + eps).tocsc()).solve(-(Mf.T @ (M[:, fixed] @ X[fixed])))
+            Y[free] = balanced(Mf.T @ Mf + eps).solve(-(Mf.T @ (M[:, fixed] @ X[fixed])))
             G = A[free]
-            Z[free] = splu((diags(deg[free]) - G[:, free] + eps).tocsc()).solve(G[:, fixed] @ X[fixed])
+            Z[free] = balanced(diags(deg[free]) - G[:, free] + eps).solve(G[:, fixed] @ X[fixed])
             Z[free] = on_to(Z[free], Y, q[rows[q].any(1)])[0]
             for W in (Y, Z):
                 then = nicks(W, q, line, S).sum()

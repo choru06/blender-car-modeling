@@ -363,7 +363,7 @@ def job(a, folder):
             raise ValueError(tool + " uses a fresh output directory")
         from importlib import import_module
         return import_module(tool).run(src, folder, background)
-    if tool in ("aim", "frames", "gather", "snap", "hunt", "wire", "stroke", "joints", "peek", "flow", "zoom", "gloss", "partline", "seed", "fit", "adjust", "outline", "suspect", "settle", "strength", "structure", "witness", "pull", "loops", "mirror", "plumb", "delta"):
+    if tool in ("aim", "frames", "gather", "snap", "hunt", "wire", "stroke", "joints", "peek", "flow", "zoom", "gloss", "partline", "seed", "fit", "adjust", "outline", "suspect", "settle", "strength", "structure", "witness", "pull", "loops", "mirror", "plumb", "delta", "fill", "draw", "sketch"):
         if any((a.blend, a.trial, a.registration, a.request, a.controls)):
             raise ValueError(tool + " takes one JSON and a fresh output folder")
         from importlib import import_module
@@ -607,6 +607,9 @@ def main():
     if sys.argv[1:2] == ["atlas"]:
         from atlas import main as lookup
         return lookup(sys.argv[2:])
+    if sys.argv[1:2] == ["desk"]:
+        from desk import main as desk
+        return desk(sys.argv[2:])
     if sys.argv[1:2] == ["next"]:
         from route import main as ahead
         return ahead([a for a in sys.argv[2:] if a not in ("--compact", "--full")])
@@ -666,6 +669,9 @@ def main():
             "partline",
             "seed",
             "fit",
+            "fill",
+            "draw",
+            "sketch",
             "adjust",
             "outline",
             "suspect",

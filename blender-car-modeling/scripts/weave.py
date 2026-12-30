@@ -21,8 +21,10 @@ import dense
 import numpy as np
 from scipy.sparse import coo_matrix
 
+import edit
 import shell_net as net
 from quality import squareness
+from together import balanced
 
 MATCH = 12.0  # what one square too many on one side of a gap is worth
 AT_EDGE, AT_LINE = 200.0, 15.0  # a row that ends right beside an edge of the part, or beside a line drawn on it. The first rows there carry the light along the edge, so rows end further in or not at all
@@ -643,12 +645,22 @@ class Pace:
             best, far = (a + u, g) if best is None else (np.where(g < far, a + u, best), np.minimum(g, far))
         return best * self.gap[k]
 
+    def bends_(self, k, u, reach=8.0):
+        """bends for many places at once"""
+        t = []
+        for w in (u - reach, u + reach):
+            i, f = self.cell(k, w)
+            t.append(self.turn[i] + f * (self.turn[i + 1] - self.turn[i]))
+        return t[1] - t[0]
+
     def bends(self, k, u, reach=8.0):
         i, f = self.cell(np.array([k, k]), np.array([u - reach, u + reach]))
         t = self.turn[i] + f * (self.turn[i + 1] - self.turn[i])
         return float(t[1] - t[0])
 
 
+EFFORT = 1.0  # less than 1 while nets are only laid to be compared, see cage.choose
+CALM = 0.002  # of the size of its squares a point may still move when a net is taken to be at rest
 FRONT = 1.7  # how much more the first row along an edge weighs than the squares behind it
 FLOW = 0.7  # how much of the way to the edges' own direction a square is turned, against the way it lies in already
 
@@ -660,7 +672,6 @@ def upright(X, Q, N, held, along_, pairs, back, middle=(), rounds=40, even=0.35,
 
     held: points that stay. along_: {point: way it can slide}. pairs: (point, neighbour, neighbour) that want even steps. back: brings moved points home to their lines and sheets"""
     from scipy.sparse import csr_matrix, identity
-    from scipy.sparse.linalg import splu
 
     n, m = len(X), len(Q)
     # what every point may do: slide along its line, or move within its sheet
@@ -701,7 +712,7 @@ def upright(X, Q, N, held, along_, pairs, back, middle=(), rounds=40, even=0.35,
     loose = np.array([0.3 if int(v) not in edge_ and (int(a) in edge_) != (int(b) in edge_) else 1.0 for v, a, b in pairs])  # a strip two rows wide is shared by both
     M = vstack([kron(diags(np.repeat(heavy, 4)) @ S, identity(3)), even * kron(diags(loose) @ E, identity(3)) if len(pairs) else even * kron(E, identity(3)), 1.5 * D]).tocsr()
     H = M @ G
-    solve = splu((H.T @ H + 1e-3 * identity(k)).tocsc()).solve
+    solve = balanced(H.T @ H + 1e-3 * identity(k)).solve
     way, _sure = course.field(X, Q, lines) if FLOW else (None, None)
     askew = lambda Y: float(((course.off(Y, Q, way) / 45) ** 2).sum()) * FLOW if FLOW else 0.0
     def rows_off(Y):
@@ -713,6 +724,7 @@ def upright(X, Q, N, held, along_, pairs, back, middle=(), rounds=40, even=0.35,
         lu, lv = (np.linalg.norm(x, axis=1)[:, None] + 1e-9 for x in (u, v))
         return 0.5 * float((np.log(np.concatenate(evenly(lu, lv)) / np.concatenate((lu, lv))) ** 2).sum())
 
+    rounds = max(4, round(rounds * EFFORT))
     worst = squareness(X, Q)
     lean = lambda s, Y: askew(Y) + rows_off(Y) + float((np.clip(1 - s, 0, 2) ** 2).sum()) + 0.02 * float(((D @ Y.ravel()) ** 2).sum()) / (np.linalg.norm(X[Q[:, 0]] - X[Q[:, 1]], axis=1).mean() ** 2 + 1e-9)
     cost = lean(worst, X)
@@ -764,9 +776,10 @@ def upright(X, Q, N, held, along_, pairs, back, middle=(), rounds=40, even=0.35,
 def relax(P, quads, on_line, curves, middle, rounds=90, still=(), size=None, creases=None):
     """Every square turns towards a rectangle, every row towards equal steps. The sheet itself stays where it is."""
     size_ = size
+    rounds = max(6, round(rounds * EFFORT)) if EFFORT < 1 else rounds
     P, Q = np.asarray(P, float), np.asarray(quads, int)
     n = len(P)
-    topo = net.Topology(Q, n)
+    topo = course.once("topology", Q, n, lambda: net.Topology(Q, n))
     P = unfold(P, Q, topo, {int(v) for e in on_line for v in e} | {v for e in topo.border for v in e})
     X = P.copy()
     names = defaultdict(set)
@@ -784,7 +797,10 @@ def relax(P, quads, on_line, curves, middle, rounds=90, still=(), size=None, cre
     steps, beside_, line_of = {}, defaultdict(list), {k: i for i, k in enumerate(known)}
     for a, b in on_line:
         beside_[int(a)].append(int(b)), beside_[int(b)].append(int(a))
-    pace = Pace([curves[k] for k in known], size if isinstance(size, dense.Wide) else usual_step(P, Q))
+    step_ = size if isinstance(size, dense.Wide) else usual_step(P, Q)
+    pace = course.once("pace", np.zeros(0), (id(step_) if isinstance(step_, dense.Wide) else step_, *(np.asarray(curves[k]).tobytes() for k in known)), lambda: Pace([curves[k] for k in known], step_))
+    at_ = [(v, line_of[next(iter(found))]) for v, found in names.items() if len(found) == 1 and next(iter(found)) in line_of]
+    turns_ = dict(zip((v for v, _ in at_), pace.bends_(np.array([k for _, k in at_]), pace.finds(np.array([k for _, k in at_]), X[[v for v, _ in at_]])).tolist())) if at_ else {}
     for v, found in names.items():
         both = [curves[k] for k in found if k in curves]
         if len(found) != 1 or degree[v] != 2 or not both or v in middle:
@@ -793,7 +809,7 @@ def relax(P, quads, on_line, curves, middle, rounds=90, still=(), size=None, cre
         slide[v] = both[0]
         k = line_of[next(iter(found))]
         steps[v] = k, *beside_[v][:2]
-        if pace.bends(k, pace.find(k, X[v])) > 40:
+        if turns_[v] > 40:
             hold[v] = True  # it stands on a small corner, and that is where a point belongs
     for v in rim - set(names):
         if v not in middle:
@@ -801,7 +817,8 @@ def relax(P, quads, on_line, curves, middle, rounds=90, still=(), size=None, cre
     for v in middle:
         if len(topo.vf[v]) == 1:
             hold[v] = True
-    pairs = [(v, a, b) for v in range(n) if not hold[v] for a, b in (topo.through(v) if v not in rim else ())]
+    across_ = course.once("through", Q, n, lambda: [topo.through(v) for v in range(n)])
+    pairs = [(v, a, b) for v in np.flatnonzero(~hold).tolist() if v not in rim for a, b in across_[v]]
     for v in list(slide) + list(middle):  # along its own line or the car's middle
         if hold[v]:
             continue
@@ -818,14 +835,16 @@ def relax(P, quads, on_line, curves, middle, rounds=90, still=(), size=None, cre
     inside = np.array([v for v in range(n) if v not in slide and v not in middle and not hold[v]], int)
     size, u_ = np.zeros(n), np.zeros(n)
     lk, la, lb = (np.array([steps[v][i] for v in slow], int) for i in range(3))
-    ua, ub = (np.array([pace.find(k, X[v]) for k, v in zip(lk, w)], float) for w in (la, lb))  # where the neighbours stand on the same line
-    u_[slow] = [pace.find(k, X[v]) for k, v in zip(lk, slow)]
+    ua, ub = (pace.finds(lk, X[w]) if len(lk) else np.zeros(0) for w in (la, lb))  # where the neighbours stand on the same line
+    if len(lk):
+        u_[slow] = pace.finds(lk, X[slow])
     glide_a, glide_b = np.isin(la, slow), np.isin(lb, slow)
     near = np.isin(Q, poles).any(1)[:, None]
     tri = net.triangles(Q)
     from scipy.spatial import cKDTree
     search = cKDTree(P[tri].mean(1)) if len(inside) else None
-    if rounds >= 10 and len(slow):
+    by_crease = False
+    if (rounds >= 10 or EFFORT < 1 and rounds > 6) and len(slow):
         ways = pace.place(lk, u_[slow])[1]
         go_ = {int(v): ways[i] for i, v in enumerate(slow)}
         for v in middle:
@@ -847,41 +866,45 @@ def relax(P, quads, on_line, curves, middle, rounds=90, still=(), size=None, cre
         by_crease = course.by_crease(X, on_line, curves, creases, lambda p: dense.at(size_, p[None])[0]) if creases and size_ is not None else None
         X = upright(X, Q, net.normals(X, Q), hold, go_, pairs, home, middle, lines=on_line, aim=by_crease)
         u_[slow] = pace.finds(lk, X[slow])
+    from scipy.sparse import csr_matrix
+
+    m, flat = len(Q), Q.T.ravel()
+    order = np.argsort(flat, kind="stable")
+    used, first = np.unique(flat[order], return_index=True)
+    give = csr_matrix((1 / np.maximum(count, 1)[flat], (flat, np.arange(4 * m))), (n, 4 * m))  # the mean over all squares around a point
+    half = csr_matrix((np.repeat(0.5 / np.maximum(seen, 1)[pairs[:, 0]], 2), (np.repeat(pairs[:, 0], 2), pairs[:, 1:].ravel())), (n, n)) if len(pairs) else csr_matrix((n, n))
+    many, root = np.maximum(count, 1), np.sqrt(0.5)
+    sees = seen[:, None] > 0
+    length = lambda x: np.sqrt(np.einsum("ij,ij->i", x, x))[:, None] + 1e-9
+    size[:] = np.inf
+    round_poles = csr_matrix((np.concatenate([np.full(len(topo.nbr[v]), 1 / len(topo.nbr[v])) for v in poles]), (np.repeat(np.arange(len(poles)), [len(topo.nbr[v]) for v in poles]), np.concatenate([list(topo.nbr[v]) for v in poles]))), (len(poles), n)) if len(poles) else None
     for turn in range(rounds):
         q = X[Q]
-        c = q.mean(1)
-        u, v = (q[:, 1] - q[:, 0] + q[:, 2] - q[:, 3]) / 2, (q[:, 3] - q[:, 0] + q[:, 2] - q[:, 1]) / 2
-        lu, lv = np.linalg.norm(u, axis=1)[:, None] + 1e-9, np.linalg.norm(v, axis=1)[:, None] + 1e-9
+        c = (q[:, 0] + q[:, 1] + q[:, 2] + q[:, 3]) / 4
+        e, f = (q[:, 2] - q[:, 0]) / 2, (q[:, 3] - q[:, 1]) / 2
+        u, v = e - f, e + f
+        lu, lv = length(u), length(v)
         a, b = u / lu, v / lv
         s, d = a + b, a - b  # the two halves of the angle stand square to each other, whatever the angle is
-        s, d = s / (np.linalg.norm(s, axis=1)[:, None] + 1e-9), d / (np.linalg.norm(d, axis=1)[:, None] + 1e-9)
-        a, b = (s + d) / np.sqrt(2), (s - d) / np.sqrt(2)
-        size[:] = np.inf
-        for k in range(4):
-            np.minimum.at(size, Q[:, k], np.minimum(lu, lv)[:, 0])
-        goal, wide = np.zeros((n, 3)), np.zeros(n)
-        for k in range(4):
-            np.add.at(wide, Q[:, k], (lu + lv)[:, 0] / 2)
-        wide = (wide / np.maximum(count, 1))[Q].mean(1)[:, None]  # and a little towards the size of the squares around it
+        s, d = s * (root / length(s)), d * (root / length(d))
+        a_, b_ = s + d, s - d
+        size[used] = np.minimum.reduceat(np.tile(np.minimum(lu, lv)[:, 0], 4)[order], first)
+        wide = (np.bincount(flat, np.tile((lu + lv)[:, 0] / 2, 4), n) / many)[Q].mean(1)[:, None]  # and a little towards the size of the squares around it
         tu, tv = lu * (wide / lu) ** 0.2, lv * (wide / lv) ** 0.2
-        a, b = np.where(near, 0.5 * a + 0.5 * u / lu, a), np.where(near, 0.5 * b + 0.5 * v / lv, b)
-        for k, (i, j) in enumerate(((-1, -1), (1, -1), (1, 1), (-1, 1))):
-            np.add.at(goal, Q[:, k], c + i * a * tu / 2 + j * b * tv / 2)
-        step = goal / np.maximum(count, 1)[:, None] - X
-        even = np.zeros((n, 3))
-        np.add.at(even, pairs[:, 0], (X[pairs[:, 1]] + X[pairs[:, 2]]) / 2)
-        even = np.where(seen[:, None] > 0, even / np.maximum(seen, 1)[:, None] - X, 0)
+        a, b = np.where(near, 0.5 * a_ + 0.5 * a, a_) * (tu / 2), np.where(near, 0.5 * b_ + 0.5 * b, b_) * (tv / 2)
+        step = give @ np.concatenate([c - a - b, c + a - b, c + a + b, c - a + b]) - X
+        even = np.where(sees, half @ X - X, 0)
         if len(slow):
             us = u_[slow]
             aim = pace.half(lk, np.where(glide_a, u_[la], ua), np.where(glide_b, u_[lb], ub)) - us
         move = 0.55 * step + 0.3 * even
-        for v in poles:  # a pole stands in the middle of its neighbours
-            move[v] = 0.6 * (X[topo.nbr[v]].mean(0) - X[v])
+        if len(poles):  # a pole stands in the middle of its neighbours
+            move[poles] = 0.6 * (round_poles @ X - X[poles])
         move[slow] = 0
         move[hold] = 0
         N = net.normals(X, Q)
-        move -= (move * N).sum(1)[:, None] * N
-        far = np.linalg.norm(move, axis=1)
+        move -= np.einsum("ij,ij->i", move, N)[:, None] * N
+        far = np.sqrt(np.einsum("ij,ij->i", move, move))
         move *= np.minimum(1, 0.25 * size / np.maximum(far, 1e-9))[:, None]
         was = X.copy()
         X += move
@@ -909,13 +932,17 @@ def relax(P, quads, on_line, curves, middle, rounds=90, still=(), size=None, cre
             X[back] = was[back]
             if len(slow):
                 u_[slow] = np.where(np.isin(slow, back), us, u_[slow])
-        if search is not None and (turn % 6 == 5 or turn == rounds - 1):
+        calm = turn > 4 and (np.abs(X - was).max(1) < CALM * np.minimum(size, 1e3)).all()  # nothing goes anywhere any more
+        if search is not None and (turn % 6 == 5 or turn == rounds - 1 or calm):
             X[inside] = onto(P, tri, X[inside], search=search)
-    if rounds >= 10 and len(slow):  # what went on step by step has let the long rows slip back a little
+        if calm:
+            break
+    if (rounds >= 10 or EFFORT < 1) and len(slow) and by_crease is not False:  # what went on step by step has let the long rows slip back a little
         ways = pace.place(lk, u_[slow])[1]
         X = upright(X, Q, net.normals(X, Q), hold, {**go_, **{int(v): ways[i] for i, v in enumerate(slow)}}, pairs, home, middle, rounds=12, lines=on_line, aim=by_crease)
-    for v in slow:
-        X[v] = along(slide[v], X[v])
+    for k in np.unique(lk):
+        mine = slow[lk == k]
+        X[mine] = edit.nears(curves[known[k]], X[mine])[0]
     return X
 
 
@@ -926,7 +953,6 @@ def usual_step(P, Q):
 def unfold(P, Q, topo, fixed):
     """A patch with a hollow side may lie over itself in the middle. There its points first hang between their neighbours like a net"""
     from scipy.sparse import coo_matrix
-    from scipy.sparse.linalg import spsolve
 
     P = P.copy()
     for rings in (2, 4, 7):
@@ -952,7 +978,7 @@ def unfold(P, Q, topo, fixed):
                     b[i] += P[x]
         A = coo_matrix((V, (I, J)), (len(free), len(free))).tocsr()
         Y = P.copy()
-        Y[free] = np.stack([spsolve(A, b[:, c]) for c in range(3)], 1)
+        Y[free] = balanced(A).solve(b)
         if (squareness(Y, Q) < 0.08).sum() <= bad.sum():
             P = Y
     return P

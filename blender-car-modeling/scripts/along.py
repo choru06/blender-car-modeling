@@ -8,14 +8,32 @@ from collections import defaultdict
 
 import numpy as np
 from scipy.sparse import csr_matrix, diags
-from scipy.sparse.linalg import splu, spsolve
+from together import balanced
 
 HOLD = 6.0  # how much more an edge counts than one step between two squares
 AGAINST = 25.0  # degrees. Halfway between along and across is 45, and nothing is worse
 PINCH = 0.45  # a row narrower than this share of what its place asks for is there because of somebody else
 
 
+BOOK = {}  # what follows from the squares alone, however they lie. The same net is asked about again and again while it settles
+
+
+def once(what, Q, more, work):
+    Q = np.asarray(Q)
+    key = what, Q.shape, Q.astype(np.int64).tobytes(), more
+    if key not in BOOK:
+        if len(BOOK) > 400:
+            BOOK.clear()
+        BOOK[key] = work()
+    return BOOK[key]
+
+
 def _sides(Q):
+    """{edge: squares on it}. To be read, not to be changed"""
+    return once("sides", Q, None, lambda: _sides_of(Q))
+
+
+def _sides_of(Q):
     by = defaultdict(list)
     for f, q in enumerate(np.asarray(Q).tolist()):
         for k in range(4):
@@ -51,7 +69,7 @@ def field(P, Q, lines=()):
     w = HOLD * long / (np.linalg.norm(mid[F] - P[E].mean(1), axis=1) + 1e-9)
     hold = np.bincount(F, w, m)
     np.add.at(b, F, w * turn(F, d))
-    z = spsolve((A + diags(hold + 1e-6)).tocsc(), b)
+    z = balanced(A + diags(hold + 1e-6)).solve(b)
     a = np.angle(z) / 4
     return np.cos(a)[:, None] * e1 + np.sin(a)[:, None] * e2, np.minimum(np.abs(z), 1)
 
@@ -76,6 +94,11 @@ def off(P, Q, F):
 
 
 def first_rows(Q, lines=(), edges=False):
+    """See _first_rows. To be read, not to be changed"""
+    return once("rows", Q, (frozenset(lines), edges), lambda: _first_rows(Q, lines, edges))
+
+
+def _first_rows(Q, lines=(), edges=False):
     """The rows that lie right along an edge or a drawn line. Returns (squares, 0 where their width is measured along the first way, 1 along the second, and pairs of them that follow each other)"""
     Q = np.asarray(Q, int)
     by, lines = _sides(Q), {tuple(sorted(map(int, e))) for e in lines}
@@ -149,7 +172,7 @@ def widths(f, way, after, stiff=60.0, aim=None):
     L = csr_matrix((np.r_[np.full(2 * len(i), -stiff), np.full(2 * len(i), stiff)], (np.r_[i, j, i, j], np.r_[j, i, i, j])), (n, n))
     own, asked = np.ones(n), np.isfinite(aim) if aim is not None else np.zeros(n, bool)
     own[asked] = 4.0
-    solve, wish = splu((L + diags(own)).tocsc()).solve, np.log(aim[asked]) if asked.any() else 0.0
+    solve, wish = balanced(L + diags(own)).solve, np.log(aim[asked]) if asked.any() else 0.0
 
     def calm(lu, lv):
         b = np.log(np.maximum(np.where(way == 0, lu[f, 0], lv[f, 0]), 1e-6))

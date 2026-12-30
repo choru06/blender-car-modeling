@@ -16,16 +16,37 @@ MIRROR = np.array([1.0, -1.0, 1.0])
 
 
 def measure(X):
-    return np.r_[0, np.cumsum(np.linalg.norm(np.diff(X, axis=0), axis=1))]
+    X = np.asarray(X, float)
+    d = X[1:] - X[:-1]
+    out = np.zeros(len(X))
+    np.cumsum(np.sqrt(np.einsum("ij,ij->i", d, d)), out=out[1:])
+    return out
 
 
 def near(X, p):
-    a, d = X[:-1], np.diff(X, axis=0)
-    u = np.clip(((p - a) * d).sum(1) / ((d * d).sum(1) + 1e-9), 0, 1)
+    X = np.asarray(X, float)
+    a = X[:-1]
+    d = X[1:] - a
+    u = np.einsum("ij,ij->i", p - a, d) / (np.einsum("ij,ij->i", d, d) + 1e-9)
+    u = np.minimum(np.maximum(u, 0.0), 1.0)
     q = a + u[:, None] * d
-    g = np.linalg.norm(q - p, axis=1)
+    g = q - p
+    g = np.einsum("ij,ij->i", g, g)
     i = int(g.argmin())
-    return q[i], float(g[i]), i + u[i]
+    return q[i], float(np.sqrt(g[i])), i + u[i]
+
+
+def nears(X, P):
+    """near, for many places at once"""
+    X, P = np.asarray(X, float), np.asarray(P, float)
+    a, d = X[:-1], X[1:] - X[:-1]
+    v = P[:, None] - a
+    u = np.clip(np.einsum("pij,ij->pi", v, d) / (np.einsum("ij,ij->i", d, d) + 1e-9), 0, 1)
+    v -= u[..., None] * d
+    g = np.einsum("pij,pij->pi", v, v)
+    i = g.argmin(1)
+    k = np.arange(len(P))
+    return P - v[k, i], np.sqrt(g[k, i]), i + u[k, i]
 
 
 def share(X, i):

@@ -75,11 +75,28 @@ def test_the_whole_road(job):
     said = job.said()
     assert said["run"] == ["fit next/fit.json fit2"] and "P2" in said["why"][0] and "P1" not in said["why"][0] and "ho@P2" in said["then"]
     job.tool("fit2", "fit", {"live.json": PLAN, "request.json": eyes}, {"brief": {"photos": {"P1": {"px": 6.0}, "P2": {"px": 3.0}}}})
-    assert job.said()["run"] == ["live fit2/live.json body1"]
+    said = job.said()  # right proportions, no features: the lines of this car come before the first body
+    assert said["stage"].startswith("3 of 8") and said["run"] == ["draw next/draw.json draw1"] and said["read"] == "draw.md"
+    assert said["drafts"]["draw.json"]["plan"] == "../fit2/live.json" and said["drafts"]["draw.json"]["images"] == "../fit2/request.json"
+    job.tool("draw1", "draw", {"live.json": PLAN})
+    assert job.said()["run"] == ["live draw1/live.json body1"]  # drawn from a file that is gone
+    put(job.home / "next/draw.json", {"plan": "../fit2/live.json", "cameras": "../fit2/request.json", "lines": {"Belt": {"P1": [[0, 0], [9, 9]]}}})
+    job.tick(job.home / "next/draw.json")
+    said = job.said()  # a line is tuned where it answers in a second, not with whole bodies
+    assert said["run"] == ["desk open next/draw.json desk1"] and said["read"] == "desk.md"
+    for name in ("desk.log", "draw.json", "plan1/live.json"):
+        put(job.home / "desk1" / name, PLAN if "live" in name else {"plan": "", "cameras": "", "lines": {"Belt": {}}})
+        job.tick(job.home / "desk1" / name)
+    assert job.said()["run"] == ["live desk1/plan1/live.json body1"]
+    job.tick(job.home / "desk1/draw.json")
+    assert job.said()["run"] == ["desk desk1 whole"]
+    put(job.home / "desk1/plan2/live.json", PLAN)
+    job.tick(job.home / "desk1/plan2/live.json")
+    assert job.said()["run"] == ["live desk1/plan2/live.json body1"]
     fail = {"code": "SHEET_CRUMPLED", "severity": "FAIL", "where": "Door.g1", "deg": 4, "at_mm": [1, 2, 3], "action": "look"}
     body = job.tool("body1", "live", {"Live.blend": None}, {"issues": [fail, {"code": "X", "severity": "REVIEW", "where": "Hood"}]})
     said = job.said()
-    assert said["stage"].startswith("4 of 8") and said["run"] == ["converge next/converge.json loop1"] and said["drafts"]["converge.json"]["plan"] == "../fit2/live.json"
+    assert said["stage"].startswith("4 of 8") and said["run"] == ["converge next/converge.json loop1"] and said["drafts"]["converge.json"]["plan"] == "../desk1/plan2/live.json" and said["drafts"]["converge.json"]["cameras"] == "../fit2/request.json"
     far = {"best": {"body": str(body)}, "brief": {"best": {"joints_mm": 4.1, "outline_mm": 2.0}}}
     job.tool("loop1", "converge", {"best/live.json": PLAN, "best/cameras.json": {}}, far)
     said = job.said()

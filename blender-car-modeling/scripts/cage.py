@@ -856,7 +856,7 @@ def weave_parts(pts, quads, owner, chain, rows, part, curves, longest, carve, ga
             q = q[:, ::-1]
         lines = {(int(to[a]), int(to[b])): x for (a, b), x in lines.items()}
         panels = {base_name(owner[i]) for i in mine}
-        here, seen = (P.tobytes(), q.tobytes(), tuple(owner[i] for i in mine), tuple(sorted((e, tuple(sorted(x))) for e, x in lines.items()))), {} if seen is None else seen
+        here, seen = (weave.EFFORT, P.tobytes(), q.tobytes(), tuple(owner[i] for i in mine), tuple(sorted((e, tuple(sorted(x))) for e, x in lines.items()))), {} if seen is None else seen
         if here not in seen:  # the same part again, while another one is tried another way
             before = {k: X for k, X in curves.items()}
             got = weave.weave(P, q, [owner[i] for i in mine], lines, curves, longest, [j for j in carve if j[1] in panels], snap, gaps=(*gaps, *beside), creases=creases)
@@ -879,6 +879,18 @@ def weave_parts(pts, quads, owner, chain, rows, part, curves, longest, carve, ga
     Q = np.vstack(Q_)
     P = np.vstack(P_)
     return P, Q, O_, L_, dict(lids=lids, parts=told, matched=matched, left_out=[x for t in told for x in t["left_out"]], after=weave.score(P, Q, L_, owner=O_))
+
+
+def overlap(pts, quads, owner):
+    """No edge has metal on three sides. Where a finer division of a narrow panel makes one, the panels are named and get their plain sides back"""
+    Q = np.asarray(quads)
+    E = np.sort(np.stack([Q, np.roll(Q, -1, 1)], 2).reshape(-1, 2), 1)
+    E, of = E[E[:, 0] != E[:, 1]], np.repeat(np.arange(len(Q)), 4)[E[:, 0] != E[:, 1]]
+    kinds, at, many = np.unique(E, axis=0, return_inverse=True, return_counts=True)
+    k = np.flatnonzero(many > 2)
+    if len(k):
+        who = sorted({str(owner[f]) for f in of[np.isin(at.ravel(), k)]})
+        check(False, f"Three or more faces meet at an edge. Two panels overlap: {', '.join(who)}, near {np.asarray(pts)[kinds[k[0]]].mean(0).round().astype(int).tolist()}")
 
 
 def base_name(o):
@@ -916,6 +928,9 @@ def spare(owner, pts, quads, counts_of):
             if gap < 1.5:
                 out.append(dict(panel=pid, rows=size, enough=len(keep) - 1, gap_mm=float(gap)))
     return out
+
+
+TRIAL = 0.3  # share of the effort for a net that is only laid to be compared
 
 
 def choose(first, laid, ids, size, curves):
@@ -1048,6 +1063,8 @@ def build(spec, lines, sag):
                     if counts[a] == counts[b]:
                         rhythm_of[a] = rhythm_of[b] = (np.asarray(rhythm_of[a]) + rhythm_of[b]) / 2
                 pts, quads, chain, owner = net.mesh(patches, rows, counts, corners, rhythm_of)
+                if tidy:
+                    overlap(pts, quads, owner)
                 on_line, woven = None, None
                 if tidy:  # the patches say where the lines run, this says how the squares lie between them
                     pts, quads, owner, on_line, woven = weave_parts(pts, quads, owner, chain, rows, part, dict(given), longest, [(n, p, [given[f"{n}_{i}"] for i in range(4)]) for n, p in (spec.get("carve") or {}).items()],
@@ -1061,9 +1078,16 @@ def build(spec, lines, sag):
                 tight.update(named)
         return dict(patches=patches, poles=poles, faults=faults, corners=corners, rows=rows, counts=counts, pts=pts, quads=quads, chain=chain, owner=owner, on_line=on_line, woven=woven, plain=plain, ways=dict(ways or {}))
 
-    got = laid()
-    if tidy:
-        got = choose(got, laid, {base_name(p["id"]) for p in whole}, longest, given)
+    if not tidy:
+        got = laid()
+    else:  # which way to divide each panel is seen in nets that have hardly settled. Only the one that is taken is worth the whole effort
+        weave.EFFORT = TRIAL
+        try:
+            tried = choose(laid(), laid, {base_name(p["id"]) for p in whole}, longest, given)
+        finally:
+            weave.EFFORT = 1.0
+        got = laid({i for i, w in tried["ways"].items() if w == "plain"} | set(tried["plain"]), {i: w for i, w in tried["ways"].items() if w != "plain"} or None)
+        got["woven"]["divided"] = tried["woven"].get("divided", {})
     patches, poles, faults, corners, rows, counts, pts, quads, chain, owner, on_line, woven = (got[k] for k in ("patches", "poles", "faults", "corners", "rows", "counts", "pts", "quads", "chain", "owner", "on_line", "woven"))
     if tidy:
         for g in guides:  # a cut that did not prove itself in the whole net was not taken

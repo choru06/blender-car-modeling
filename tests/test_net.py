@@ -7,7 +7,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "blender-car-modeling/scripts"))
-import cage, direct, fairing, flow, stay, weave
+import cage, direct, edit, fairing, flow, sheets, stay, weave
 import shell_net as net
 
 
@@ -119,6 +119,22 @@ def test_a_corner_cut_off():
     at["c"], at["d"] = np.array([300.0, 0, 120]), np.array([230.0, 0, 200])  # a side of its own
     p = dict(id="Low", sides=[[side(s, t)] for s, t in zip(ring, ring[1:] + ring[:1])])
     assert len(cage.corners_of([p], (), 2)[0]) == 5
+
+
+def test_two_lines_that_leave_a_corner_close_together():
+    """A third line ends on the one, 10 mm from the corner, and the other passes 4 mm beside that place. It is not cut there, or both would begin with the same piece"""
+    Up, Rise = path("Up", (0, 600, 0), (0, 600, 300)), path("Rise", (0, 600, 0), (120, 600, 300))
+    Foot, Top = path("Foot", (0, 600, 0), (400, 600, 0)), path("Top", (0, 600, 300), (400, 600, 300))
+    End, Bar = path("End", (400, 600, 0), (400, 600, 300)), path("Bar", (0, 600, 10), (-300, 600, 10))
+    Roof, Back = path("Roof", (-300, 600, 300), (0, 600, 300)), path("Back", (-300, 600, 10), (-300, 600, 300))
+    t = 10 / 300
+    lens = dict(id="Lens", sides=[[dict(Up, a=t, b=0.0)], [dict(Rise)], [dict(Top, a=0.3, b=0.0)], [dict(Up, a=1.0, b=t)]])
+    field = dict(id="Field", sides=[[dict(Foot)], [dict(End)], [dict(Top, a=1.0, b=0.3)], [dict(Rise, a=1.0, b=0.0)]])
+    left = dict(id="Left", sides=[[dict(Bar, a=1.0, b=0.0)], [dict(Up, a=t, b=1.0)], [dict(Roof, a=1.0, b=0.0)], [dict(Back, a=1.0, b=0.0)]])
+    patches = [lens, field, left]
+    net.split(patches, 5)
+    rows = net.edges(patches, 5)
+    assert sum("Rise" in r["names"] for r in rows) == 1 and sum("Up" in r["names"] for r in rows) == 2
 
 
 def test_detach():
@@ -401,3 +417,38 @@ if __name__ == "__main__":
         if n.startswith("test_"):
             f()
     print("Net passed")
+
+
+def test_what_ends_in_the_middle_goes_level_over_it():
+    """A roof edge is pulled up more and more towards the middle. It must not come to a point there"""
+    y = np.linspace(0, 600, 121)
+    X = np.stack([np.full(121, -300.0), y, np.full(121, 1500.0)], 1)
+    pull = np.stack([0 * y, 0 * y, 12 * np.exp(-y / 150)], 1)
+    t = edit.measure(X)
+    ends = direct.crosses(X)
+    assert ends == (True, False) and direct.crosses(X * [1, 0, 1]) == (False, False)
+    got = direct.calm_way(t, pull, [0.0, 600.0], ends=ends)
+    slope = lambda d: abs(np.degrees(np.arctan2(d[2, 2] - d[0, 2], y[2] - y[0])))
+    assert slope(got) < 0.6 < slope(direct.calm_way(t, pull, [0.0, 600.0])) and np.abs(got - pull)[20:, 2].max() < 3
+    s, d, n = direct.doubled(t, pull, t[-1], ends)
+    assert n == 120 and np.allclose(s[:n], -s[-1:n:-1]) and np.allclose(d[n + 5], d[n - 5] * [1, -1, 1])
+
+
+def test_a_look_touches_the_metal_where_it_happens_to():
+    """The outline of a nose from the side. The draft touched that look 500 mm from the middle. The sheet is bowed more and does so at 200"""
+
+    class Bow:
+        off = staticmethod(lambda P: P[:, 0] - 2000 + (P[:, 1] / 1000) ** 2 * 500)
+        slope = staticmethod(lambda P: np.stack([1 + 0 * P[:, 0], P[:, 1] / 1000, 0 * P[:, 0]], 1))
+        stands = staticmethod(lambda P: (P[:, 0] - 2000 + (P[:, 1] / 1000) ** 2 * 500, np.stack([1 + 0 * P[:, 0], P[:, 1] / 1000, 0 * P[:, 0]], 1)))
+
+    way = np.array([0.2, -1.0, 0.0]) / np.hypot(0.2, 1)
+    at = np.array([1950.0, 500.0, 700.0])
+    row = dict(at=at, out=np.array([1.0, 0.2, 0]) / np.hypot(1, 0.2), along=at + np.arange(-300, 501, 20.0)[:, None] * way)
+    sheets.Sheets.touch(Bow, [row])
+    assert abs(row["at"][1] - 200) < 12
+    row["along"] = row["along"][:2]
+    was = row["at"].copy()
+    sheets.Sheets.touch(Bow, [row])  # too little of it to say anything
+    assert (row["at"] == was).all()
+

@@ -207,6 +207,93 @@ def against(P, quads, owner, N, outlines, cams, sizes, whose=None, reach_mm=70.0
     return rows
 
 
+def touched(T, marks, cams, sizes, reach=160.0, step=0.006):
+    """A car of loose triangles, right half, against pieces of its outline that were clicked in photos -> where on the skin the outline lies now, which way out, and how far the metal still has to go there"""
+    both = np.concatenate([T, T[:, ::-1] * [1, -1, 1]])
+    P, tri = both.reshape(-1, 3), np.arange(3 * len(both)).reshape(-1, 3)
+    rows = []
+    for v, lines in marks.items():
+        cam, size = cams[v], sizes[v]
+        ids = paint(P, tri, cam, size, True)
+        whole = cv2.morphologyEx((ids >= 0).astype(np.uint8), cv2.MORPH_CLOSE, ROUND(max(2, size[0] // 400)))
+        cs, _ = cv2.findContours(whole, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        X = max(cs, key=cv2.contourArea)[:, 0]
+        k = 7
+        S = np.stack([np.convolve(np.r_[c[-k:], c, c[:k]], np.ones(2 * k + 1) / (2 * k + 1), "valid") for c in X.T.astype(float)], 1)
+        _, away = outwards(S, 5)
+        u, R, f, eye = shoot(cam, P, size), turn(cam[:3]), np.exp(cam[6]) * size[0], cam[3:6] * 1000
+        for line in lines:
+            c = np.asarray(line, float)
+            s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(c, axis=0), axis=1))]
+            at = np.linspace(0, s[-1], max(2, int(s[-1] / (step * size[0]))) + 1)
+            O = np.stack([np.interp(at, s, x) for x in c.T], 1)
+            t = np.stack([np.interp(at + 1, s, x) - np.interp(at - 1, s, x) for x in c.T], 1)
+            t /= np.linalg.norm(t, axis=1)[:, None] + 1e-9
+            for o, w in zip(O, t):
+                d = o - S
+                n = np.array([-w[1], w[0]])
+                side = d @ n
+                ok = np.flatnonzero((np.abs(d @ w) < 2.5) & (np.abs(away @ n) > 0.55))
+                if not len(ok):
+                    continue
+                i = ok[np.abs(side[ok]).argmin()]
+                x = X[i]
+                if ids[x[1], x[0]] < 0:  # a hair of air between two panels
+                    a, b = np.maximum(x - 6, 0), x + 7
+                    y_, x_ = np.nonzero(ids[a[1] : b[1], a[0] : b[0]] >= 0)
+                    if not len(x_):
+                        continue
+                    j = ((x_ + a[0] - x[0]) ** 2 + (y_ + a[1] - x[1]) ** 2).argmin()
+                    x = np.array([x_[j] + a[0], y_[j] + a[1]])
+                K = tri[ids[x[1], x[0]]]
+                A, B, C = u[K]
+                M = np.array([B - A, C - A]).T
+                g = np.linalg.solve(M, x - A) if abs(np.linalg.det(M)) > 1e-6 else np.ones(2) / 3
+                g = np.clip([1 - g.sum(), *g], 0, 1)
+                p = g / g.sum() @ P[K]
+                deep = (R @ (p - eye))[2]
+                ray = R.T @ np.array([(o[0] - size[0] * (0.5 + cam[7])) / f, (o[1] - size[1] / 2 - size[0] * cam[8]) / f, 1.0])
+                ray /= np.linalg.norm(ray)
+                to = eye + ((p - eye) @ ray) * ray  # the place on the line of sight beside it
+                out = np.array([*(n * np.sign(away[i] @ n)), 0.0]) @ R
+                out -= (out @ ray) * ray
+                out /= np.linalg.norm(out)
+                if np.linalg.norm(to - p) > reach:
+                    continue
+                half = np.array([1, -1.0 if p[1] < 0 else 1.0, 1])
+                rows.append(dict(at=p * half, to=to * half, out=out * half, mm=float((to - p) @ out), per_px=float(deep / f), photo=v, look=ray * half))
+    return rows
+
+
+def pulled(rows, held, now, sure, reach=300.0, across=600.0, much=40.0, clear=3.0):
+    """The shift of a whole draft that brings its skin to these outlines and leaves the lines of the draft where their own places in the photos hold them.
+    held: where points of its lines stood at first, now: where they stand, sure: how well each was known, mm. A draft knows its edges. What bulges between them, the pane, the nose, the tail, only the outline tells.
+    Far from both everything goes along calmly, farther across the car than along it, for seen from the side a car is one profile (kriging)"""
+    twin, scale = np.array([1.0, -1.0, 1.0]), np.array([reach, across, reach])
+    at = np.vstack([[r["at"] for r in rows], now])
+    go = np.vstack([[r["out"] * r["mm"] for r in rows], held - now])  # out or in, never along itself: an outline does not tell that
+    sd = np.r_[np.full(len(rows), clear), np.maximum(sure, 5.0)]
+    at, go, sd = np.vstack([at, at * twin]), np.vstack([go, go * twin]), np.r_[sd, sd]
+
+    def alike(a, b):
+        a, b = a / scale, b / scale
+        return np.exp(np.minimum(2 * a @ b.T - (a**2).sum(1)[:, None] - (b**2).sum(1), 0))
+
+    w = np.linalg.solve(alike(at, at) + np.diag((sd / much) ** 2), go)
+
+    def move(X):
+        X = np.asarray(X, float)
+        Y = X.reshape(-1, 3)
+        if len(Y) < 500:
+            return (Y + alike(Y, at) @ w).reshape(X.shape) if len(Y) else X
+        _, one, back = np.unique(np.ascontiguousarray(Y).view("V24").ravel(), return_index=True, return_inverse=True)  # six triangles share a point
+        Z = Y[one]
+        out = np.vstack([alike(Z[i : i + 2000], at) @ w for i in range(0, len(Z), 2000)])
+        return (Y + out[back.ravel()]).reshape(X.shape)
+
+    return move
+
+
 def body_of(folder):
     with np.load(folder / "skin.npz") as z:
         return z["points"].astype(float), z["tri"]

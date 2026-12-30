@@ -13,6 +13,7 @@ import edit
 import fairing
 import law
 import turn_profile
+from together import balanced
 
 TWIN = np.array([1, -1, 1])
 
@@ -52,7 +53,7 @@ def spread_out(quads, n, P0, P, known):
     # neighbours of neighbours: a sheet that bends as little as it can
     B = (L @ diags(1 / np.maximum(np.asarray(A.sum(1)).ravel(), 1e-9)) @ L + 1e-6 * diags(np.ones(n))).tocsr()
     if len(k):
-        d[free] = splu(B[free][:, free].tocsc()).solve(-np.asarray(B[free][:, k] @ d[k]))
+        d[free] = balanced(B[free][:, free]).solve(-np.asarray(B[free][:, k] @ d[k]))
     out = P.copy()
     out[free] = P0[free] + d[free]
     return out
@@ -148,12 +149,29 @@ def control(P, quads, folds, V=None):
     return splu(own.tocsc()).solve(P)
 
 
+def crosses(X):
+    """Does the line end in the middle of the car, at its start, at its end? One that runs along the middle does not"""
+    return (False, False) if np.abs(X[:, 1]).max() < 1 else tuple(bool(abs(X[e, 1]) < 1e-6) for e in (0, -1))
+
+
+def doubled(t, d, long, ends):
+    """A line that ends in the middle of the car goes on there as its own mirror image, and what moves it has to know that, or roof, glass and grille come to a point there.
+    ends: does it end there at its start, at its end -> places and shifts with the other half, and how many came in front"""
+    n, flip = 0, np.array([1.0, -1.0, 1.0]) if np.ndim(d) == 2 else 1.0
+    if ends[0] and t[0] < 1e-6:
+        n = len(t) - 1
+        t, d = np.r_[-t[:0:-1], t], np.concatenate([d[:0:-1] * flip, d])
+    if ends[1] and t[-1] > long - 1e-6:
+        t, d = np.r_[t, 2 * long - t[-2::-1]], np.concatenate([d, d[-2::-1] * flip])
+    return t, d, n
+
+
 def even_shift(s, d, w, bends=(), wide=22.0):
     """The calmest shift along a line that agrees with what is wanted point by point. It may turn a corner only at bends"""
     n = len(s)
     if n < 4 or not w.any():
         return np.zeros_like(d)
-    h = np.maximum(np.diff(s), 1e-6)
+    h = np.maximum(np.diff(s), 0.05)  # two points in one place would bend a line without end
     a, b = h[:-1], h[1:]
     D = diags([2 / a / (a + b), -2 / a / b, 2 / b / (a + b)], [0, 1, 2], shape=(n - 2, n))
     free = np.ones(n - 2)
@@ -161,7 +179,7 @@ def even_shift(s, d, w, bends=(), wide=22.0):
         free[np.argmin(np.abs(s[1:-1] - x))] = 1e-4
     step = np.median(h)
     M = diags(w.astype(float) + 1e-6) + wide**4 * D.T @ diags(free * ((a + b) / 2 / step)) @ D
-    return splu(M.tocsc()).solve(d * w[:, None])
+    return balanced(M).solve(d * w[:, None])
 
 
 class Blend:
@@ -181,9 +199,16 @@ class Blend:
         return (self.off[i] * (w / w.sum(1, keepdims=True))[..., None]).sum(1) * np.exp(-((near / self.fade) ** 2))
 
 
-def calm_way(t, total, nodes, half_wave=120.0):
+def calm_way(t, total, nodes, half_wave=120.0, ends=(False, False)):
     """A drawn line keeps the character it was drawn with. What the sheets move it by may bend it once in 120 mm, not more, so a short line stays as straight as it was"""
-    nodes = sorted({0.0, float(t[-1]), *nodes})
+    if any(ends):
+        long = float(t[-1])
+        full, more, n = doubled(t, total, long, ends)
+        nodes = [x for x in nodes if not (ends[0] and x < 1) and not (ends[1] and x > long - 1)]
+        nodes = nodes + [-x for x in nodes if ends[0]]
+        nodes = nodes + [2 * long - x for x in nodes if ends[1]]
+        return calm_way(full, more, nodes, half_wave)[n : n + len(t)]
+    nodes = sorted({float(t[0]), float(t[-1]), *nodes})
     nodes = [nodes[0], *[b for a, b in zip(nodes[:-1], nodes[1:]) if b - a > 2.0]]
     at = np.stack([np.interp(nodes, t, total[:, c]) for c in range(3)], 1)
     out = PchipInterpolator(nodes, at)(np.clip(t, nodes[0], nodes[-1])) if len(nodes) > 2 else at[0] + (at[-1] - at[0]) * (t / max(t[-1], 1e-9))[:, None]
@@ -260,7 +285,8 @@ def set_on_sheets(P0, quads, made, pairs, side, C, done, middle, slack=()):
         u, d = u[order_], d[order_]
         first = np.r_[True, np.diff(u) > 1e-4]
         u, d = u[first], d[first]
-        Y = X + (PchipInterpolator(u, d)(np.clip(t, u[0], u[-1])) if len(u) > 1 else d[:1])
+        ends = crosses(X)
+        Y = X + (PchipInterpolator(*doubled(u, d, 1.0, ends)[:2])(np.clip(t, u[0], u[-1])) if len(u) > 1 else d[:1])
         # and now to where its sheets are, as one calm shift of the whole line
         order = sorted(r, key=lambda x: x[1])
         want, trust = np.zeros_like(Y), np.zeros(len(Y))
@@ -273,7 +299,11 @@ def set_on_sheets(P0, quads, made, pairs, side, C, done, middle, slack=()):
                 Z = lay(Y[i], list(gs), np.abs(X[i, 1]) < 1e-6, helper, a, b)
                 far_ = np.linalg.norm(Z - Y[i], axis=1)
                 want[i], trust[i] = Z - Y[i], far_ < (60 if len(gs) == 1 else 25)
-        Y += even_shift(t * edit.measure(X)[-1], want, trust, [b * edit.measure(X)[-1] for b in bends])
+        long = edit.measure(X)[-1]
+        s_, want, n_ = doubled(t * long, want, long, ends)
+        bends = [b * long for b in bends]
+        bends = [x for b in bends for x in (b, *([-b] if ends[0] else ()), *([2 * long - b] if ends[1] else ()))]
+        Y += even_shift(s_, want, doubled(t * long, trust, long, ends)[1], bends)[n_ : n_ + len(t)]
         Y[np.abs(X[:, 1]) < 1e-6, 1] = 0
         if name in slack:
             D = Y - X
@@ -324,7 +354,7 @@ def set_on_sheets(P0, quads, made, pairs, side, C, done, middle, slack=()):
             if len(u) == 1:
                 shift = d * np.exp(-((np.abs(t - u[0]) * edit.measure(X)[-1] / 150.0) ** 2))[:, None]
             else:
-                shift = PchipInterpolator(u, d)(np.clip(t, u[0], u[-1]))
+                shift = PchipInterpolator(*doubled(u, d, 1.0, crosses(X))[:2])(np.clip(t, u[0], u[-1]))
             C[name] = X + shift
     # Those shifts took the lines along, so their points between go after them. An edge of the sheet stays on its line, because the part beside it is laid to the same line.
     # Inside a sheet the metal says how deep a line lies, and the line follows its points.
@@ -339,7 +369,7 @@ def set_on_sheets(P0, quads, made, pairs, side, C, done, middle, slack=()):
         X = C[name]
         if len(X) == len(drawn[name]):
             along_ = edit.measure(drawn[name])
-            X = drawn[name] + calm_way(along_, X - drawn[name], [u * along_[-1] for v, u in r if both_(v, name)])
+            X = drawn[name] + calm_way(along_, X - drawn[name], [u * along_[-1] for v, u in r if both_(v, name)], ends=crosses(drawn[name]))
             X[np.abs(drawn[name][:, 1]) < 1e-6, 1] = 0
         t = share.get(name)
         if t is None:
@@ -362,7 +392,7 @@ def set_on_sheets(P0, quads, made, pairs, side, C, done, middle, slack=()):
         u = np.array(sorted(spots))
         d = np.array([spots[x] for x in u])
         if len(u) > 1 and np.linalg.norm(d, axis=1).max() > 0.02:
-            C[name] = X + PchipInterpolator(u, d)(np.clip(t, u[0], u[-1]))
+            C[name] = X + PchipInterpolator(*doubled(u, d, 1.0, crosses(X))[:2])(np.clip(t, u[0], u[-1]))
     far, twin = cKDTree(P0).query(P0 * TWIN)
     both = set(known)
     for v in range(n):

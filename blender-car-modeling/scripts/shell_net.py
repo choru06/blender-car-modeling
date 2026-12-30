@@ -13,6 +13,7 @@ from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import splu
 from scipy.spatial import cKDTree
 from quality import array, check
+from together import balanced
 
 
 class Path:
@@ -211,6 +212,15 @@ def split(patches, tol):
     for p in pieces:
         p["ends"] = nodes.add(p["path"].at(p["a"])), nodes.add(p["path"].at(p["b"]))
     xyz = nodes.xyz()
+    beside = set()  # (line, corner): two lines leave a corner of a panel close together. The next corner on the one is near the other and still not on it. Cut there, both would have the same first piece
+    for patch in patches:
+        flat = [p for side in patch["sides"] for p in side]
+        for p, q in zip(flat, flat[1:] + flat[:1]):
+            for a, b in ((p, q), (q, p)):
+                if a["path"].name != b["path"].name and len(set(a["ends"]) - set(b["ends"])) == 1:
+                    i = (set(a["ends"]) - set(b["ends"])).pop()
+                    if 0.5 < b["path"].near(xyz[i])[1] <= tol:
+                        beside.add((b["path"].name, i))
     for patch in patches:
         for k, side in enumerate(patch["sides"]):
             done = []
@@ -218,7 +228,7 @@ def split(patches, tol):
                 lo, hi = sorted((p["a"], p["b"]))
                 cuts = []
                 for i, q in enumerate(xyz):
-                    if i in p["ends"]:
+                    if i in p["ends"] or (p["path"].name, i) in beside:
                         continue
                     t, gap = p["path"].near(q)
                     if gap <= tol and lo + 1e-6 < t < hi - 1e-6:
@@ -278,10 +288,10 @@ def allocate(patches, rows, size, ideal=None, fixed=None, least=None, twins=(), 
     n, extra = len(rows), len(twins)
     ideal = np.array([max(1.0, r["length"] / size) for r in rows]) if ideal is None else ideal
     # x = [count, deviation]. Relative deviation keeps short edges from being starved.
-    A, lo, hi = [], [], []
+    A, lo, hi, level_of = [], [], [], {}
     for patch in patches:
         for i in (0, 1):
-            row = np.zeros(2 * n + extra)
+            row, level_of[len(A)] = np.zeros(2 * n + extra), str(patch["id"])
             for p in patch["sides"][i]:
                 row[p["edge"]] += 1
             for p in patch["sides"][i + 2]:
@@ -328,7 +338,20 @@ def allocate(patches, rows, size, ideal=None, fixed=None, least=None, twins=(), 
         bounds=Bounds(np.r_[np.ones(n) if least is None else least, np.zeros(n + extra)], np.r_[np.full(n, 400), np.full(n + extra, np.inf)]),
         options=dict(time_limit=20),
     )
-    check(found.x is not None, "Opposite patch sides cannot be matched. Split a triangular patch into quads or change rows.")
+    if found.x is None:  # which panels ask for what cannot be? Those that have to give way for the rest to work out
+        M, level = np.array(A), [r for r in range(len(A)) if lo[r] == hi[r] == 0]
+        slack = np.zeros((len(A), 2 * len(level)))
+        for k, r in enumerate(level):
+            slack[r, 2 * k], slack[r, 2 * k + 1] = 1, -1
+        ease = milp(
+            np.r_[np.zeros(M.shape[1]), np.ones(slack.shape[1])],
+            constraints=LinearConstraint(sparse.csr_matrix(np.hstack([M, slack])), lo, hi),
+            integrality=np.r_[np.ones(n), np.zeros(M.shape[1] - n + slack.shape[1])],
+            bounds=Bounds(np.r_[np.ones(n) if least is None else least, np.zeros(n + extra + slack.shape[1])], np.r_[np.full(n, 400), np.full(n + extra + slack.shape[1], np.inf)]),
+            options=dict(time_limit=20),
+        )
+        who = sorted({level_of[r] for k, r in enumerate(level) if r in level_of and ease.x is not None and ease.x[M.shape[1] + 2 * k : M.shape[1] + 2 * k + 2].sum() > 0.5})
+        check(False, "Opposite patch sides cannot be matched" + (": " + ", ".join(who) if who else "") + ". Split a triangular patch into quads or change rows.")
     return np.rint(found.x[:n]).astype(int)
 
 
@@ -522,11 +545,11 @@ class Topology:
 
 
 def normals(pts, quads):
-    n = np.zeros_like(pts)
-    f = np.cross(pts[quads[:, 2]] - pts[quads[:, 0]], pts[quads[:, 3]] - pts[quads[:, 1]])
-    for k in range(4):
-        np.add.at(n, quads[:, k], f)
-    return n / np.maximum(np.linalg.norm(n, axis=1), 1e-12)[:, None]
+    a, b = pts[quads[:, 2]] - pts[quads[:, 0]], pts[quads[:, 3]] - pts[quads[:, 1]]
+    f = np.stack([a[:, 1] * b[:, 2] - a[:, 2] * b[:, 1], a[:, 2] * b[:, 0] - a[:, 0] * b[:, 2], a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]], 1)
+    at = np.asarray(quads)[:, :4].T.ravel()
+    n = np.stack([np.bincount(at, np.tile(c, 4), len(pts)) for c in f.T], 1)
+    return n / np.maximum(np.sqrt(np.einsum("ij,ij->i", n, n)), 1e-12)[:, None]
 
 
 def triangles(quads):
@@ -706,7 +729,7 @@ def fair(topo, pts, fixed, samples, rounds=6, loose=(), relax=0.0):
 
 def _step(E, g, free):
     x = np.zeros(E.shape[0])
-    x[free] = splu(E.tocsr()[free][:, free].tocsc()).solve(g[free])
+    x[free] = balanced(E.tocsr()[free][:, free]).solve(g[free])
     return x
 
 

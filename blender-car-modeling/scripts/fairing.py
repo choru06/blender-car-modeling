@@ -10,6 +10,7 @@ from scipy.sparse import bsr_matrix, csr_matrix, diags, identity, kron, vstack
 from scipy.optimize import isotonic_regression
 from scipy.sparse.linalg import splu
 import shell_net as net
+from together import balanced
 
 
 def certainty(P, N, ids, cams, px=0.6, floor=1.0, vague=20.0, ways=None):
@@ -242,7 +243,7 @@ def flow(P, quads, sharp):
     w = 1 / np.maximum(np.linalg.norm(P[E[:, 0]] - P[E[:, 1]], axis=1), 3.0)
     A = csr_matrix((np.r_[w, w], (np.r_[E[:, 0], E[:, 1]], np.r_[E[:, 1], E[:, 0]])), (n, n))
     K = diags(np.asarray(A.sum(1)).ravel() + on * 1.0 + 1e-6) - A
-    F = splu(K.tocsc()).solve((T * on[:, None, None]).reshape(n, 9)).reshape(n, 3, 3)
+    F = balanced(K).solve((T * on[:, None, None]).reshape(n, 9)).reshape(n, 3, 3)
     return F / (np.trace(F, axis1=1, axis2=2)[:, None, None] + 1e-12)
 
 
@@ -542,7 +543,7 @@ def solve(P, start, quads, folds, on, middle, W, alpha=60.0, rounds=5, along=Non
         H = O.T @ blocks(H)
         K = bend + pull + H @ O
         rest = H @ P.ravel() + push_ - K @ start.ravel()
-        u = splu((B.T @ K @ B + identity(col) * 1e-9).tocsc()).solve(B.T @ rest)
+        u = balanced(B.T @ K @ B + identity(col) * 1e-9).solve(B.T @ rest)
         V = start + (B @ u).reshape(-1, 3)
         d = np.asarray(own @ V) - P
         for v, w in W.items():  # nothing leaves what its photos allow, however much calmer it would be
@@ -591,7 +592,7 @@ def lay(T, V, quads, folds, held, onto, given=(), rounds=3):
         D = across(N) @ kron(S[i][:, h], identity(3), "csr")
         K = D.T @ D + A3.T @ firm @ A3 + identity(3 * len(h)) * 1e-6
         b = D.T @ r + A3.T @ (firm @ (T[h] - X[h]).ravel())
-        V[h] += splu(K.tocsc()).solve(b).reshape(-1, 3)
+        V[h] += balanced(K).solve(b).reshape(-1, 3)
     return V
 
 
@@ -697,7 +698,7 @@ def lay_even(T, quads, folds, onto, on_line, curves, middle, rounds=4, slide=0.3
         # along the sheet a point stays where the net has it
         rows.append(sliding), want.append(slide * np.asarray(free @ (T - V)[loose].ravel()))
         D, r = vstack(rows).tocsr(), np.concatenate(want)
-        V = V + splu((D.T @ D + identity(3 * n) * 1e-6).tocsc()).solve(D.T @ r).reshape(-1, 3)
+        V = V + balanced(D.T @ D + identity(3 * n) * 1e-6).solve(D.T @ r).reshape(-1, 3)
     return V
 
 

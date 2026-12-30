@@ -16,6 +16,8 @@ python -B $T parts parts.json car7
   {"type": "honeycomb", "name": "Grille", "panel": "Grille", "cell_mm": [60, 34], "wall_mm": 5, "deep_mm": 18}]}
 ~~~
 
+Lines of what is bolted on are drawn with [`draw`](draw.md) as `"kind": "part"`, and `"lines": "draw3/part_lines.json"` brings them here. Such a thing is never metal of the body: a spoiler pressed into the roof bends roof and glass with it.
+
 A line is the name of a drawn line (name! runs backwards), points in mm, points in the plane of a panel, or pixels of a photo that are thrown onto a panel, sink_mm behind it. The last one is the quickest way to get lamp internals right: read them off a `zoom`.
 
 | Type | What it needs |
@@ -27,6 +29,7 @@ A line is the name of a drawn line (name! runs backwards), points in mm, points 
 | slab | line: closed outline, out_mm, deep_mm, crown_mm, sink_mm |
 | bar, tube, frame | a body between two lines, a rod on a line, a border along the rim of a panel |
 | bowl, leds | reflector with its light, a row of small lenses |
+| spoiler | edge: its rear edge, root: the end of the roof. thick_mm, over_mm, under_mm. It goes on from the roof without a step and comes back to the glass below |
 | handle | dish and grip. The dish is cut into the door |
 | mirror | outline seen from behind, glass_x_mm, split_z_mm, foot_mm |
 | wiper, mast | pivot and tip on the glass, foot on the roof |

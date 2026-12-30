@@ -36,6 +36,29 @@ def four(t, x):
     return N, i - 3
 
 
+def four_steep(t, x):
+    """four, how fast each of the four changes there, and how fast that changes"""
+    a, b = t[0] + 1e-6, t[-1] - 1e-6
+    out = (x < a) | (x > b)
+    x = np.clip(x, a, b)
+    i = np.clip(np.searchsorted(t, x, "right") - 1, 3, len(t) - 5)
+    N = np.zeros((len(x), 4))
+    N[:, 0] = 1.0
+    for k in (1, 2, 3):
+        if k > 1:  # from the pieces one degree lower
+            wide = [k / (t[i + r + 1] - t[i + r + 1 - k]) for r in range(k)]
+            step = lambda M: np.stack([(M[:, r - 1] * wide[r - 1] if r else 0) - (M[:, r] * wide[r] if r < k else 0) for r in range(k + 1)], 1)
+            D, E = step(N), step(D) if k == 3 else None
+        keep = np.zeros(len(x))
+        for r in range(k):
+            right, left = t[i + r + 1] - x, x - t[i + 1 - k + r]
+            part = N[:, r] / (right + left)
+            N[:, r], keep = keep + right * part, left * part
+        N[:, k] = keep
+    D[out] = E[out] = 0
+    return N, D, E, i - 3
+
+
 def grams(t):
     """How the numbers of one direction work together: integrals of the products of value, slope, bend and change of bend. Lengths in 100 mm, any knots"""
     a = np.unique(t)
@@ -97,6 +120,11 @@ class Flat:
         q = (p - self.at) @ self.R.T
         return q[:, :2], q[:, 2]
 
+    def steep(self, p):
+        """uv, h, and how each of them changes with the place: h, u, v by x y z"""
+        uv, h = self(p)
+        return uv, h, *(np.broadcast_to(self.R[k], (len(p), 3)) for k in (2, 0, 1))
+
 
 class Belt:
     """Heights over a smooth ring around the car, so nose, corner, side and tail are one sheet"""
@@ -111,22 +139,49 @@ class Belt:
         self.s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(self.ring, axis=0), axis=1))]
         d = np.gradient(self.ring, self.s, axis=0)
         self.out = np.c_[-d[:, 1], d[:, 0]] / np.linalg.norm(d, axis=1)[:, None]
-        self.tree, self.even = cKDTree(self.ring), 0
+        self.even = 0
+        self.low, self.grid = self.ring.min(0) - [900, 0], 12.0  # which piece of the ring is nearest, once for every place of a coarse map
+        self.high = self.ring.max(0) + [900, 900]
+        x, y = (np.arange(a, b + 12.0, 12.0) for a, b in zip(self.low, self.high))
+        self.table = cKDTree(self.ring).query(np.stack(np.meshgrid(x, y, indexing="ij"), -1))[1]
+        self.half = (self.s[1:] + self.s[:-1]) / 2
+        way = np.gradient(self.out, self.s, axis=0)
+        self.round = way[:, 0] * self.out[:, 1] - way[:, 1] * self.out[:, 0]  # how fast the way out turns
 
     def __call__(self, p):
+        return self.find(p)[:2]
+
+    def find(self, p):
         q = p[:, :2] * [1, 1]
         neg = q[:, 1] < 0
         q = np.c_[q[:, 0], np.abs(q[:, 1])]
-        i = np.clip(self.tree.query(q)[1], 1, len(self.s) - 2)
-        t = np.stack([self.out[i, 1], -self.out[i, 0]], 1)
-        d = q - self.ring[i]
-        u = self.s[i] + (d * t).sum(1)
-        n = np.stack([np.interp(u, self.s, self.out[:, k]) for k in (0, 1)], 1)
-        g = np.stack([np.interp(u, self.s, self.ring[:, k]) for k in (0, 1)], 1)
-        h = ((q - g) * n).sum(1)
+        k = np.clip(np.rint((q - self.low) / self.grid).astype(int), 0, np.array(self.table.shape) - 1)
+        i, last = self.table[k[:, 0], k[:, 1]], len(self.s) - 2
+        for turn in range(4):  # and from there straight down to it
+            i = np.clip(i, 1, last)
+            x, y = q[:, 0] - self.ring[i, 0], q[:, 1] - self.ring[i, 1]
+            u = self.s[i] + (x * self.out[i, 1] - y * self.out[i, 0]) / np.maximum(1 + self.round[i] * (x * self.out[i, 0] + y * self.out[i, 1]), 0.2)
+            if turn < 3:
+                i = np.searchsorted(self.half, u)
+        i = np.clip(np.searchsorted(self.s, u) - 1, 0, last)
+        f = np.clip((u - self.s[i]) / (self.s[i + 1] - self.s[i]), 0, 1)
+        n0, n1 = (self.out[i, k] + f * (self.out[i + 1, k] - self.out[i, k]) for k in (0, 1))
+        n = np.stack([n0, n1], 1)
+        h = (q[:, 0] - self.ring[i, 0] - f * (self.ring[i + 1, 0] - self.ring[i, 0])) * n0 + (q[:, 1] - self.ring[i, 1] - f * (self.ring[i + 1, 1] - self.ring[i, 1])) * n1
         far = self.s[-1]
-        u = np.where(neg, np.where(u < far / 2, -u, 2 * far - u), u)
-        return np.c_[u, p[:, 2]], h
+        w = np.where(neg, np.where(u < far / 2, -u, 2 * far - u), u)
+        return np.c_[w, p[:, 2]], h, n, self.round[i], neg
+
+    def steep(self, p):
+        uv, h, n, k, neg = self.find(p)
+        self.bow = k  # of the places asked for last
+        side = np.where(neg, -1.0, 1.0)
+        up, du, dv = np.zeros((3, len(p), 3))
+        up[:, 0], up[:, 1] = n[:, 0], n[:, 1] * side
+        slow = 1 / np.maximum(1 + k * h, 0.2)
+        du[:, 0], du[:, 1] = n[:, 1] * slow * side, -n[:, 0] * slow
+        dv[:, 2] = 1
+        return uv, h, up, du, dv
 
 
 class Crease:
@@ -247,6 +302,8 @@ class Form:
         return w * w * (3 - 2 * w) / 2
 
     def rows(self, uv):
+        if not self.creases:
+            return self.local(uv, 0)[0]
         A = self.tile(uv)
         if self.even is not None:
             for e in self.ends:
@@ -258,6 +315,104 @@ class Form:
                     A[near] = A[near] * (1 - w[near]) + self.tile(m[near]) * w[near]
         f = self.fold(uv)
         return np.hstack([A, *[c.rows(f) for c in self.creases]])
+
+    def speak(self, uv, steep=1):
+        """The few numbers that speak at each place, without the creases: which they are and how much each says. steep 1: and how that changes along u and along v. steep 2: and how that changes, uu uv vv"""
+        nv = len(self.t[1]) - 4
+        four_ = np.arange(4)
+
+        def at(q):
+            (A, dA, eA, i), (B, dB, eB, j) = four_steep(self.t[0], q[:, 0]), four_steep(self.t[1], q[:, 1])
+            k = ((i[:, None, None] + four_[:, None]) * nv + j[:, None, None] + four_).reshape(len(q), 16)
+            pairs = ((A, B), (dA, B), (A, dB), (eA, B), (dA, dB), (A, eB))[: (1, 3, 6)[steep]]
+            return k, [(a[:, :, None] * b[:, None, :]).reshape(len(q), 16) for a, b in pairs]
+
+        k, S = at(uv)
+        parts = [(np.arange(len(uv)), k, S)]
+        if self.even is not None:
+            x, y = 1 + self.even, 2 - self.even  # the way across the middle, and the other
+            xx, yy = (3, 5) if self.even == 0 else (5, 3)
+            for e in self.ends:
+                w, dw, ew = self.sharing(uv, e)
+                near = np.flatnonzero(w > 0)
+                if not len(near):
+                    continue
+
+                def share(M, w, dw, ew):
+                    """The product of a part and the share it has, and its changes"""
+                    if steep > 1:
+                        M[xx] = M[xx] * w + 2 * M[x] * dw + M[0] * ew
+                        M[4] = M[4] * w + M[y] * dw
+                        M[yy] = M[yy] * w
+                    if steep:
+                        M[x] = M[x] * w + M[0] * dw
+                        M[y] = M[y] * w
+                    M[0] = M[0] * w
+                    return M
+
+                m = uv[near].copy()
+                m[:, self.even] = 2 * e - m[:, self.even]
+                k, M = at(m)
+                if steep:
+                    M[x] = -M[x]
+                if steep > 1:
+                    M[4] = -M[4]
+                at_ = np.full(len(uv), -1)
+                at_[near] = np.arange(len(near))
+                for who, _, Z in parts:  # what was there before takes the rest
+                    here = np.flatnonzero(at_[who] >= 0)
+                    if len(here):
+                        j = near[at_[who[here]]]
+                        new = share([z[here] for z in Z], 1 - w[j, None], -dw[j, None], -ew[j, None])
+                        for z, q in zip(Z, new):
+                            z[here] = q
+                parts.append((near, k, share(M, w[near, None], dw[near, None], ew[near, None])))
+        return parts
+
+    def sharing(self, uv, e):
+        """shared, and how it changes along the way across the middle"""
+        if not isinstance(self.chart, Belt):
+            return np.full(len(uv), 0.5), np.zeros(len(uv)), np.zeros(len(uv))
+        x = uv[:, self.even] - e
+        z = (np.abs(x) - 60) / 330
+        w, on = 1 - np.clip(z, 0, 1), (z > 0) & (z < 1)
+        return w * w * (3 - 2 * w) / 2, np.where(on, -3 * w * (1 - w) * np.sign(x) / 330, 0.0), np.where(on, 3 * (1 - 2 * w) / 330**2, 0.0)
+
+    def local(self, uv, steep=1):
+        """rows(uv), and how they change along u and along v"""
+        return self.spread(self.speak(uv, int(steep)), (1, 3, 6)[int(steep)], len(uv))
+
+    def spread(self, said, many, n):
+        out = np.zeros((many, n, self.n0))
+        for who, k, S in said:
+            for o, s in zip(out, S):
+                o[who[:, None], k] += s  # sixteen numbers of one part are never the same one twice
+        return out
+
+    def stands(self, p):
+        """How far points stand out of the sheet, and how that changes with x, y, z"""
+        uv, h, up, du, dv = self.chart.steep(p)
+        c, H = self.c[: self.n0], np.zeros((3, len(p)))
+        for who, k, S in self.speak(uv):
+            for o, s in zip(H, S):
+                o[who] += np.einsum("ni,ni->n", s, c[k])
+        return h - H[0], up - H[1][:, None] * du - H[2][:, None] * dv
+
+    def rolls(self, said, up, du, dv):
+        """How the way out of the sheet, not yet made one long, changes when a point is moved: 3 x 3 for every point. said: speak(uv, 2) there"""
+        c, H = self.c[: self.n0], np.zeros((6, len(up)))
+        for who, k, S in said:
+            for o, s in zip(H, S):
+                o[who] += np.einsum("ni,ni->n", s, c[k])
+        cross = lambda a, b: a[:, :, None] * b[:, None, :]
+        out = -H[3][:, None, None] * cross(du, du) - H[4][:, None, None] * (cross(du, dv) + cross(dv, du)) - H[5][:, None, None] * cross(dv, dv)
+        if isinstance(self.chart, Belt):  # the ground it stands on is round itself
+            slow = np.linalg.norm(du, axis=1)
+            t = du / (slow[:, None] + 1e-12)
+            k = self.chart.bow
+            bow = (k * slow)[:, None, None] * cross(t, t)
+            out += bow + (H[1] * k * slow**2)[:, None, None] * (cross(up, t) + cross(t, up))
+        return out
 
     def height(self, uv):
         """rows(uv) @ c without the rows: thousands of places are asked for every line and corner"""
@@ -290,10 +445,15 @@ class Form:
         return h - self.height(uv)
 
     def slope(self, p, e=0.5):
+        if not self.creases:
+            return self.stands(p)[1]
         return np.stack([(self.off(p + d) - self.off(p - d)) / 2 / e for d in np.eye(3) * e], 1)
 
     def lean(self, p, e=1.0):
         """How the way across the sheet answers to the numbers: gradient of the height, and its change with every number"""
+        if not self.creases:
+            uv, _, up, du, dv = self.chart.steep(p)
+            return up, du, dv, *self.local(uv)[1:]
         uv, _ = self.chart(p)
         g = lambda f: np.stack([(f(p + d) - f(p - d)) / 2 / e for d in np.eye(3) * e], 1)
         up = g(lambda x: self.chart(x)[1])

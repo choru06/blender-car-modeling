@@ -28,7 +28,7 @@ Usually nothing has to be set. When something is wrong:
 | Field | Meaning |
 | --- | --- |
 | cuts | Lines that are cut into finished metal and never shape it: door shuts, glass in its seal, the fuel door. ["DoorF", "GlassF_*"]. What photos know of their depth goes to the sheet through `sure`. Named in `fixed` as well, a cut is still no anchor: the finished sheet is not pulled to it, or both doors dip into their gap |
-| rim | rim.json of [settle](settle.md): where the photos show the metal against the background. The sheets come out, or go back, to it. [pull](witness.md) writes a newer one. Its readings that several photos share are marked agreed: they are followed even where they lie far from what lines and light alone would give |
+| rim | rim.json of [settle](settle.md): where the photos show the metal against the background. The sheets come out, or go back, to it. [pull](witness.md) writes a newer one. Its readings that several photos share are marked agreed: they are followed even where they lie far from what lines and light alone would give With look, the way of sight there, the sheet touches it where it happens to: a nose more bowed than the draft touches it nearer to the middle |
 | crown | Panels that are one bowl and never hollow. By itself all with the role roof, windscreen, rear or side glass in anatomy. [] turns it off, for a roof with pressed ribs name the smooth part |
 | bowls | More panels, or patterns of them, that never hollow, on top of crown. pull adds each panel of which photos show that it bends one way only, see SHEET_BENDS_BACK in [witness](witness.md) |
 | certain | certain.json of `adjust`: how well each line point is known, every way on its own. Used while lines are still being settled |
@@ -44,6 +44,10 @@ Usually nothing has to be set. When something is wrong:
 | plain | false for a plan or for one sheet whose small face is meant to be a bowl, such as a badge or a cup |
 | stiff, steady | Calm of all sheets, and how evenly the section changes along the car |
 | finer | Rounds of step 6, 0 to switch off |
+| read_deg | How exactly a small face takes a turn, in degrees, 4 unless told. 1 where turn_deg was read by eye for lines whose depth is poorly known, see [draw](draw.md) |
+| joints | {line: degrees}: how far two sheets may turn against each other at an edge that is no crease. 0.25 without it, and then a pane held to the plane of its pillar pushes the line between them aside. `draw` writes it |
+| evidence | false: sheets do not work out their own stiffness from their lines. For lines clicked by hand, which err all along at once |
+| take_turns | true: every crease keeps the turn the sheets could give it, and the finish does not ask for the rest |
 
 "surface": false or forms go back to the older solver.
 

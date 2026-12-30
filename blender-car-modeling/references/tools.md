@@ -15,6 +15,10 @@ Start with `--compact` for console output. Read report.json when the short reply
 | 2 draft | fit fit.json fit1 | [The neutral car bent onto the photos](first-body.md), and all cameras, from a few dozen named places. No line is drawn. Two minutes. |
 | 2 draft | aim aim.json aimed | [Where each photo stood](aim.md). Camera and lens of all photos from five to twelve named places each, without any camera to start from. Finds swapped sides, misread clicks and cropped photos, and writes the start of trace.json. |
 | 2 draft | trace trace.json traced | Solve all cameras and lines together from rough clicks. Runs meet in corners whose rounding is read from the photos. |
+| 3 body | draw draw.json draw1 | [The outline and the lines of this car](draw.md), clicked on photos. The draft is bent to the outline, the lines are laid on it, and the panels between them found anew. No panel, node or depth is written. Clicks that cannot be right are named. Twenty seconds. |
+| 3 body | desk open draw.json desk1 | [The drawing that stays switched on](desk.md). One click or one turn moves, and one or two seconds later the metal stands beside the photo. Mend lines here, never with whole runs. |
+| 3 body | sketch draw1/live.json seen1 | [The faces between the lines](draw.md), beside the photos, in half a minute, no Blender. For a plan that did not come from draw.json. |
+| 3 body | fill fill.json f1 | [Panels from lines](draw.md#later) for a plan whose lines were changed by hand. |
 | 3 body | live live.json body | [CAD for agents](live.md). Body bound to its lines, changed by commands, answered with numbers and views.jpg. No approval needed. |
 | 3 body | flow flow.json seen | [The net before subdivision](topology.md), every part apart and every gap open at its real width. Marks leaning squares, poles and points at a gap without a partner. No Blender. |
 | 3 body | peek peek.json seen | [Why does it look wrong](loop.md). Sections through the skin with the lines that pass, and the net over a photo. Two seconds, no Blender. |

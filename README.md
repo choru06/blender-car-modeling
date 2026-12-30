@@ -4,7 +4,7 @@
 
 A Codex skill for building and checking editable vehicles in Blender. [Agent instructions](blender-car-modeling/SKILL.md) · [Photo workflow](blender-car-modeling/references/shape.md) · [CLI](blender-car-modeling/references/tools.md)
 
-**어디서 시작할지 고를 필요가 없다.** 차 한 대에 폴더 하나를 만들고 `car.py next 폴더`를 부르면 다음에 할 일과 입력 파일을 준비해 준다. [단계 표](Guide.ko.md#시작은-한-줄)
+**어디서 시작할지 고를 필요가 없다.** 차 한 대에 폴더 하나를 만들고 `car.py next 폴더`를 부르면 다음에 할 일과 입력 파일을 준비해 준다. [단계 표](Guide.ko.md#시작은-한-줄) 사진 위에 선만 그으면 면은 저절로 나뉘고, 1분 30초 뒤에 실차 사진 옆에서 면을 볼 수 있다. [선 그리기](blender-car-modeling/references/draw.md)
 
 사진을 첨부하고 다음처럼 요청한다.
 

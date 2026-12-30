@@ -7,6 +7,7 @@ from math import comb
 import numpy as np
 from scipy.linalg import solveh_banded
 import edit
+from kept import kept
 
 
 def even(X, n):
@@ -564,6 +565,7 @@ def extremes(x, least):
 CALM = 0.5  # degrees a line sways by that has nothing to be pulled out of it
 
 
+@kept
 def taut(X, most=1.0, ends=None, step=5.0, rounds=900):
     """The same line with as few changes of its bend as will do: straight runs and even bows, like a string that is pulled taut in a tube of `most` mm round what was read.
 
@@ -595,27 +597,36 @@ def taut(X, most=1.0, ends=None, step=5.0, rounds=900):
     middle, size = Q.mean(0), float(most)
     Q, tube, rho = (Q - middle) / size, tube / size, 50.0
     c = np.array([-1.0, 3, -3, 1])
-    D = lambda Y: np.diff(Y, 3, axis=0)
-    back = lambda z: sum(c[i] * np.pad(z, ((i, 3 - i), (0, 0))) for i in range(4))
+    D = lambda Y: Y[3:] - Y[:-3] + 3 * (Y[1:-2] - Y[2:-1])
+
+    def back(z):
+        out = np.zeros((n, z.shape[1]))
+        out[:-3] -= z
+        out[1:-2] += 3 * z
+        out[2:-1] -= 3 * z
+        out[3:] += z
+        return out
+
     band = np.zeros((4, n))  # 1 + rho D'D, upper form
     for a in range(4):
         for b in range(a, 4):
             band[3 - (b - a), b : n - 3 + b] += rho * c[a] * c[b]
     band[3] += 1.0
-    from scipy.linalg import cho_solve_banded, cholesky_banded
+    from scipy.linalg import cholesky_banded, get_lapack_funcs
 
-    F = cholesky_banded(band)
+    F = np.asfortranarray(cholesky_banded(band))
+    (through,) = get_lapack_funcs(("pbtrs",), (F,))
     z = D(Q)
     y, w, v = np.zeros_like(z), np.zeros_like(Q), Q.copy()
     for turn in range(rounds):
-        Y = cho_solve_banded((F, False), v - w + rho * back(z - y))
+        Y = through(F, np.asfortranarray(v - w + rho * back(z - y)), overwrite_b=True)[0]
         d = D(Y)
         q = d + y
-        r = np.linalg.norm(q, axis=1, keepdims=True)
+        r = np.sqrt(np.einsum("ij,ij->i", q, q))[:, None]
         z = q * np.maximum(1 - 1 / (rho * np.maximum(r, 1e-12)), 0)
         y = q - z
         q = Y + w - Q
-        r = np.linalg.norm(q, axis=1, keepdims=True)
+        r = np.sqrt(np.einsum("ij,ij->i", q, q))[:, None]
         v = Q + q * np.minimum(1, tube / np.maximum(r, 1e-12))
         w = Y + w - v
         if turn % 50 == 49 and np.abs(Y - v).max() < 0.01 and np.abs(d - z).max() < 1e-4:

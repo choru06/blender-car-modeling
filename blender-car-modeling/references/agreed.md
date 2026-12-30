@@ -17,6 +17,7 @@ These points were asked for by users again and again. They hold for every body w
 | Other material or colour, other mesh | look | parts in the report |
 | Fuel door, tow cover, plates are cut too | inset, then gaps | still_only_drawn |
 | Roof rails and other bars are parts | sweeps | still_only_drawn |
+| The metal answers at once. Whoever waits minutes for each change tries too little | [desk](desk.md): one line moves, the sheets around it follow within a second or two, beside the photo | s in every answer of the desk |
 | Lines first. Ugly metal is a sign that a line is wrong: its depth, its edge, or that it is a mirror image. The metal calms itself by moving that line in depth and says by how much, so that the drawing learns from it | [settle](settle.md): the metal names the line, the line is read again, the metal is laid again | suspect, zoom.json, faces_say |
 | The car fills its outline in every photo | [outline](settle.md) | outline_px, stage outline of `critique` |
 | A small part that crowds the edge of its panel does not bend the squares of that panel | it gets a net of its own and lies on the panel | parts in the report |
@@ -27,6 +28,8 @@ These points were asked for by users again and again. They hold for every body w
 | Photos stay the ruler for sheets, parts and details too | `critique` after every change | verdict, stage |
 | Big things first, and quickly | the stages of [the loop](loop.md), one place at a time on the [bench](bench.md) | stage in the report, bench in the brief of `live` |
 | Usable elsewhere: doors open, wheels turn, clean names, unwrapped | [asset](asset.md) | report of `asset` |
+| Big before small: the car against its background is right before any line inside it | outline in [draw](draw.md), side view first | outline_mm, 1 to 2 after |
+| Form comes from how far the metal turns at each line, and it is looked at after every change of a line, long before a body is built | turn_deg for every crease in [draw](draw.md), one sheet over all gaps of one pressed side | `sketch`: sketch.jpg beside the photos, SHEETS_APART |
 | Faces are filled by the tool, never by hand. A guide line is the most an agent may add, and it is kept apart from the lines of the car | [guides](topology.md#guide-lines) | guides in the report |
 | Few squares, one size on the whole car, smaller only where a detail asks for it, and only there | even_mm 90, [house rules](topology.md) | polygons.cage and polygons.sizes_mm in the brief: front wing and rear wing alike |
 | Rows run along the edges of their panel. Against them is the worst fault | [house rules](topology.md) | FLOW_ACROSS is a FAIL |

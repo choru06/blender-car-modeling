@@ -13,8 +13,8 @@ import edit
 import numpy as np
 import weave
 from scipy.sparse import coo_matrix, diags
-from scipy.sparse.linalg import splu
 from scipy.spatial import cKDTree
+from together import balanced
 
 helper = lambda n: n.startswith(("F_", "C_"))
 LEAN = 0.12  # a square may lose so much of its shape before the net is laid anew
@@ -132,7 +132,7 @@ def moved(P, quads, on, old, new):
         E = np.unique(np.sort(np.vstack([quads[:, [i, (i + 1) % 4]] for i in range(4)]), axis=1), axis=0)
         A = coo_matrix((np.ones(2 * len(E)), (np.r_[E[:, 0], E[:, 1]], np.r_[E[:, 1], E[:, 0]])), (len(P),) * 2).tocsr()
         L = (diags(np.asarray(A.sum(1)).ravel()) - A).tocsr()
-        U[loose] = splu((L[loose][:, loose] + 1e-9 * diags(np.ones(len(loose)))).tocsc()).solve(-(L[loose][:, held] @ U[held]))
+        U[loose] = balanced(L[loose][:, loose] + 1e-9 * diags(np.ones(len(loose)))).solve(-(L[loose][:, held] @ U[held]))
         U[np.abs(P[:, 1]) < 0.5, 1] = 0
     Q = P + U
     was, now = weave.squareness(P, quads), weave.squareness(Q, quads)

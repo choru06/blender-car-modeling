@@ -892,6 +892,41 @@ def inherited_issue(issue, source):
     return row
 
 
+@kind
+def spoiler(car, p):
+    """edge: the line of its rear edge, from the side of the car to its middle, root: the end of the roof it grows out of. thick_mm at the edge, over_mm how far it lies on the roof, under_mm how far down the pane it comes back.
+    It goes on from the roof without a step, so its upper face leaves the way the roof ends"""
+    E, R = (np.asarray(car.line(p[k]), float) for k in ("edge", "root"))
+    E, R = (X if X[0, 1] > X[-1, 1] else X[::-1] for X in (E, R))
+    n, over, under, thick = int(p.get("steps", 22)), p.get("over_mm", 40.0), p.get("under_mm", 45.0), p.get("thick_mm", 26.0)
+    last = min(E[0, 1], R[0, 1])
+    y = last * (1 - np.linspace(0, 1, n) ** 1.6)[::-1]
+    y = np.sort(y)[::-1]
+    at = lambda X: np.stack([np.interp(-y, -X[:, 1], X[:, 0]), y, np.interp(-y, -X[:, 1], X[:, 2])], 1)
+    E, R = at(E), at(R)
+    out = E - R
+    far = np.linalg.norm(out, axis=1)
+    A = car.on(R - [over, 0, 0]) + [0, 0, 1.0]
+    B = car.on(R - [2.0, 0, 0]) + [0, 0, 1.0]
+    way = (B - A) / (np.linalg.norm(B - A, axis=1)[:, None] + 1e-9)
+    G = car.on(R + np.array([0.55, 0, -0.83]) * under) - car.out(R + np.array([0.55, 0, -0.83]) * under) * 4.0
+    thin = thick * np.clip(far / 70.0, 0.12, 1.0)[:, None]
+    low = E + np.array([-0.18, 0, -1.0]) * thin
+    t = np.array([0.25, 0.5, 0.78])[None, :, None]
+    b, e, w = B[:, None], E[:, None], (way * far[:, None])[:, None]
+    top = b * (1 - t) ** 2 * (1 + 2 * t) + e * t**2 * (3 - 2 * t) + w * t * (1 - t) ** 2 + (e - b) * t**2 * (t - 1)
+    under_ = np.stack([low * (1 - u) + G * u + np.array([0, 0, 1.0]) * 0.18 * thin * np.sin(np.pi * u) for u in (0.35, 0.7)], 1)
+    ring = np.concatenate([A[:, None], b, top, e, low[:, None], under_, G[:, None]], 1)
+    half = ring[:-1] if abs(y[-1]) < 1 else ring
+    ring = np.concatenate([half, ring[-1:] * [1, 0, 1] if abs(y[-1]) < 1 else ring[:0], half[::-1] * [1, -1, 1]])
+    P, f = grid(ring, wrap_v=True)
+    n, m = ring.shape[:2]
+    out_ = Mesh(p["name"], p.get("material", "gloss black"), p.get("bevel_mm", 1.5), p.get("smooth", 1)).add(P, f)
+    out_.f += [list(range(m))[::-1], list(range((n - 1) * m, n * m))]
+    out_.mirror = False
+    return [out_]
+
+
 def small_where_cut(folder, made, dst):
     """The body has wide squares where it is plain, and a dish or a bowl is let in amid a door. -> the body again with all its small squares round every opening, as a file, or nothing"""
     cuts = [(np.asarray(m["points"], float), m["faces"]) for m in made if m["material"] == "cutter"]
@@ -910,7 +945,7 @@ def small_where_cut(folder, made, dst):
 
 def run(src, dst, background):
     spec = read(src)
-    check(set(spec) <= {"body", "parts", "materials", "drop", "cover", "cameras", "draft"}, "parts.json holds body, parts, and if needed materials, drop, cover, cameras, draft")
+    check(set(spec) <= {"body", "parts", "materials", "drop", "cover", "cameras", "draft", "lines"}, "parts.json holds body, parts, and if needed lines, materials, drop, cover, cameras, draft")
     folder = (src.parent / spec["body"]).resolve(strict=True)
     body = read(folder / "report.json").get("issues", []) if (folder / "report.json").is_file() else []
     wobbly = [f"{i['where']} {i['deg']} deg" if i.get("deg") is not None else f"{i['where']} {i.get('mm')} mm"
@@ -919,6 +954,8 @@ def run(src, dst, background):
     cams = read((src.parent / spec["cameras"]).resolve(strict=True)) if spec.get("cameras") else {}
     car, made, names = Car(folder, cams.get("cameras", cams)), [], set()
     car.home, car.told = src.parent, []
+    for f in [spec["lines"]] if isinstance(spec.get("lines"), str) else spec.get("lines", ()):  # lines of what is bolted on, as draw writes them
+        car.lines |= {n: np.asarray(X, float) for n, X in read((src.parent / f).resolve(strict=True)).items()}
     issues = [inherited_issue(i, "body") for i in body if i["severity"] == "FAIL" or i["code"].startswith("TURN_")]
     for p in spec["parts"]:
         k = p.get("type")

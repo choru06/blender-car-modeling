@@ -18,8 +18,8 @@ JOB is a folder for one car with its pictures in JOB/photos. `next` looks at wha
 | Stage | With | Good enough when |
 | --- | --- | --- |
 | 1 photos | `gather`, `frames` | all round, and four sizes from a data sheet |
-| 2 draft | [`seed`, `fit`](references/first-body.md) | cameras and a whole car from named places. No line is drawn for it |
-| 3 body | [`live`](references/live.md) | it builds, and net.jpg shows few squares that run along the [edges](references/topology.md) |
+| 2 draft | [`seed`, `fit`](references/first-body.md) | cameras and a neutral car with the right proportions, from named places |
+| 3 body | [`draw`](references/draw.md), then the [`desk`](references/desk.md), then [`live`](references/live.md) | at the desk the metal looks like this car beside every photo, a second or two after each change. Then it builds, and net.jpg shows few squares that run along the [edges](references/topology.md) |
 | 4 true | [`converge`](references/loop.md), [`loops`](references/bench.md), then `stroke` | the photos agree: joints within 2.5 mm, outline within 3 |
 | 5 faces | [`bench`](references/bench.md), then `live` | no FAIL. A face that looks wavy, crumpled or dented fails whatever else is right |
 | 6 parts | [`parts`](references/parts.md) | nothing in the photos is missing on the car |

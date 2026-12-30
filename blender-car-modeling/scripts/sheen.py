@@ -9,12 +9,12 @@ import cv2 as cv
 import numpy as np
 from scipy.linalg import block_diag as dense
 from scipy.sparse import csr_matrix, diags, identity, kron
-from scipy.sparse.linalg import splu
 from scipy.spatial import cKDTree
 import fairing
 import shell_net as net
 from gloss import eye_of, surroundings
 from tracer import shoot
+from together import balanced
 
 NARROW = 40.0  # mm, mean width of a panel that still tells how the sheet bends
 
@@ -265,13 +265,13 @@ def solve(P, start, quads, folds, on, middle, W, paint_at, views, alpha=0.2, tru
                 tail.append(s.A.T @ (w * s.r) - 2e-3 * trust * m / max(s.s, 4.0) ** 2 * s.co)
             # eliminate the light: small dense blocks, so the sheet stays sparse
             U = np.hstack(side)
-            lu = splu(G)
+            lu = balanced(G)
             Z = lu.solve(np.asfortranarray(U))
             M2 = dense(*low) - U.T @ Z
             y = lu.solve(rhs)
             u = y + Z @ np.linalg.solve(M2, U.T @ y - np.concatenate(tail))
         else:
-            u = splu(G).solve(rhs)
+            u = balanced(G).solve(rhs)
         step = (B @ u).reshape(-1, 3)
         long = np.linalg.norm(step, axis=1)
         V = V + step * np.minimum(1, 12.0 / np.maximum(long, 1e-9))[:, None]
@@ -411,7 +411,7 @@ class Lines:
         u[held] = [weight.get(v, 0.0) for v in held]
         rest = np.setdiff1d(np.arange(len(self.P)), held)
         if len(rest):
-            u[rest] = splu(self.L[rest][:, rest].tocsc()).solve(-(self.L[rest][:, held] @ u[held]))
+            u[rest] = balanced(self.L[rest][:, rest]).solve(-(self.L[rest][:, held] @ u[held]))
         return u[:, None] * self.N
 
     def find(self, name):

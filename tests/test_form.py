@@ -88,3 +88,18 @@ def test_nose_corner_and_side_are_one_height_over_a_ring():
     for x in (-1200.0, 1200.0):  # the other half is the same half again, seen from the nose or from the tail
         left, right = b(np.array([[x, 700, 600]])), b(np.array([[x, -700, 600]]))
         assert np.allclose(right[0][0, 0], -left[0][0, 0] if x < 0 else 2 * b.s[-1] - left[0][0, 0]) and np.allclose(left[1], right[1])
+
+
+def test_a_strip_round_the_corner_is_counted_from_the_ring():
+    """The end of a bumper runs from the wheel to the middle of the tail. Over any plane its front end is a wall, and a height over a plane cannot be a wall"""
+    import sheets
+
+    t = np.linspace(0, 1, 40)[:, None]
+    way = np.vstack([np.array([1600.0, 880, 0]) * (1 - t) + np.array([1850.0, 860, 0]) * t, np.array([1900.0, 780, 0]) * (1 - t) + np.array([2060.0, 0, 0]) * t])
+    strip = np.vstack([way + [0, 0, 300], way + [0, 0, 520]])
+    n = len(way)
+    runs = np.array([(k * n + i, k * n + i + 1) for k in (0, 1) for i in range(n - 1)] + [(0, n)])
+    car = np.array([[-2200.0, 0, 500], [-2000, 800, 500], [0, 900, 500], [2000, 800, 500], [2100, 0, 500]])
+    tilted = form.Flat(P=strip, way=np.array([0.43, 0, -0.9]))  # what the faces between the lines had said
+    assert sheets.steep_share(tilted, strip, runs) > 0.08
+    assert sheets.steep_share(form.Belt(np.vstack([car, strip])), strip, runs) < 0.02

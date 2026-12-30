@@ -56,10 +56,13 @@ def state(job):
     made = [r for r in outputs(job) if r["status"] != "ERROR"]
     of = lambda *tools: [r for r in made if r["tool"] in tools]
     plans = [f for f in job.glob("*.json") if isinstance(read(f), dict) and {"panels", "lines"} <= set(read(f))]  # what an agent has gone on with by hand
-    plans += [r["folder"] / "live.json" for r in of("fit", "settle", "loops", "pull")] + [r["folder"] / "best/live.json" for r in of("converge")]
+    plans += [r["folder"] / "live.json" for r in of("fit", "draw", "fill", "settle", "loops", "pull")] + [r["folder"] / "best/live.json" for r in of("converge")]
+    desks = sorted((f.parent for f in [*job.glob("*/desk.log"), *job.glob("*/*/desk.log")] if (f.parent / "draw.json").is_file()), key=lambda f: (f / "draw.json").stat().st_mtime)
+    desk = [(f, newest(f.glob("plan*/live.json"))) for f in desks][-1:]  # the drawing that is being worked on, and the last complete plan from it
+    plans += [plan for _, plan in desk if plan]
     eyes = [r["folder"] / f for r in of("aim", "trace", "fit") for f in ("request.json",)] + [r["folder"] / "cameras.json" for r in of("pull", "settle")] + [r["folder"] / "best/cameras.json" for r in of("converge")]
     named = [r["folder"] / "request.json" for r in of("aim", "fit")] + [job / "request.json"]
-    s = dict(job=job, made=made, of=of, photos=pictures(job, made), car=read(job / "car.json") or {}, plan=newest(plans), cameras=newest(eyes), images=newest(named), body=None)
+    s = dict(job=job, made=made, of=of, photos=pictures(job, made), car=read(job / "car.json") or {}, plan=newest(plans), cameras=newest(eyes), images=newest(named), body=None, desk=desk[0] if desk else None)
     for r in of("live"):
         if (r["folder"] / "Live.blend").exists():
             s["body"] = dict(folder=r["folder"], when=r["when"], report=read(r["folder"] / "report.json") or {})
@@ -118,9 +121,37 @@ def draft(s):
                 enough="px under 4 for every photo in the report, and click_next has nothing far off")
 
 
+def lines(s):
+    """The draft has the right proportions and no features. What makes it this car is drawn before the first body, for a body takes ten times as long"""
+    last = s["of"]("fit")[-1:]
+    if s["body"] or not last or s["plan"] != last[0]["folder"] / "live.json":
+        return None
+    images = show(s, s["images"] or s["cameras"], "next")
+    empty = {"plan": show(s, s["plan"], "next"), "cameras": show(s, s["cameras"], "next"), "images": images, "lines": {}, "drop": [], "inside": {}, "look": {}}
+    return dict(why=["Right proportions, but the face of nobody: the lines of this car are missing"], drafts={"draw.json": empty}, run=[f"draw next/draw.json {fresh(s, 'draw')}"], read="draw.md",
+                then="Go through the list in draw.md and click thirty to sixty lines, each in two photos, read from enlargements. Look at cells.jpg and the photos in the new folder, mend, and draw again until both are right", enough="Every crease, joint and change of material of this car lies on its photo, every cell of cells.jpg is a part you can name, and nothing is left in the issues")
+
+
+def tuned(s):
+    """Lines from photos are right when the metal between them looks like the car. That is found at the desk, a second for each change, and never with whole bodies"""
+    at, plan = s["desk"] or (None, None)
+    if plan and s["plan"] == plan:
+        if (at / "draw.json").stat().st_mtime < plan.stat().st_mtime + 1:
+            return None
+        return dict(why=["Lines have moved at the desk since its last complete plan"], run=[f"desk {show(s, at)} whole"], read="desk.md", then="Look at it once more from all sides, look all. Then ask again", enough="The metal looks like this car beside every photo, and nothing is left in the issues of the plan")
+    drew = [r for r in s["of"]("draw") if r["folder"] / "live.json" == s["plan"]]
+    files = [f for f in [*s["job"].glob("*.json"), *s["job"].glob("next/*.json")] if isinstance((d := read(f)), dict) and {"plan", "cameras", "lines"} <= set(d) and isinstance(d["lines"], dict) and d["lines"]]
+    if not drew or not files:
+        return None
+    return dict(why=["The lines are drawn, and nobody has seen the metal between them yet"], run=[f"desk open {show(s, newest(files))} {fresh(s, 'desk')}"], read="desk.md",
+                then="Mend first what the issues of draw name. Then look at the car beside every photo, big forms before small ones, and move the clicks and turns of whatever does not look like it. End with whole", enough="A stranger would name the car from the metal alone, beside every photo")
+
+
 def body(s):
     if s["body"] and s["body"]["when"] >= s["plan"].stat().st_mtime - 1:
         return None
+    if draw := lines(s) or tuned(s):
+        return draw
     return dict(why=["The plan is newer than the body" if s["body"] else "Lines, but no metal yet"], run=[f"live {show(s, s['plan'])} {fresh(s, 'body')}"], read="live.md", then="Look at net.jpg first, then at views.jpg. For a look at the proportions put the wheels on: parts.json beside the plan has them, name this body in it", enough="It builds. Faults come later")
 
 

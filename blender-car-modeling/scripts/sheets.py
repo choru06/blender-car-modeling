@@ -9,12 +9,10 @@ from fnmatch import fnmatchcase
 from glob import escape
 import mirror
 import numpy as np
-from scipy.linalg import LinAlgError, cho_factor, cho_solve
-from scipy.sparse import csc_matrix
-from scipy.sparse.linalg import splu
 from scipy.spatial import cKDTree
 from form import Belt, Flat, Form, half_ids
 from sheen import AIDS
+from together import System, turned
 import turn_profile
 
 TWIN = np.array([1, -1, 1])
@@ -68,6 +66,9 @@ def plain(f, X, area, edge, radii=PLAIN_MM, firm=FIRM):
     return sum((R * (w * (r / d**2) ** 2)[:, None]).T @ R for R, r in rows), share
 
 
+SLOW, WALK, DEBUG = 0.01, 8, False
+DONE, ROUNDS = 0.3, 40  # mm. When no point of a line goes farther in a step, sheets and lines have come to terms. Stopped at 12 mm, some of them were still 5 cm from where they wanted to be
+STRIDE = 40.0  # mm a line may go in one step of the search
 CUT_MM = 15.0  # how well a mere cut knows its depth
 MEET_MM = 0.3  # so far two sheets may miss each other at a line that the photos hold in its place
 
@@ -79,9 +80,24 @@ def cut_points(on, cuts):
     return {int(v) for n, seq in on.items() if mine[n] for v in seq} - shaping
 
 
+def outward(P, quads, belongs, reach=130.0):
+    """The way every square of the scaffold faces. In a narrow place, below a crease that runs close to a sill, squares of a scaffold lie folded over each other and face inwards.
+    A crease beside them was then asked to turn by 180 degrees too much. So a square faces as the metal of its sheet around it does"""
+    N = np.cross(P[quads[:, 2]] - P[quads[:, 0]], P[quads[:, 3]] - P[quads[:, 1]]) / 2
+    at, out = P[quads].mean(1), N.copy()
+    for g in set(belongs.tolist()):
+        i = np.flatnonzero(belongs == g)
+        near = cKDTree(at[i]).sparse_distance_matrix(cKDTree(at[i]), reach, output_type="coo_matrix").tocsr()
+        near.data[:] = 1.0
+        around = near @ N[i] + N[i]
+        turned = (around * N[i]).sum(1) < 0
+        out[i[turned]] *= -1
+    return out / (np.linalg.norm(out, axis=1)[:, None] + 1e-9)
+
+
 def metal_of(metal, panels):
     """Points of the finished sheet under these panels, see surface.metal"""
-    rows = [np.asarray(X, float) for k, X in (metal or {}).items() if any(fnmatchcase(p, k) for p in panels)]
+    rows = [np.asarray(X, float) for k, X in (metal or {}).items() if len(X) and any(fnmatchcase(p, k) for p in panels)]
     return np.vstack(rows) if rows else np.zeros((0, 3))
 
 
@@ -327,6 +343,15 @@ OTHER_WAY = 8.0  # degrees the metal has to turn by itself against the asked way
 UNLIKE = 18.0  # degrees between the asked turn and the one the lines give. So much is another shape, not another strength
 
 
+def steep_share(chart, P, runs, slope=2.0):
+    """How much of the length of these lines climbs steeply off what the heights are counted from"""
+    if not len(runs):
+        return 0.0
+    (p, h), (q, k) = chart(P[runs[:, 0]]), chart(P[runs[:, 1]])
+    flat, long_ = np.linalg.norm(p - q, axis=1), np.linalg.norm(P[runs[:, 0]] - P[runs[:, 1]], axis=1)
+    return float(long_[np.abs(h - k) > slope * flat].sum() / max(long_.sum(), 1e-9))
+
+
 def bowl(f, inside, at, out, near=45.0):
     """Rows that say how much a sheet bends the wrong way, mm over 100 mm, in four directions at every place inside it. Near its border a shorter look has to do. More than 0 is a hollow"""
     tree, rows = cKDTree(inside), []
@@ -339,15 +364,6 @@ def bowl(f, inside, at, out, near=45.0):
                 rows.append((f.rows(at[k] + e) - 2 * f.rows(at[k]) + f.rows(at[k] - e)) * (50.0 / reach) ** 2)
             open_ &= ~k
     return out * np.vstack(rows) if rows else np.zeros((0, f.n0))
-
-
-def swing(n, across, deg, more=None):
-    """A way out turned about the line, towards the sheet across it"""
-    axis = np.cross(n, across)
-    k = axis / (np.linalg.norm(axis) + 1e-9)
-    K, t = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]]), np.radians(deg)
-    R = np.eye(3) + np.sin(t) * K + (1 - np.cos(t)) * K @ K
-    return R @ n if more is None else (R @ n, R @ more)
 
 
 def drift(uv):
@@ -402,10 +418,27 @@ class Sheets:
         self.tried, self.settled, self.soft, self.rest = {}, set(), {}, {}
         self.mirrors = mirror.places(spec.get("mirror") or (), P, quads, owner, root)
         self.rim = {}
+        side_ = defaultdict(list)  # which way the lines run at each point of the net
+        for n, seq in on.items() if spec.get("rim") else ():
+            if not helper(n):
+                for a, v, b in zip([seq[0], *seq[:-1]], seq, [*seq[1:], seq[-1]]):
+                    side_[int(v)].append((P[b] - P[a]) / (np.linalg.norm(P[b] - P[a]) + 1e-9))
         for r in spec.get("rim") or ():  # where a photo shows the metal against the background, see outline.py
             g = root.get(r["panel"])
             if g is not None and r["round"]:
-                self.rim.setdefault(g, []).append(dict(r, at=np.asarray(r["at"], float), out=np.asarray(r["out"], float)))
+                row = dict(r, at=np.asarray(r["at"], float), out=np.asarray(r["out"], float))
+                if r.get("look") is not None:  # all places on this look that lie by the sheet. It may touch in any of them
+                    ids = np.unique(quads[half & (self.belongs == g)])
+                    way = np.asarray(r["look"], float)
+                    way = way / np.linalg.norm(way)
+                    Q = np.array([p for p in row["at"] + np.arange(-700.0, 701.0, 20.0)[:, None] * way if p[1] > -1 and np.linalg.norm(P[ids] - p, axis=1).min() < 75])
+                    ends = np.array([P[v] for v in ids if any(abs(t @ way) < 0.6 for t in side_.get(int(v), ()))]).reshape(-1, 3)
+                    ends = ends[np.linalg.norm(np.cross(ends - row["at"], way), axis=1) > 25]  # a side edge that this look misses by more is not what it sees. So the metal turns away before it gets there, as a rear window does over its last hand's breadth
+                    if len(Q) and len(ends):
+                        far = np.linalg.norm(Q[:, None] - ends[None], axis=2).min(1)
+                        Q = next((Q[far > d] for d in (130, 80, 40) if (far > d).sum() > 2), Q)
+                    row["along"] = Q
+                self.rim.setdefault(g, []).append(row)
         self.crown, bowls = {}, set(spec.get("crown") or ())
         self.one_way, self.small, shaped = {}, {}, [{int(v) for n, seq in on.items() if not n.startswith(("F_", "C_")) and not n.endswith("~") for v in seq}]
         calm = float(spec.get("calm", 1.0))
@@ -420,7 +453,8 @@ class Sheets:
             N = np.cross(P[quads[face][:, 2]] - P[quads[face][:, 0]], P[quads[face][:, 3]] - P[quads[face][:, 1]])
             N /= np.linalg.norm(N, axis=1)[:, None] + 1e-9
             m = N.mean(0)
-            bent = np.linalg.norm(m) < 0.86 or span[0] > 1500  # it runs around a corner of the car
+            away = np.degrees(np.arccos(np.clip(N @ (m / (np.linalg.norm(m) + 1e-9)), -1, 1)))
+            bent = np.linalg.norm(m) < 0.86 or span[0] > 1500 or np.percentile(away, 92) > 50  # it runs around a corner of the car. A long middle and a short piece round the corner is bent as well, and seen from straight ahead that piece stands on edge
             level = abs(m[2]) > 0.75
             say = own.get(g, {})
             over = say.get("over")
@@ -431,6 +465,11 @@ class Sheets:
                 chart = ring if over == "belt" and ring is not None else Flat((0, 1, 2)) if over == "top" else Flat((0, 2, 1)) if over == "side" else Flat(P=X) if over == "flat" else Flat((0, 1, 2)) if level and X[:, 1].min() < 1 else ring if bent and ring is not None and not level else Flat(P=X)
             else:
                 chart = Flat(P=X, way=(N * np.linalg.norm(np.cross(P[quads[face][:, 2]] - P[quads[face][:, 0]], P[quads[face][:, 3]] - P[quads[face][:, 1]]), axis=1)[:, None]).sum(0))
+            if ring is not None and chart is not ring and over is None:  # the faces between the lines are a guess, the lines are not. Where they climb straight off the plane, no height over it can follow them
+                here = set(ids.tolist())
+                runs = np.array([(a, b) for n, seq in on.items() if not n.startswith("F_") and not n.endswith("~") for a, b in zip(seq[:-1], seq[1:]) if int(a) in here and int(b) in here], int).reshape(-1, 2)
+                if steep_share(chart, P, runs) > 0.05 and steep_share(ring, P, runs) < 0.3 * steep_share(chart, P, runs):
+                    chart = ring
             uv, _ = chart(X)
             cen, _ = chart(P[quads[face]].mean(1))
             turning = None
@@ -439,7 +478,7 @@ class Sheets:
                 turning = (cen[:, 0], np.degrees(np.arctan2(way[:, 0], np.maximum(way[:, 1], 0))))
             # Numbers enough for any calm shape. Which of all shapes it takes is said by the energy, not by a lack of numbers
             box = np.ptp(np.vstack([uv, cen]), axis=0) + 60
-            step = tuple(min(float(x), max(float(L) / 16, min(170.0, float(L) / 3))) for x, L in zip(say.get("step_mm", (long_, high)), box))
+            step = tuple(min(float(x), max(float(L) / 18, min(150.0, float(L) / 4))) for x, L in zip(say.get("step_mm", (long_, high)), box))
             self.plan[g] = (chart, np.vstack([uv, cen]), step, turning)
             self.made[g] = Form(chart, np.vstack([uv, cen]), [], step, turning)
             told_one_way = np.isin(who[face], list(bowls))  # a sheet may run on into panels nobody asked about, as below the ledge of a tailgate
@@ -511,8 +550,7 @@ class Sheets:
         for v, d in self.grown.get("at", {}).items():
             k = np.clip((d - 5) / 7, 0, 1)
             self.edge[v] = max(self.edge.get(v, 0.0), float(k * k * (3 - 2 * k)))
-        N = np.cross(P[quads[:, 2]] - P[quads[:, 0]], P[quads[:, 3]] - P[quads[:, 1]])
-        N /= np.linalg.norm(N, axis=1)[:, None] + 1e-9
+        N = outward(P, quads, self.belongs)
         at = defaultdict(dict)
         for f, q in enumerate(quads):
             for v in q:
@@ -525,6 +563,11 @@ class Sheets:
                 if worst < np.cos(np.radians(30)) and not (v in dies and self.edge[v] < 0.02):  # where a crease has died out the metal beside it is one sheet, however much its drawn end leans
                     self.edge[v] = 1.0
         self.bend = self.asked(on, folds, N)
+        self.joint = {}  # degrees two sheets may turn at a line nobody called a crease. A pane and its pillar, a lamp and the wing are parts of their own: that nobody said how far it turns there does not mean that it does not
+        for n, seq in on.items():
+            deg = max((float(x) for k, x in (spec.get("joints") or {}).items() if fnmatchcase(n.rstrip("~"), k)), default=None)
+            if deg is not None:
+                self.joint.update({int(v): max(deg, self.joint.get(int(v), 0.0)) for v in seq})
 
     def asked(self, on, folds, N):
         """The turn a line was given: {point: [(sheet, sheet, way across, outward on either, degrees)]}. A ridge counts up, a valley down.
@@ -580,7 +623,8 @@ class Sheets:
             if turn_profile.degrees(rule, n) is None or len(seq) < 4:
                 continue
             s = fold_distances(self.P0, seq)
-            r = [(s[i] / s[-1], now[v], self.bend[v][5]) for i, v in enumerate(seq) if v in now and min(self.small.get(g, 0.0) for g in self.bend[v][:2]) > 0.5]
+            every = bool(self.spec.get("take_turns"))  # a draft: the sheets came as near to what was asked as the lines around allow. Asked for the rest, the finish would bend it into the last cm beside the line, and that is crumpled metal
+            r = [(s[i] / s[-1], now[v], self.bend[v][5]) for i, v in enumerate(seq) if v in now and abs(now[v]) < 90 and (every or min(self.small.get(g, 0.0) for g in self.bend[v][:2]) > 0.5)]
             if len(r) < 3 or len(r) < 0.6 * sum(v in now for v in seq):
                 continue
             t, has, ask = np.array(r).T
@@ -687,15 +731,15 @@ class Sheets:
         self.more = {g: [x[:4] for x in out if x[4] == g] for g in self.made}
         return self
 
-    def mirrored(self, at, A, b):
+    def mirrored(self, whole):
         """Rows of what paint mirrors, see mirror.py: the way out of each sheet at such a place sends the ray from the camera to a known height"""
-        high = self.levels()
+        high, at = self.levels(), whole.at
         for g, rows in self.mirrors.items():
             if g not in at:
                 continue
             p, d = np.array([r["at"] for r in rows]), np.array([r["way"] for r in rows])
             up, du, dv, Ru, Rv = self.made[g].lean(p)
-            c = self.c[at[g]]
+            c = self.made[g].c
             N = up - (Ru @ c)[:, None] * du - (Rv @ c)[:, None] * dv
             L = np.linalg.norm(N, axis=1)
             n = N / L[:, None]
@@ -705,8 +749,8 @@ class Sheets:
             r = np.array([high.get(x["name"], x["up"]) for x in rows]) - z
             open_ = np.array([(x["side"] == "over" and y <= 0) or (x["side"] == "under" and y >= 0) for x, y in zip(rows, r)])
             w = np.where(open_, 0.0, 0.5 / np.array([x["sure"] for x in rows]) ** 2)
-            A[at[g], at[g]] += R.T @ (R * w[:, None])
-            b[at[g]] += R.T @ (w * (r + R @ c))
+            whole.sheets(g, g, R.T @ (R * w[:, None]))
+            whole.b[at[g]] += R.T @ (w * (r + R @ c))
 
     def levels(self):
         """How high a thing stands of which only is known that it is level: as the metal says on the whole, all sheets it is seen in together. Within 20 degrees of the horizon"""
@@ -733,68 +777,101 @@ class Sheets:
                 out[r["name"]].append((np.degrees(np.arcsin(high.get(r["name"], r["up"]))), np.degrees(np.arcsin(np.clip(y, -1, 1)))))
         return {n: [round(float(np.median([x[0] for x in v])), 1), [round(float(q), 1) for q in np.percentile([x[1] for x in v], [10, 50, 90])]] for n, v in out.items()}
 
-    def fit(self, seen=(), X=None, face_of=None, others=None, trust=0.02, rounds=5):
-        names = list(self.made)
+    def still(self, lines, pos):
+        """What the points of the lines say among themselves, before any sheet is asked: [i, j, weight]"""
+        I, J, V = [], [], []
+        P, many = self.P0, len(lines)
+        three = np.arange(3)
+
+        def add(i, j, w):
+            I.append(np.ravel(i)), J.append(np.ravel(j)), V.append(np.ravel(w))
+
+        two, bends = [], []
+        for n, seq in self.on.items():  # what a line moves by is one calm sweep
+            if n.endswith("~"):
+                continue
+            seq = [int(v) for v in seq if int(v) in pos]
+            two += zip(seq[:-1], seq[1:])  # it may bend where it crosses a crease, but it does not jump there
+            bends += [t for t in zip(seq[:-2], seq[1:-1], seq[2:]) if t[0] != t[2] and not self.crossed[t[1]] - {n}]  # along the middle of the car a line and its mirror image are one, and turn back at its end
+
+        def tie(e, w):
+            p = np.array([[pos[a], pos[b]] for a, b in e]).reshape(-1, 2)
+            for x, y, sign in ((0, 0, 1), (1, 1, 1), (0, 1, -1), (1, 0, -1)):
+                add(p[:, x, None] + three, p[:, y, None] + three, np.repeat(sign * w, 3))
+
+        if two:
+            e = np.array(two)
+            tie(two, 1 / (0.6 + 0.06 * np.linalg.norm(P[e[:, 1]] - P[e[:, 0]], axis=1)) ** 2)
+        if bends:
+            e = np.array(bends)
+            la, lb = (np.linalg.norm(P[e[:, k + 1]] - P[e[:, k]], axis=1) + 1 for k in (0, 1))
+            w = np.stack([2 / la / (la + lb), -2 / la / lb, 2 / lb / (la + lb)], 1) * 100.0**2
+            p = np.array([[pos[v] for v in t] for t in bends])
+            for x in range(3):
+                for y in range(3):
+                    add(p[:, x, None] + three, p[:, y, None] + three, np.repeat(w[:, x] * w[:, y] / 0.8**2, 3))
+        # Two lines close to each other err together. Let go one by one they would swallow the strip between them
+        if many > 3:
+            at_ = np.array([P[v] for v in lines])
+            next_ = {tuple(sorted((int(a), int(b)))) for seq in self.on.values() for a, b in zip(seq[:-1], seq[1:])}
+            e = [(lines[i], lines[j]) for i, j in cKDTree(at_).query_pairs(26.0) if tuple(sorted((lines[i], lines[j]))) not in next_]
+            if e:
+                k = np.array(e)
+                tie(e, 1 / (0.4 + 0.15 * np.linalg.norm(P[k[:, 0]] - P[k[:, 1]], axis=1)) ** 2)
+        W = np.array([np.eye(3) / (0.8 if v in self.fixed else 0.05) ** 2 if v in self.given else self.W.get(v, np.eye(3) / 40.0**2) for v in lines]).reshape(-1, 3, 3)
+        W[[v in self.middle for v in lines], 1, 1] += 1e6
+        p = np.array([pos[v] for v in lines], int)
+        add(np.broadcast_to(p[:, None, None] + three[:, None], W.shape), np.broadcast_to(p[:, None, None] + three, W.shape), W)
+        return np.concatenate(I), np.concatenate(J), np.concatenate(V)
+
+    def fit(self, seen=(), X=None, face_of=None, others=None, trust=0.02, rounds=5, only=None, done=DONE, most=ROUNDS, enough=0.0):
+        """only: names of sheets that may change, and the lines between them. All others stay as they are. done: stops when no line goes farther than so many mm in a step. enough: or when a step no longer
+        makes it better by such a share, which will do as long as the sheets get other orders afterwards"""
+        every, k = {}, 0
+        for g, f in self.made.items():
+            every[g] = slice(k, k + f.n0)
+            k += f.n0
+        names, lines = list(self.made), sorted(v for v in self.of if v in self.real)
+        if only is not None:
+            moves = {v for v in lines if not only.isdisjoint(self.of[v])}  # these may move. Of the metal beyond only what touches them has a say
+            around = {g for v in moves for g in self.of[v]}
+            names = [g for g in names if g in around]
+            known, beside = set(lines), set(moves)
+            for n_, seq in self.on.items():
+                if not n_.endswith("~"):
+                    here = [i for i, v in enumerate(seq) if int(v) in moves]
+                    beside.update(int(seq[j]) for i in here for j in range(max(i - 2, 0), min(i + 3, len(seq))))
+            beside.update(v for g in around for x in self.more.get(g, ()) if x[0] in moves or x[1] in moves for v in x[:2])
+            lines = sorted(beside & known)
         at, n = {}, 0
         for g in names:
             at[g] = slice(n, n + self.made[g].n0)
             n += self.made[g].n0
-        lines = sorted(v for v in self.of if v in self.real)
         pos = {v: n + 3 * i for i, v in enumerate(lines)}
         size = n + 3 * len(lines)
         first = not hasattr(self, "c")
         if first:
-            self.c, self.d = np.zeros(n), {v: np.zeros(3) for v in lines}
-        base, still = np.zeros((size, size)), np.zeros(size)
+            self.c, self.d = np.zeros(k), {v: np.zeros(3) for v in lines}
+            for g in names:
+                if self.rest.get(g) is not None:  # which way the metal faces is known before the first step. Asked for a turn from a flat start a sheet may roll over to the wrong side and stay there
+                    self.c[every[g]] = self.rest[g]
+        c = np.concatenate([self.c[every[g]] for g in names])
+        stiff, still = {}, np.zeros(size)
         for g in names:
-            f = self.made[g]
-            f.c = self.c[at[g]]
-            if not hasattr(f, "K"):
-                f.K = f.energy()
-            K = self.stiff(g)
-            base[at[g], at[g]] += K
+            self.made[g].c = c[at[g]]
+            stiff[g] = self.stiff(g)
             if self.rest.get(g) is not None:
-                still[at[g]] = K @ self.rest[g]
-        for n_, seq in self.on.items():  # what a line moves by is one calm sweep
-            if n_.endswith("~"):
-                continue
-            seq = [int(v) for v in seq if int(v) in pos]
-            for a, b in zip(seq[:-1], seq[1:]):  # it may bend where it crosses a crease, but it does not jump there
-                w = 1 / (0.6 + 0.06 * np.linalg.norm(self.P0[b] - self.P0[a])) ** 2
-                for x in range(3):
-                    i, j = pos[a] + x, pos[b] + x
-                    base[i, i] += w
-                    base[j, j] += w
-                    base[i, j] -= w
-                    base[j, i] -= w
-            for a, b, c in zip(seq[:-2], seq[1:-1], seq[2:]):
-                la, lb = np.linalg.norm(self.P0[b] - self.P0[a]) + 1, np.linalg.norm(self.P0[c] - self.P0[b]) + 1
-                w = np.array([2 / la / (la + lb), -2 / la / lb, 2 / lb / (la + lb)]) * 100.0**2
-                if self.crossed[b] - {n_}:
-                    continue
-                for x in range(3):
-                    i = [pos[v] + x for v in (a, b, c)]
-                    base[np.ix_(i, i)] += np.outer(w, w) / (0.8**2)
-        # Two lines close to each other err together. Let go one by one they would swallow the strip between them
-        if len(lines) > 3:
-            at_ = np.array([self.P0[v] for v in lines])
-            next_ = {tuple(sorted((int(a), int(b)))) for seq in self.on.values() for a, b in zip(seq[:-1], seq[1:])}
-            for i, j in cKDTree(at_).query_pairs(26.0):
-                a, b = lines[i], lines[j]
-                if tuple(sorted((a, b))) in next_:
-                    continue
-                w = 1 / (0.4 + 0.15 * float(np.linalg.norm(at_[i] - at_[j]))) ** 2
-                p, q = pos[a] + np.arange(3), pos[b] + np.arange(3)
-                base[p, p] += w
-                base[q, q] += w
-                base[p, q] -= w
-                base[q, p] -= w
-        for v in lines:
-            i = pos[v]
-            w = np.eye(3) / (0.8 if v in self.fixed else 0.05) ** 2 if v in self.given else self.W.get(v, np.eye(3) / 40.0**2)
-            base[i : i + 3, i : i + 3] += w
-            if v in self.middle:
-                base[i + 1, i + 1] += 1e6
+                still[at[g]] = stiff[g] @ self.rest[g]
+        base = self.still(lines, pos)
+        free = None
+        if only is not None:
+            free = np.zeros(size, bool)
+            for g in only & set(names):
+                free[at[g]] = True
+            for v in lines:
+                if not only.isdisjoint(self.of[v]):
+                    free[pos[v] : pos[v] + 3] = True
+        whole = System(at, size, free)
         light = []
         for s in seen:
             for g in names:
@@ -803,144 +880,220 @@ class Sheets:
                     p = X[s.at[i]]
                     m = np.where(p[:, 1:2] < 0, [[1, -1, 1]], [[1, 1, 1]]).astype(float)
                     light.append((s, g, i, m, self.made[g].lean(p * m), drift(self.made[g].chart(p * m)[0])))
-        for turn in range(rounds):
-            A, b = base.copy(), still.copy()
-            now = np.array([self.P0[v] + self.d[v] for v in lines])
-            by = defaultdict(list)
-            for i, v in enumerate(lines):
-                for g in self.of[v]:
+        sure_ = float(self.spec.get("asked_deg", TURN))
+        read_ = max(sure_, float(self.spec.get("read_deg", READ))) / sure_
+        P0, d = np.array([self.P0[v] for v in lines]).reshape(-1, 3), np.array([self.d[v] for v in lines]).reshape(-1, 3)
+        number = {v: i for i, v in enumerate(lines)}
+        by = defaultdict(list)
+        for i, v in enumerate(lines):
+            for g in self.of[v]:
+                if g in at:
                     by[g].append(i)
+        by = {g: np.array(i) for g, i in by.items()}
+        own = {g: dict(zip(i.tolist(), range(len(i)))) for g, i in by.items()}
+        more = {}
+        for g, rows in self.more.items():
+            rows = [x for x in rows if x[0] in number and x[1] in number and (only is None or g in only or x[0] in moves or x[1] in moves)] if g in by else ()
+            if rows:
+                a, b = (np.array([number[x[k]] for x in rows]) for k in (0, 1))
+                more[g] = a, b, np.array([x[2] for x in rows]), np.array([x[3] for x in rows])
+        mine = set(names) if only is None else only & set(names)
+        rims = {g: rows for g, rows in self.rim.items() if g in mine}
+        # where no crease lies between two sheets, the way across is the same on both sides
+        pairs = defaultdict(list)
+        for i, v in enumerate(lines):
+            two, loose, told = self.of[v], 1 - self.edge.get(v, 0.0), self.bend.get(v)
+            if len(two) < 2 or loose < 0.02 and told is None:
+                continue
+            for a, b in zip(two[:-1], two[1:]):
+                if only is not None and v not in moves:
+                    continue
+                w = 1 / np.radians(sure_ * read_ ** min(self.small.get(a, 0.0), self.small.get(b, 0.0))) ** 2 / 3 if told else loose**2 / np.radians(self.joint.get(v, 0.25)) ** 2 / 3
+                turn = (*((told[3], told[4], told[2]) if a == told[0] else (told[4], told[3], -told[2])), told[5]) if told else (np.zeros(3), np.zeros(3), np.zeros(3), 0.0)
+                pairs[a, b, told is not None].append((own[a][i], own[b][i], w, *turn))
+        pairs = {k: [np.array(x) for x in zip(*rows)] for k, rows in pairs.items()}
+        flat = np.arange(3)
+        slow, best, last, self.steps = 0.0, np.inf, None, []
+        bare = {g: float(self.rest[g] @ stiff[g] @ self.rest[g]) if self.rest.get(g) is not None else 0.0 for g in names}
+        for turn in range(rounds + 7 if light else most):
+            start = first and turn == 0
+            whole.start()
+            whole.now = x = np.r_[c, d.ravel()]
+            whole.b += still
+            whole.points(*base)
+            whole.cost = float((base[2] * x[base[0]] * x[base[1]]).sum() - 2 * still @ x + sum(bare.values()))
+            now = P0 + d
             lean = {}
-            for g, ii in by.items():
-                f = self.made[g]
-                f.c = self.c[at[g]]
-                p = now[ii]
-                uv, h = f.chart(p)
-                R = f.rows(uv)
-                if first and turn == 0:
-                    G = np.stack([(f.chart(p + e)[1] - f.chart(p - e)[1]) for e in np.eye(3) * 0.5], 1)
-                else:
-                    G = f.slope(p)
-                # h(p0 + d) - R c = 0, straightened around where the point stands now
-                for k, i in enumerate(ii):
-                    v = lines[i]
-                    j = pos[v]
-                    r0 = h[k] - G[k] @ self.d[v]
-                    w = 1 / 0.35**2
-                    A[at[g], at[g]] += w * np.outer(R[k], R[k])
-                    A[j : j + 3, j : j + 3] += w * np.outer(G[k], G[k])
-                    x = -w * np.outer(R[k], G[k])
-                    A[at[g], j : j + 3] += x
-                    A[j : j + 3, at[g]] += x.T
-                    b[at[g]] += w * r0 * R[k]
-                    b[j : j + 3] -= w * r0 * G[k]
-                lean[g] = (ii, G)
-                more = self.more.get(g, ())
-                if more:
-                    a_, b_ = (np.array([pos.get(x[i], -1) for x in more]) for i in (0, 1))
-                    ok_ = (a_ >= 0) & (b_ >= 0)
-                    a_, b_, t_, X_ = a_[ok_], b_[ok_], np.array([x[2] for x in more])[ok_], np.array([x[3] for x in more])[ok_]
-                    d_ = np.array([(1 - t) * self.d[x[0]] + t * self.d[x[1]] for x, t, k in zip(more, [x[2] for x in more], ok_) if k])
-                    p = X_ + d_
-                    uv, h = f.chart(p)
-                    R = f.rows(uv)
-                    G = np.stack([(f.chart(p + e)[1] - f.chart(p - e)[1]) for e in np.eye(3) * 0.5], 1) if first and turn == 0 else f.slope(p)
-                    r0 = h - (G * d_).sum(1)
-                    J = np.zeros((len(p), size))
-                    J[:, at[g]] = -R
-                    k = np.arange(len(p))
-                    for x in range(3):
-                        J[k, a_ + x] += (1 - t_) * G[:, x]
-                        J[k, b_ + x] += t_ * G[:, x]
-                    cols = np.unique(np.r_[np.arange(at[g].start, at[g].stop), (a_[:, None] + np.arange(3)).ravel(), (b_[:, None] + np.arange(3)).ravel()])
-                    J = J[:, cols]
-                    A[np.ix_(cols, cols)] += J.T @ J / 0.5**2
-                    b[cols] -= J.T @ r0 / 0.5**2
-            for g, rows in self.rim.items():
-                if g not in at:
-                    continue
-                f = self.made[g]
-                p = np.array([r["at"] + r["out"] * r["mm"] for r in rows])
-                uv, h = f.chart(p)
-                R = f.rows(uv)
-                L = np.ones(len(p)) if first and turn == 0 else np.linalg.norm(f.slope(p), axis=1)
-                sd = np.array([r["sure"] for r in rows])
-                off = (h - R @ self.c[at[g]]) / L / sd
-                wide = max(3.0, 12.0 - 3 * turn) if first else 3.0
-                wide = np.where([bool(r.get("agreed")) for r in rows], 40.0, wide)  # several photos said the same. That it lies far from the lines is no reason to doubt it, that is what it was asked for
-                w = 0.4 / (1 + (0 if first and turn == 0 else 1) * (off / wide) ** 2) ** 2 / (L * sd) ** 2
-                A[at[g], at[g]] += R.T @ (R * w[:, None])
-                b[at[g]] += R.T @ (w * h)
-            for g, D in self.crown.items():  # a roof is pressed and a pane is bent to one bowl. Whatever the photos seem to say, it never hollows
-                hollow = D[D @ self.c[at[g]] > 0]
-                if g in at and len(hollow):
-                    A[at[g], at[g]] += hollow.T @ hollow / 0.02**2
-            # where no crease lies between two sheets, the way across is the same on both sides
-            for g, ii in by.items():
-                p = now[ii]
-                up, du, dv, Ru, Rv = self.made[g].lean(p)
-                lean[g] = {i: (up[k], du[k], dv[k], Ru[k], Rv[k]) for k, i in enumerate(ii)}
-            for i, v in enumerate(lines):
-                two = self.of[v]
-                loose = 1 - self.edge.get(v, 0.0)
-                if len(two) < 2 or loose < 0.02 and v not in self.bend:
-                    continue
-                for a_, b_ in zip(two[:-1], two[1:]):
-                    full, J = [], []
-                    for g in (a_, b_):
-                        up, du, dv, Ru, Rv = lean[g][i]
-                        c = self.c[at[g]]
-                        N = up - (Ru @ c) * du - (Rv @ c) * dv
-                        L = np.linalg.norm(N)
-                        T = np.eye(3) - np.outer(N, N) / L**2
-                        full.append(N / L)
-                        J.append(-(np.outer(T @ du, Ru) + np.outer(T @ dv, Rv)) / L)
-                    told = self.bend.get(v)
-                    if told:
-                        ng, nh, d = (told[3], told[4], told[2]) if a_ == told[0] else (told[4], told[3], -told[2])
-                        for x, out in enumerate((ng, nh)):
-                            if full[x] @ out < 0:
-                                full[x], J[x] = -full[x], -J[x]
-                        full[0], J[0] = swing(full[0], d, told[5], J[0])
-                    elif full[0] @ full[1] < 0:  # two charts may count outwards the opposite way
-                        full[1], J[1] = -full[1], -J[1]
-                    if full[0] @ full[1] < 0.2:
-                        continue
-                    w = 1 / np.radians(TURN * (READ / TURN) ** min(self.small.get(a_, 0.0), self.small.get(b_, 0.0))) ** 2 / 3 if told else loose**2 / np.radians(0.25) ** 2 / 3
-                    r = full[0] - full[1] - J[0] @ self.c[at[a_]] + J[1] @ self.c[at[b_]]
-                    A[at[a_], at[a_]] += w * J[0].T @ J[0]
-                    A[at[b_], at[b_]] += w * J[1].T @ J[1]
-                    x = -w * J[0].T @ J[1]
-                    A[at[a_], at[b_]] += x
-                    A[at[b_], at[a_]] += x.T
-                    b[at[a_]] -= w * J[0].T @ r
-                    b[at[b_]] += w * J[1].T @ r
-            if self.mirrors and not (first and turn == 0):
-                self.mirrored(at, A, b)
-            if light and turn >= (1 if first else 0):
-                self.shine(light, X, others, at, n, A, b, trust)
-            try:
-                z = splu(csc_matrix(A)).solve(b) if size > 3000 else cho_solve(cho_factor(A, check_finite=False), b, check_finite=False)  # a sheet knows only its own lines, so most of it is empty
-            except (LinAlgError, RuntimeError):
-                z = np.linalg.solve(A, b)
-            step = 1.0 if first and turn == 0 or not light else 0.7
-            self.c = self.c + step * (z[:n] - self.c)
-            for v in lines:
-                self.d[v] = self.d[v] + step * (z[pos[v] : pos[v] + 3] - self.d[v])
             for g in names:
-                self.made[g].c = self.c[at[g]]
-        self.log = {}
+                f = self.made[g]
+                f.c = c[at[g]]
+                if g in mine:
+                    whole.sheets(g, g, stiff[g])
+                whole.cost += float(f.c @ stiff[g] @ f.c)
+                ii, m, rim = by.get(g, np.zeros(0, int)), more.get(g), rims.get(g)
+                if rim and not start:
+                    self.touch(f, rim)
+                places = [now[ii]]
+                if m:
+                    dm = (1 - m[2])[:, None] * d[m[0]] + m[2][:, None] * d[m[1]]
+                    places.append(m[3] + dm)
+                if rim:
+                    places.append(np.array([r["at"] + r["out"] * r["mm"] for r in rim]))
+                if not sum(map(len, places)):
+                    continue
+                cut = np.cumsum([len(x) for x in places])[:-1]
+                uv, h, up, du, dv = f.chart.steep(np.concatenate(places))
+                said = f.speak(uv, 2)
+                R, Ru, Rv = f.spread(said, 3, len(uv))
+                G = up - (Ru @ f.c)[:, None] * du - (Rv @ f.c)[:, None] * dv
+                L = np.linalg.norm(G, axis=1)
+                k = len(ii)
+                lean[g] = G[:k] / L[:k, None], L[:k], du[:k], dv[:k], Ru[:k], Rv[:k], f.rolls(said, up, du, dv)[:k]
+                if start:
+                    G, L = up, np.ones(len(L))
+                R, G, h, L = (np.split(x, cut) for x in (R, G, h, L))
+                # h(p0 + d) - R c = 0, straightened around where the point stands now
+                w = 1 / 0.35**2
+                r0 = h[0] - (G[0] * d[ii]).sum(1)
+                whole.cost += w * float(((h[0] - R[0] @ f.c) ** 2).sum())
+                E = (-w * R[0].T[:, :, None] * G[0]).reshape(f.n0, -1)
+                if g in mine:
+                    whole.sheets(g, g, w * R[0].T @ R[0])
+                    whole.b[at[g]] += w * R[0].T @ r0
+                p = n + 3 * ii[:, None] + flat
+                whole.points(np.repeat(p, 3, 1), np.tile(p, 3), w * G[0][:, :, None] * G[0][:, None, :])
+                np.subtract.at(whole.b, p, w * r0[:, None] * G[0])
+                if m:
+                    a, b, t, _ = m
+                    w = 1 / 0.5**2
+                    r0 = h[1] - (G[1] * dm).sum(1)
+                    whole.cost += w * float(((h[1] - R[1] @ f.c) ** 2).sum())
+                    whole.sheets(g, g, w * R[1].T @ R[1])
+                    whole.b[at[g]] += w * R[1].T @ r0
+                    J = np.zeros((len(t), 3 * k))
+                    where = [np.array([own[g][x] for x in q.tolist()]) for q in (a, b)]
+                    both = np.stack([1 - t, t], 1)
+                    line = np.arange(len(t))[:, None]
+                    for q, x in zip(where, both.T):
+                        J[line, 3 * q[:, None] + flat] += x[:, None] * G[1]
+                    E -= w * R[1].T @ J
+                    six = np.concatenate([n + 3 * a[:, None] + flat, n + 3 * b[:, None] + flat], 1)
+                    Z = (both[:, :, None] * G[1][:, None]).reshape(-1, 6)
+                    whole.points(np.repeat(six, 6, 1), np.tile(six, 6), w * Z[:, :, None] * Z[:, None, :])
+                    np.subtract.at(whole.b, six, w * r0[:, None] * Z)
+                whole.E[g] = p.ravel(), E
+                if rim:
+                    sd = np.array([r["sure"] for r in rim])
+                    off = (h[-1] - R[-1] @ f.c) / L[-1] / sd
+                    wide = np.where([bool(r.get("agreed")) for r in rim], 40.0, max(3.0, 12.0 - 3 * turn) if first else 3.0)  # several photos said the same. That it lies far from the lines is no reason to doubt it, that is what it was asked for
+                    w = 0.4 / (1 + (0 if start else 1) * (off / wide) ** 2) ** 2 / (L[-1] * sd) ** 2
+                    whole.cost += 0.4 * float((off**2 / (1 + (off / wide) ** 2)).sum())
+                    whole.sheets(g, g, R[-1].T @ (R[-1] * w[:, None]))
+                    whole.b[at[g]] += R[-1].T @ (w * h[-1])
+            for g, D in self.crown.items():  # a roof is pressed and a pane is bent to one bowl. Whatever the photos seem to say, it never hollows
+                deep = D @ c[at[g]] if g in mine else np.zeros(0)
+                hollow = D[deep > 0] if len(deep) else ()
+                if len(hollow):
+                    whole.cost += float((deep[deep > 0] ** 2).sum()) / 0.02**2
+                    whole.sheets(g, g, hollow.T @ hollow / 0.02**2)
+            for (a, b, told), (ka, kb, w, na, nb, across, deg) in pairs.items():
+                full, J, roll = [], [], []
+                for g, k in ((a, ka), (b, kb)):
+                    N, L, du, dv, Ru, Rv, Z = (x[k] for x in lean[g])
+                    roll.append((Z - N[:, :, None] * np.einsum("nx,nxy->ny", N, Z)[:, None]) / L[:, None, None])  # the point that moves takes its way out along the bend of the sheet
+                    du, dv = (x - N * (N * x).sum(1)[:, None] for x in (du, dv))
+                    full.append(N)
+                    J.append(-(du[:, :, None] * Ru[:, None] + dv[:, :, None] * Rv[:, None]) / L[:, None, None])
+                if told:
+                    for x, out in enumerate((na, nb)):
+                        sign = np.where((full[x] * out).sum(1) < 0, -1.0, 1.0)
+                        full[x], J[x], roll[x] = full[x] * sign[:, None], J[x] * sign[:, None, None], roll[x] * sign[:, None, None]
+                    roll[0] = turned(full[0], across, deg, roll[0])[1]
+                    full[0], J[0] = turned(full[0], across, deg, J[0])
+                else:  # two charts may count outwards the opposite way
+                    sign = np.where((full[0] * full[1]).sum(1) < 0, -1.0, 1.0)
+                    full[1], J[1], roll[1] = full[1] * sign[:, None], J[1] * sign[:, None, None], roll[1] * sign[:, None, None]
+                w = np.where((full[0] * full[1]).sum(1) < 0.2, 0.0, w)
+                whole.cost += float((w * np.minimum(((full[0] - full[1]) ** 2).sum(1), 1.6)).sum())
+                i, Z = by[a][ka], roll[0] - roll[1]
+                r = full[0] - full[1] - np.einsum("nxy,ny->nx", Z, d[i]) - np.einsum("nxi,i->nx", J[0], c[at[a]]) + np.einsum("nxi,i->nx", J[1], c[at[b]])
+                Ja, Jb, w = J[0].reshape(-1, J[0].shape[2]), J[1].reshape(-1, J[1].shape[2]), np.repeat(w, 3)
+                wa, wb, r = Ja * w[:, None], Jb * w[:, None], r.ravel()
+                whole.sheets(a, a, wa.T @ Ja)
+                whole.sheets(b, b, wb.T @ Jb)
+                whole.sheets(a, b, -wa.T @ Jb)
+                whole.b[at[a]] -= wa.T @ r
+                whole.b[at[b]] += wb.T @ r
+                p, wZ = n + 3 * i[:, None] + flat, Z * w.reshape(-1, 3)[:, :, None]
+                whole.points(np.repeat(p, 3, 1), np.tile(p, 3), np.einsum("nxa,nxb->nab", Z, wZ))
+                np.subtract.at(whole.b, p, np.einsum("nxa,nx->na", wZ, r.reshape(-1, 3)))
+                for g, k, M, sign in ((a, ka, J[0], 1.0), (b, kb, J[1], -1.0)):
+                    E = np.einsum("nxi,nxa->ina", M, wZ) * sign
+                    whole.E[g][1].reshape(-1, len(by[g]), 3)[:, k] += E  # a point lies between the same two sheets once
+            if self.mirrors and not start:
+                self.mirrored(whole)
+            if light and turn >= (1 if first else 0):
+                self.shine(light, X, others, whole, trust)
+            step = 1.0 if start or not light else 0.7
+            walk = first and turn < WALK  # out of the first draft in short steps, all lines together, whatever it costs on the way. Who leaps lands in the next best hollow and stays there
+            if walk or turn == WALK * first:
+                slow, best, last = 0.0 if walk else 0.01, whole.cost, whole.close()
+            elif light or whole.cost < best * (1 + 1e-9):  # it went well, so the next step may be bolder
+                if enough and slow < 0.2 and best - whole.cost < enough * best:
+                    best = whole.cost
+                    break
+                slow, best, last = slow / 6 if slow > 1e-5 else 0.0, whole.cost, whole.close()
+            else:  # too far. Back, and more carefully
+                slow = max(slow, 1e-4) * 10
+                if slow > 1e4:
+                    c, d = last[2][:n], last[2][n:].reshape(-1, 3)
+                    break
+            z = whole.solve(last, slow * SLOW)
+            if walk:
+                step = min(step, STRIDE / max(float(np.abs(z - last[2])[n:].max(initial=0.0)), 1e-9))
+            z = last[2] + step * (z - last[2])
+            c, d = z[:n], z[n:].reshape(-1, 3)
+            far = float(np.abs(z - last[2])[n:].max()) if len(d) else 0.0
+            if DEBUG: print("     ", turn, "cost %.0f" % whole.cost, "best %.0f" % best, "slow %.2g" % slow, "far %.1f" % far)
+            for g in names:
+                self.made[g].c = c[at[g]]
+            self.steps.append(round(far, 2))
+            if far < done and (light and turn >= rounds - 1 or not light and slow < 0.2 and not walk):  # held back it goes nowhere, but that is not the same as having arrived
+                break
+        self.cost = best
+        self.c = self.c.copy()
         for g in names:
-            v = [v for v in lines if g in self.of[v]]
-            off = self.made[g].off(np.array([self.P0[k] + self.d[k] for k in v])) if v else np.zeros(1)
-            self.log[g] = dict(numbers=self.made[g].n0, calm=float(f"{self.soft[g]:.2g}"), gave=round(float(np.mean(self.give[g] < 0.5)), 2) if g in self.give else 0.0, panels=sorted({p for p, r in self.root.items() if r == g}), points=len(v), miss_mm=round(float(np.sqrt(np.mean(off**2))), 1), lines_moved_mm=round(float(np.sqrt(np.mean([self.d[k] @ self.d[k] for k in v]))) if v else 0.0, 1))
+            self.c[every[g]] = c[at[g]]
+        self.d = {**self.d, **dict(zip(lines, d))}
+        self.log = {} if only is None else self.log
+        for g in names:
+            v = by.get(g, np.zeros(0, int))
+            off = self.made[g].off(P0[v] + d[v]) if len(v) else np.zeros(1)
+            self.log[g] = dict(numbers=self.made[g].n0, calm=float(f"{self.soft[g]:.2g}"), gave=round(float(np.mean(self.give[g] < 0.5)), 2) if g in self.give else 0.0, panels=sorted({p for p, r in self.root.items() if r == g}), points=len(v), miss_mm=round(float(np.sqrt(np.mean(off**2))), 1), lines_moved_mm=round(float(np.sqrt(np.mean((d[v] ** 2).sum(1)))) if len(v) else 0.0, 1))
         return self
 
-    def shine(self, light, X, others, at, n, A, b, trust):
+    @staticmethod
+    def touch(f, rows):
+        """The edge of a car against its background is a look that touches the metal, and says nothing of where. A nose or a rear window that is bowed more than the draft touches it nearer to the middle.
+        Nailed to the place the draft had, its side edges are pushed out by several cm"""
+        rows = [r for r in rows if r.get("along") is not None and len(r["along"]) > 2]
+        if not rows:
+            return
+        many = np.array([len(r["along"]) for r in rows])
+        off, G = f.stands(np.concatenate([r["along"] for r in rows]))
+        off = off * np.sign((G * np.repeat([r["out"] for r in rows], many, 0)).sum(1)) / np.linalg.norm(G, axis=1)  # mm the look runs outside of the metal
+        for r, out in zip(rows, np.split(off, np.cumsum(many)[:-1])):
+            Q, i, t = r["along"], int(out.argmin()), 0.0
+            if 0 < i < len(Q) - 1:
+                a, b, c = out[i - 1 : i + 2]
+                t = float(np.clip(0.5 * (a - c) / max(a - 2 * b + c, 1e-9), -0.5, 0.5))
+            r["at"] = Q[i] + t * (Q[1] - Q[0])
+
+    def shine(self, light, X, others, whole, trust):
         """What the photos say about the slope of each sheet. As in form.Mold, with the light of each photo solved along"""
-        N = {}
+        N, at = {}, whole.at
         for s, g, i, m, (up, du, dv, Ru, Rv), _ in light:
-            c = self.c[at[g]]
+            c = self.made[g].c
             N.setdefault(id(s), np.full((len(s.at), 3), np.nan))[i] = (up - (Ru @ c)[:, None] * du - (Rv @ c)[:, None] * dv) * m
         rows = {}
         for s, g, i, m, (up, du, dv, Ru, Rv), slow in light:
@@ -972,18 +1125,18 @@ class Sheets:
             tail, sides = np.zeros(len(C)), []
             for g, i, slow, L in parts:
                 w = base[i] * (1.0 if getattr(s, "drawn", False) else self.lit[g])
-                r = s.r[i] + L @ self.c[at[g]]
+                r = s.r[i] + L @ self.made[g].c
                 B = aid[i] * w[:, None]
-                A[at[g], at[g]] += L.T @ (L * w[:, None])
-                b[at[g]] += L.T @ (w * r)
+                whole.sheets(g, g, L.T @ (L * w[:, None]))
+                whole.b[at[g]] += L.T @ (w * r)
                 C += aid[i].T @ B
                 tail += aid[i].T @ (w * r)
                 sides.append((g, L.T @ B))
             C = np.linalg.inv(C)
-            for g, LB in sides:
-                b[at[g]] -= LB @ (C @ tail)
-                for h, LC in sides:
-                    A[at[g], at[h]] -= LB @ C @ LC.T
+            for k, (g, LB) in enumerate(sides):
+                whole.b[at[g]] -= LB @ (C @ tail)
+                for h, LC in sides[k:]:
+                    whole.sheets(g, h, -LB @ C @ LC.T)
 
     def meet(self, p, names, flat=None, rounds=8, W=None):
         """Straight on to one sheet, or into the edge where two of them cross. Two sheets that hardly turn cross nowhere in particular: there the line keeps its place.
@@ -1030,14 +1183,18 @@ class Sheets:
     def onto(self, X, parent):
         """Where fine points of the skin belong, and the way across the sheet there"""
         T, N = np.full_like(X, np.nan), np.zeros_like(X)
-        for g, f in self.made.items():
-            i = np.flatnonzero(self.belongs[parent] == g)
+        number = {g: k for k, g in enumerate(self.made)}
+        whose = np.fromiter((number.get(g, -1) for g in self.belongs), int, len(self.belongs))[parent]
+        order = np.argsort(whose, kind="stable")
+        cut = np.searchsorted(whose[order], np.arange(len(number) + 1))
+        for (g, f), a, b in zip(self.made.items(), cut[:-1], cut[1:]):
+            i = order[a:b]
             if len(i):
                 m = np.where(X[i, 1:2] < 0, [[1, -1, 1]], [[1, 1, 1]])
                 p = X[i] * m
-                s = f.slope(p)
+                off, s = f.stands(p) if not f.creases else (f.off(p), f.slope(p))
                 L = np.linalg.norm(s, axis=1)
-                q = p - (f.off(p) / L**2)[:, None] * s
+                q = p - (off / L**2)[:, None] * s
                 if g in getattr(self, "blend", {}):
                     q += self.blend[g](q)
                 N[i], T[i] = s / L[:, None] * m, q * m
@@ -1057,9 +1214,27 @@ class Sheets:
         R = f.rows(uv[ok])
         if not hasattr(f, "K"):
             f.K = f.energy()
-        return np.linalg.solve(R.T @ R * 4 + f.K * 0.002 + np.eye(f.n0) * 1e-7, R.T @ h[ok] * 4)
+        A, b = R.T @ R * 4 + f.K * 0.002 + np.eye(f.n0) * 1e-7, R.T @ h[ok] * 4
+        c = np.linalg.solve(A, b)
+        D = self.crown.get(g)
+        if D is not None:  # a pane is a bowl from the start. A draft with a hollow in it would pull the pane back into that hollow for ever, against the rule that it has none
+            was = None
+            for _ in range(40):
+                deep = D @ c > 0
+                if was is not None and (deep == was).all():
+                    break
+                was = deep
+                c = np.linalg.solve(A + D[deep].T @ D[deep] / 0.02**2, b)
+        return c
 
     def stiff(self, g):
+        f = self.made[g]
+        same = self.soft[g], id(self.give.get(g)), id(self.one_way.get(g))
+        if getattr(f, "asked_", None) != same:
+            f.asked_, f.minds = same, self.minds(g)
+        return f.minds
+
+    def minds(self, g):
         f = self.made[g]
         if not hasattr(f, "K"):
             f.K = f.energy()
@@ -1161,8 +1336,6 @@ class Sheets:
                 self.tried[g] = (here.copy() if g in self.give else np.ones(len(self.made[g].cells())), off)
                 self.loosen(g, places)
                 changed = True
-        if changed:
-            del self.c, self.d
         return changed
 
     def strain(self):

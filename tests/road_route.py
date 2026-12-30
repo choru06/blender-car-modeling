@@ -1,4 +1,4 @@
-"""The road from a folder of photos to a body, walked as `next` tells it: neutral car, clicks, fit, metal. No line is drawn. The car in the photos is known, and it is not the neutral one. Needs Blender."""
+"""The road from a folder of photos to a body, walked as `next` tells it: neutral car, clicks, fit, two lines drawn, metal. The car in the photos is known, and it is not the neutral one. Needs Blender."""
 
 import json, subprocess, sys
 from pathlib import Path
@@ -61,8 +61,52 @@ def click(said):
 
 
 first = step("2 of 8", "fit", want=(0, 2), change=click)
-plan = json.loads((first / "live.json").read_text(encoding="utf8"))
-(first / "live.json").write_text(json.dumps({**plan, "even_mm": 180}), encoding="utf8")  # an agent goes on with the plan where it lies. Large squares, for this has to be over soon
+
+
+def draw_(said):
+    """The shoulder and the belt, each read in two photos"""
+    ask = json.loads((job / "next/draw.json").read_text(encoding="utf8"))
+    need(ask["lines"] == {}, ask)
+    named = {Path(f).stem: v for v, f in json.loads((first / "request.json").read_text(encoding="utf8"))["images"].items()}
+    for n, kind in (("Shoulder", dict(kind="crease", radius_mm=14)), ("Belt", dict(kind="edge"))):
+        ask["lines"][n] = kind
+        for v in ("side", "corner"):
+            c, flip = fit.from_world(known.camera(known.EYES[v], [0.1, 0.0, 0.75], f=2100.0, size=(1600, 900))), [1, 1 if known.EYES[v][1] > 0 else -1, 1]
+            X = L[n][np.linspace(0, len(L[n]) - 1, 7).round().astype(int)]
+            ask["lines"][n][named[v]] = fit.shoot(c, X * flip, (1600, 900)).round(1).tolist()
+    (job / "next/draw.json").write_text(json.dumps(ask), encoding="utf8")
+
+
+said = car("next", ".")
+need(said["stage"].startswith("3 of 8") and said["read"] == "draw.md", said)
+car("draw", "next/draw.json", "empty", want=(1,))  # nothing drawn is nothing done
+own = step("3 of 8", "draw", want=(0, 2), change=draw_)
+need((own / "cells.jpg").exists(), "no picture of the cells")
+said = car("next", ".")  # the lines are tuned where they answer in a second
+need(said["stage"].startswith("3 of 8") and said["read"] == "desk.md" and said["run"] == ["car.py desk open next/draw.json desk1"], said)
+
+
+def desk(*words):
+    r = subprocess.run([sys.executable, "-B", str(code / "car.py"), "desk", *words], cwd=job, capture_output=True, text=True, encoding="utf8", timeout=900)
+    need(r.stdout.strip(), words, r.stderr[-600:])
+    r = json.loads(r.stdout.strip().splitlines()[-1])
+    need(r["status"] == "OK", words, r)
+    return r
+
+
+photo = next(k for k in json.loads((job / "next/draw.json").read_text(encoding="utf8"))["lines"]["Shoulder"] if k not in ("kind", "radius_mm"))
+try:
+    desk("open", "next/draw.json", "desk1")
+    moved = desk("desk1", f"nudge Shoulder {photo} 3 0 -2")
+    need(moved["s"] < 20 and (job / "desk1/desk.jpg").exists(), moved)
+    said = car("next", ".")
+    need(said["run"] == ["car.py desk desk1 whole"], said)
+    desk("desk1", "undo; whole")
+finally:
+    subprocess.run([sys.executable, "-B", str(code / "car.py"), "desk", "desk1", "close"], cwd=job, capture_output=True, timeout=60)
+own = max((job / "desk1").glob("plan*"), key=lambda p: int(p.name[4:]))
+plan = json.loads((own / "live.json").read_text(encoding="utf8"))
+(own / "live.json").write_text(json.dumps({**plan, "even_mm": 180}), encoding="utf8")  # an agent goes on with the plan where it lies. Large squares, for this has to be over soon
 got = step("3 of 8", "live", want=(0, 2))
 report = json.loads((got / "report.json").read_text(encoding="utf8"))
 need((got / "Live.blend").exists() and (got / "handed.npz").exists() and (got / "views.jpg").exists(), sorted(p.name for p in got.iterdir()))
@@ -75,6 +119,8 @@ p = P[Q]
 metal = cKDTree(np.vstack([(1 - u) * (1 - v) * p[:, 0] + u * (1 - v) * p[:, 1] + u * v * p[:, 2] + (1 - u) * v * p[:, 3] for u in np.linspace(0, 1, 7) for v in np.linspace(0, 1, 7)]))
 off = np.concatenate([metal.query(X[::6])[0] for n, X in L.items() if n in ("ArchF", "ArchR", "Belt", "Shoulder", "ScreenSide", "HoodSide", "RoofSide")])
 need(np.median(off) < 20 and np.percentile(off, 90) < 45, "the metal is not that car", np.median(off), np.percentile(off, 90))
+near = np.concatenate([metal.query(X[::6])[0] for n, X in L.items() if n in ("Belt", "Shoulder")])
+need(np.median(near) < 12, "what was drawn is not where it was drawn", np.median(near))
 wheels = json.loads((first / "parts.json").read_text(encoding="utf8"))
 need([p["type"] for p in wheels["parts"]] == ["wheel", "well"] * 2 and abs(wheels["parts"][0]["centre_mm"][0] + 1310) < 15, wheels)
 (first / "parts.json").write_text(json.dumps({**wheels, "body": f"../{got.name}"}), encoding="utf8")

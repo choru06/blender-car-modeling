@@ -9,10 +9,10 @@ from pathlib import Path
 import cv2 as cv
 import numpy as np
 from scipy.sparse import coo_matrix, diags
-from scipy.sparse.linalg import splu
 from scipy.spatial.transform import Rotation
 from quality import check, flag, read, result, write
 from snap import View, basis, trace
+from together import balanced
 
 FIELDS = {"images", "cameras", "lines", "clicks", "points", "joins", "known", "hold_cameras", "window_px", "previous", "rounding"}
 LINE = {"runs", "edge", "closed", "across", "calm", "start_mm", "family", "type"}
@@ -363,7 +363,7 @@ def solve(net, X, rounds, hold, trust=1.0, spread_of=False):
         cost, A, g, better = (r**2).sum(), (J.T @ J).tocsc(), J.T @ r, False
         for _ in range(6):
             y = z.copy()
-            y[free] -= splu((A + diags(lam * (A.diagonal() + 1e-6))).tocsc()).solve(g)
+            y[free] -= balanced(A + diags(lam * (A.diagonal() + 1e-6))).solve(g)
             new = (system(*split(y), slope=False) ** 2).sum()
             if np.isfinite(new) and new < cost * 1.0005:
                 better, z, lam = new < cost * (1 - 1e-4), y, max(lam / 5, 1e-7)

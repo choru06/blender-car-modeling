@@ -51,7 +51,10 @@ def snap(g, uv, reach=8.0, kind="border", step=3.0, stiff=3.0, s=1.0, least=0.12
     w = np.stack([-t[:, 1], t[:, 0]], 1)
     r = np.arange(-reach, reach + 0.01, 0.5)
     at = q[:, None] + r[None, :, None] * w[:, None]
-    E = map_coordinates(signal(g, kind, s), [at[..., 1], at[..., 0]], order=1, mode="constant")
+    lo = np.clip(np.floor(at.min((0, 1))).astype(int) - 24, 0, None)  # only the piece of the picture around the line
+    hi = np.maximum(np.ceil(at.max((0, 1))).astype(int) + 25, lo + 1)
+    piece = g[lo[1] : hi[1], lo[0] : hi[0]]
+    E = map_coordinates(signal(piece, kind, s), [at[..., 1] - lo[1], at[..., 0] - lo[0]], order=1, mode="constant") if piece.size else np.zeros(at.shape[:2])
     inside = (q[:, 0] > 2) & (q[:, 1] > 2) & (q[:, 0] < g.shape[1] - 3) & (q[:, 1] < g.shape[0] - 3)
     top = np.percentile(E.max(1), 80) + 1e-6
     C = -np.minimum(E / top, 1.0) + 0.25 * (r / reach) ** 2

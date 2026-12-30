@@ -9,7 +9,6 @@ import numpy as np
 from scipy.interpolate import PchipInterpolator
 from scipy.sparse import coo_matrix, diags
 from scipy.sparse.csgraph import connected_components
-from scipy.sparse.linalg import splu
 from scipy.optimize import linear_sum_assignment
 from scipy.spatial import cKDTree
 import cv2 as cv
@@ -43,6 +42,7 @@ import turn_profile
 import weave
 from edit import near
 from quality import check, flag, read, result, write
+from together import balanced
 
 SEAM = 2.5  # degrees that metal cut out of one sheet may seem to turn at its gap
 ROLES_OF_GLASS = {"windscreen", "rear_glass", "door_glass", "fixed_glass", "roof_glass"}
@@ -153,7 +153,7 @@ def calm(P, quads, fixed, folds, rounds=6, slide=0.7, keep=0.012):
             D = keep * keep * K.diagonal().mean()
             rest = X.copy()
             rest[free] = 0
-            Y = splu((K + diags(np.full(len(free), D))).tocsc()).solve(-(F.T @ (A @ rest)) + D * P[free]) - P[free]
+            Y = balanced(K + diags(np.full(len(free), D))).solve(-(F.T @ (A @ rest)) + D * P[free]) - P[free]
             up = (Y * N0).sum(1)[:, None] * N0
             flat = Y - up
             m = np.linalg.norm(flat, axis=1)
@@ -164,7 +164,7 @@ def calm(P, quads, fixed, folds, rounds=6, slide=0.7, keep=0.012):
         G = [F @ diags(N[:, a]) for a in range(3)]
         K = sum(g.T @ g for g in G)
         B = A @ X
-        t = splu((K + diags(np.full(len(free), keep * keep * K.diagonal().mean()))).tocsc()).solve(-sum(g.T @ B[:, a] for a, g in enumerate(G)))
+        t = balanced(K + diags(np.full(len(free), keep * keep * K.diagonal().mean()))).solve(-sum(g.T @ B[:, a] for a, g in enumerate(G)))
         X[free] += t[:, None] * N
     return X
 
@@ -782,7 +782,7 @@ def one_metal(quads, owner, on, look):
 def on_sheets(m, C, on, pairs, side, W, fold_spec, middle, given, done, paint, look, along, folds, surface, gaps=()):
     """Primary sheets that cross in the drawn edges. See sheets.py"""
     P, quads = m["points"], m["quads"]
-    ok = {"stiff", "steady", "step_mm", "sheets", "light", "depth_mm", "laid", "photo_mm", "finer", "firm_when_fine", "firm_small", "camera_mm", "sure", "fixed", "fixed_mm", "calm", "cuts", "certain", "metal", "evidence", "whole", "ask", "kinds", "outline", "rim", "crown", "bowls", "plain", "mirror"}
+    ok = {"stiff", "steady", "step_mm", "sheets", "light", "depth_mm", "laid", "photo_mm", "finer", "firm_when_fine", "firm_small", "camera_mm", "sure", "fixed", "fixed_mm", "calm", "cuts", "certain", "metal", "evidence", "whole", "ask", "sketch", "read_deg", "take_turns", "kinds", "outline", "rim", "crown", "bowls", "plain", "mirror", "joints", "asked_deg"}
     check(set(surface) <= ok, "surface holds " + ", ".join(sorted(ok)))
     W0, given0 = W, set(given)
     firm = float(surface.get("depth_mm", 7.0))
@@ -823,7 +823,7 @@ def on_sheets(m, C, on, pairs, side, W, fold_spec, middle, given, done, paint, l
         m["forms"], m["sheets_made"], m["strain"] = {}, made, {}
         return P, P, dict(lines_mm={})
     wants, made.bend = made.bend, {}
-    made.fit()
+    made.fit(done=3.0, enough=0.02)
     if wants:
         made.bend = wants
         # The diagnostic uses actual names. The solver dictionary uses escaped patterns.
@@ -832,15 +832,18 @@ def on_sheets(m, C, on, pairs, side, W, fold_spec, middle, given, done, paint, l
             fold_spec[n] = patterns[escape(n)]
         m["turn_conflicts"] = made.turn_conflicts
         m["unlike"] = made.unlike
-        made.fit()
+        made.fit(done=2.0, enough=0.02)
     if exact and surface.get("evidence", True):
         made.weigh()
-        del made.c, made.d
-        made.fit()
+        made.fit(done=2.0, enough=0.02)
     for _ in range(int(surface.get("finer", 3 if exact else 7))):
         if not made.finer():
             break
-        made.fit()
+        made.fit(done=2.0, enough=0.02)
+    made.fit()
+    if surface.get("sketch"):  # the sheets as they are, before any net is laid on them. See sketch.py
+        m["forms"], m["sheets_made"], m["strain"] = made.log, made, {}
+        return P, P, dict(lines_mm={})
     m["by_faces"] = made.by_faces(patterns)
     for n in m["by_faces"]:
         fold_spec[n] = patterns[escape(n)]
@@ -1285,7 +1288,7 @@ def build(spec, C, sag, cams=None, paint=None, parts=None, ties=(), quick=False)
         made.append(m)
     if quick and not whole:
         return made, lines
-    if quick and surface.get("ask"):
+    if quick and (surface.get("ask") or surface.get("sketch")):
         return [dict(car, kind="whole")] if whole else made, lines
     if whole:  # one metal, but every material is a mesh of its own
         groups = real_groups

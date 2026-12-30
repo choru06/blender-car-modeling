@@ -17,9 +17,10 @@ from quality import check, flag, read, result, write
 from scipy.interpolate import CubicSpline
 from scipy.signal import savgol_filter
 from scipy.sparse import coo_matrix, identity, vstack
-from scipy.sparse.linalg import splu, spsolve
+from scipy.sparse.linalg import splu
 from scipy.spatial import cKDTree
 from tracer import shoot, unpack
+from together import balanced
 
 KNOT = 45.0  # mm between the places where a line may bend while it moves
 STIFF = (0.5, 1.0)  # how much a line minds bending while it moves, across and in depth. Measured on photos that had no say: eight times as stiff a drawing let a border 7 mm off come 1 mm nearer
@@ -898,7 +899,7 @@ def steady(new, source, nodes, planned, panels, sure=(), step=8.0, give=1.0, swa
         return new, nodes, []
     A = coo_matrix((vals, (rows, cols)), shape=(len(y), 3 * (at + len(corner)))).tocsc()
     N = (A.T @ A + 1e-9 * identity(A.shape[1])).tocsc()
-    x = spsolve(N, A.T @ np.array(y)).reshape(-1, 3)
+    x = balanced(N).solve(A.T @ np.array(y)).reshape(-1, 3)
     out, calmed = dict(new), []
     for n, X in P.items():
         V, Z = x[first[n] : first[n] + len(X)], np.asarray(source[n], float)
